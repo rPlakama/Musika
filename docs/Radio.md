@@ -40,19 +40,22 @@ of falling back to the network.
    then the seed's four-year era, then random local songs. The seed song and
    the seed album are excluded from the normal mix.
 
-The result is deduplicated, capped at 100 rows for the radio page/queue (the
-caller can ask for up to 500), and cached in memory per seed so page and queue
-always share one order. A library sync clears that cache.
+For song-seeded radios, the seed track itself is placed at index 0 above the
+generated similar songs whenever it is playable under the active offline mode,
+while remaining excluded from the similar-song candidates. The combined result is
+deduplicated, capped at 100 rows for the radio page/queue (the caller can ask
+for up to 500), and cached in memory per seed so page and queue always share
+one order. A library sync clears that cache.
 
 ## Offline
 
-With the offline flag set, every candidate step is restricted to songs whose
-download ledger state is `done` before selection, and the page/queue apply the
-same filter to the cached expansion. If nothing is playable the page shows the
-usual empty state; the seed identity stays visible with a `Radio (offline)`
-subtitle. `radio save` and `radio save --offline` keep working from the cached
-expansion; saving a server playlist still needs the server, and
-`--offline` writes only the app-owned M3U.
+With the offline flag set, every candidate step—and the leading seed track on a
+song-seeded radio—is restricted to songs whose download ledger state is `done`
+before selection, and the page/queue apply the same filter to the cached
+expansion. If nothing is playable the page shows the usual empty state; the
+seed identity stays visible with a `Radio (offline)` subtitle. `radio save` and
+`radio save --offline` keep working from the cached expansion; saving a server
+playlist still needs the server, and `--offline` writes only the app-owned M3U.
 
 ## Limitations
 

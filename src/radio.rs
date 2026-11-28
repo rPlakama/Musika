@@ -137,6 +137,10 @@ pub async fn radio_rows(
 /// downloaded songs before the weighted pick, so an offline radio fills its
 /// window with playable rows instead of randomly picking server-only ones and
 /// filtering them away afterwards.
+///
+/// For song-seeded radios, the seed song itself is placed at index 0 (above
+/// the generated similar-song list) whenever it is playable under `offline`,
+/// while still staying excluded from the similar-song candidates themselves.
 async fn radio_rows_mode(
     dbs: &crate::db::Dbs,
     seed_kind: &str,
@@ -159,6 +163,19 @@ async fn radio_rows_mode(
         crate::consts::now_nanos() as u64,
     )
     .await?;
+    if seed_kind == "song"
+        && let Some(seed_song) = crate::library::song(&dbs.library, seed_id).await?
+    {
+        let downloaded = crate::offline::load(dbs, offline).await?;
+        let playable = downloaded
+            .as_ref()
+            .is_none_or(|filter| filter.contains_song(&seed_song.id));
+        if playable {
+            rows.retain(|row| row.id != seed_song.id);
+            rows.insert(0, seed_song);
+            rows.truncate(crate::recommend::RADIO_COUNT);
+        }
+    }
     let song_ids: Vec<String> = rows.iter().map(|row| row.id.clone()).collect();
     let album_covers = crate::library::song_cover_ids(&dbs.library, &song_ids).await?;
     for row in &mut rows {

@@ -3,6 +3,22 @@
 All notable changes to Musika, newest first. `TASKLISTMAJOR.md` tracks the
 open work; this file is the release history.
 
+## 0.8.1 - _Song radio seed track & resize polish_
+
+- **Song-seeded radio:** initializing a radio from a track now places the seed
+  track at index `0` above the generated similar-song list across the radio
+  page, playback queue, and radio actions (subject to offline download
+  filtering, while keeping the seed excluded from similar-song candidates and
+  leaving album-seeded radio unchanged).
+- **Search index & resize recentering:** compacted `SongHit` field sizes,
+  dropped obsolete playback tests, and ensured open search/queue/page/library
+  lists re-center cleanly after window resizes (including unfocused tiled-WM
+  resizes).
+- **Verification:** 794 default lib tests (807 total, 13 ignored) and 511
+  headless tests (523 total, 12 ignored) pass, and
+  `cargo clippy --all-targets -- -D warnings`, `cargo fmt --check`, and
+  `scripts/check-icons.sh` are clean.
+
 ## 0.8.0 - _MPV playback engine, APO→MPV EQ & core memory optimization_
 
 - **Single-process MPV playback engine:** replaced the in-process PipeWire /

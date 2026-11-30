@@ -3,6 +3,36 @@
 All notable changes to Musika, newest first. `TASKLISTMAJOR.md` tracks the
 open work; this file is the release history.
 
+## 0.8.2 - _Player keys, digit seeks & download profiles_
+
+- **Absolute digit seeks:** `0`–`9` jump to that ninth of the current track
+  (`0` rewinds to the start, `1` lands at 1/9, `9` at the end); `0` also works
+  when the track length is unknown.
+- **API-key sign-in:** the login page gains an API-key mode (`F3`), so a
+  Navidrome ≥ 0.65 player key can be used instead of a password. The auth mode
+  is stored per account (`accounts.json` is backward compatible) and the key is
+  validated through the OpenSubsonic `apiKeyAuthentication` extension and
+  `tokenInfo`.
+- **Full library sync on login:** a successful interactive login now queues one
+  full `sync all` pass; startup and reconnect passes stay incremental.
+- **Download format setting:** `Ctrl-,` → **Download format** selects Original,
+  MP3 128/192/320 or Opus 128/256/320, and every download entry point fetches
+  that profile. Existing downloads record the requested profile in
+  `media.quality` without a schema change.
+- **Download format upgrade:** changing the download format reconciles existing
+  downloads in the background, replacing only mismatched config-tier blobs,
+  keeping the old copy when the new fetch fails, and noticing changes made
+  while offline on the next connectivity probe.
+- **Configurable parallel downloads:** the `Ctrl-,` overlay gains a **Parallel
+  downloads** row (1–16, default 3) that replaces the fixed download fan-out
+  limit; bulk downloads (`:download`, Alt album selections, artist/radio
+  downloads) and the download-format upgrade pass all use it.
+- **Verification:** 814 default lib tests (827 total, 13 ignored) and 526
+  headless tests (538 total, 12 ignored) pass,
+  `cargo clippy --all-targets -- -D warnings` is clean in both feature sets,
+  `cargo fmt --check` and `scripts/check-icons.sh` are clean, and the Nix
+  release build succeeds.
+
 ## 0.8.1 - _Song radio seed track & resize polish_
 
 - **Song-seeded radio:** initializing a radio from a track now places the seed

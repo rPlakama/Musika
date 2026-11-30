@@ -185,19 +185,34 @@ impl Bridge {
             } else {
                 None
             };
+            let worker = dbs.clone();
+            let rule = rule_id.clone();
             let mut failed = 0usize;
             let mut first_err: Option<String> = None;
-            for song in &songs {
-                if let Some(rule_id) = rule_id.as_deref() {
-                    _ = crate::download::mark_queued(&dbs.download, song, Some(rule_id)).await;
-                }
-                if let Err(err) = crate::media_actions::download_one(&dbs, song).await {
-                    failed += 1;
-                    if first_err.is_none() {
-                        first_err = Some(format!("{err:#}"));
+            crate::fanout::for_each_windowed(
+                &songs,
+                crate::playback_settings::current().download_window(),
+                move |song| {
+                    let dbs = worker.clone();
+                    let rule = rule.clone();
+                    async move {
+                        if let Some(rule_id) = rule.as_deref() {
+                            _ = crate::download::mark_queued(&dbs.download, &song, Some(rule_id))
+                                .await;
+                        }
+                        crate::media_actions::download_one(&dbs, &song).await
                     }
-                }
-            }
+                },
+                |_song, result| {
+                    if let Err(err) = result {
+                        failed += 1;
+                        if first_err.is_none() {
+                            first_err = Some(format!("{err:#}"));
+                        }
+                    }
+                },
+            )
+            .await;
             if let Some(first_err) = first_err {
                 _ = tx.send(Event::Error(format!(
                     "{failed} track download(s) failed: {first_err}"

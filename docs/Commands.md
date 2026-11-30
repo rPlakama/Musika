@@ -103,7 +103,7 @@ mpris_position:5000000
 
 | Command | Usage | What it does |
 | --- | --- | --- |
-| `sync` | `sync [all|repair]` | Incremental sync by default; `all` performs the deep pass; `repair` rebuilds the search/library indexes. The first successful server ping after the app opens (or after a login) starts one incremental sync automatically. If the server goes away during a sync, the pass pauses and replays the same mode when connectivity returns. |
+| `sync` | `sync [all|repair]` | Incremental sync by default; `all` performs the deep pass; `repair` rebuilds the search/library indexes. A successful interactive login queues one full `all` pass; the first successful server ping after the app opens (or after an offline login/account switch) starts one incremental sync automatically. If the server goes away during a sync, the pass pauses and replays the same mode when connectivity returns. |
 | `refresh` | `refresh` | Start an incremental sync. |
 | `output` | `output <list\|default\|device-name\|exclusive <on\|off>\|bitperfect <on\|off>\|backend <pipewire\|alsa>\|alsa <device>>` | List MPV audio devices, follow the default (`auto`), target a named device, request exclusive access, bypass DSP, or switch between MPV's PipeWire and ALSA backends live; choices are persisted. |
 | `colors` | `colors contrast <value>` or `colors saturation <value>` | Set the generated palette contrast offset (default `0.4`) or HCT chroma/saturation offset (default `0.0`). Both take `-1.0..=1.0`; `-1` removes contrast/chroma and `+1` is the maximum. In `Ctrl-,`, select **Palette contrast** or **Palette saturation** and use `h`/`l` for 0.1 steps; Enter cycles the signed range. |
@@ -287,6 +287,8 @@ Rules:
 - Album/artist downloads expand to all matching songs; removal uses the same
   scope and clears the relevant local rules/marks/media.
 - `download_song <song-id>` remains available for a single known song id.
+- The **Download format** row in the `Ctrl-,` settings overlay selects Original, MP3 128/192/320 or Opus 128/256/320 for new downloads; changing it re-fetches existing downloads in the background, keeping the old copy when a fetch fails.
+- The **Parallel downloads** row in the same overlay sets how many download fetches run at once (default 3); it applies to every bulk download path and to the format upgrade pass.
 
 ## Playback
 

@@ -633,3 +633,118 @@ async fn not_modified_preserves_refreshed_validators() {
         Some("\"v3\"")
     );
 }
+
+// --- API-key authentication (OpenSubsonic `apiKeyAuthentication`) ----------
+
+#[test]
+fn api_key_client_uses_the_extension_parameter_not_token_auth() {
+    let client = SubsonicClient::new_with_api_key("navidrome.example.com/", "nds_testkey");
+    let url = client
+        .endpoint_url("getArtists", &[("musicFolderId", "1".to_string())])
+        .unwrap();
+    let query: std::collections::HashMap<_, _> = url.query_pairs().into_owned().collect();
+    assert_eq!(query.get("apiKey").unwrap(), "nds_testkey");
+    assert_eq!(query.get("v").unwrap(), API_VERSION);
+    assert_eq!(query.get("c").unwrap(), CLIENT_NAME);
+    assert_eq!(query.get("f").unwrap(), "json");
+    // The extension forbids mixed mechanisms (server error 43).
+    assert!(!query.contains_key("u"));
+    assert!(!query.contains_key("t"));
+    assert!(!query.contains_key("s"));
+}
+
+#[test]
+fn api_key_error_codes_keep_their_protocol_meaning() {
+    let failed = |code: u8| -> String {
+        let body =
+            format!(r#"{{"subsonic-response":{{"status":"failed","error":{{"code":{code}}}}}}}"#);
+        let envelope: Envelope<serde_json::Value> = serde_json::from_str(&body).unwrap();
+        envelope.response.into_result().unwrap_err().to_string()
+    };
+    assert!(failed(41).contains("Token authentication"));
+    assert!(failed(42).contains("authentication mechanism"));
+    assert!(failed(43).contains("Multiple conflicting"));
+    assert!(failed(44).contains("Invalid API key"));
+}
+
+#[tokio::test]
+async fn authenticate_api_key_needs_the_extension_and_resolves_the_username() {
+    let extension = response_bytes(
+        "application/json",
+        None,
+        br#"{"subsonic-response":{"status":"ok","version":"1.16.1","openSubsonicExtensions":[{"name":"apiKeyAuthentication","versions":[1]}]}}"#,
+    );
+    // `ping` and `tokenInfo` run concurrently; both responses carry both
+    // fields so their arrival order cannot matter.
+    let identity = response_bytes(
+        "application/json",
+        None,
+        br#"{"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome","serverVersion":"0.65.0","tokenInfo":{"username":"alice"}}}"#,
+    );
+    let (base, server) = serve_sequence(vec![extension, identity.clone(), identity]);
+
+    let identity = authenticate_api_key(&base, "nds_testkey")
+        .await
+        .expect("a keyed login");
+    assert_eq!(identity.username, "alice");
+    assert_eq!(identity.server.kind, "navidrome");
+    assert_eq!(identity.server.version, "0.65.0");
+
+    let requests = server.join().expect("loopback server");
+    assert_eq!(requests.len(), 3, "{requests:?}");
+    assert!(requests[0].starts_with("GET /rest/getOpenSubsonicExtensions.view"));
+    assert!(requests[0].contains("apiKey=nds_testkey"));
+}
+
+#[tokio::test]
+async fn authenticate_api_key_refuses_a_server_without_the_extension() {
+    let no_extension = response_bytes(
+        "application/json",
+        None,
+        br#"{"subsonic-response":{"status":"ok","version":"1.16.1","openSubsonicExtensions":[{"name":"songLyrics","versions":[1]}]}}"#,
+    );
+    let (base, server) = serve_sequence(vec![no_extension]);
+
+    let err = authenticate_api_key(&base, "nds_testkey")
+        .await
+        .expect_err("the extension gate must reject an old server");
+    assert!(
+        err.to_string().contains("does not support API-key sign-in"),
+        "{err:#}"
+    );
+    // The gate fails before ping/tokenInfo.
+    assert_eq!(server.join().expect("loopback server").len(), 1);
+}
+
+#[tokio::test]
+async fn stream_download_forwards_format_and_bitrate() {
+    const AUDIO: &[u8] = b"fake-opus-bytes";
+    let (base, server) = serve_once(response_bytes("audio/ogg", None, AUDIO));
+    let client = SubsonicClient::new(&base, "alice", "secret");
+    let dir = http_temp_dir("stream-format");
+    let dest = dir.join("track.opus");
+
+    let written = client
+        .download_stream_to("s1", 320, Some("opus"), &dest)
+        .await
+        .expect("transcoded download");
+    assert_eq!(written, AUDIO.len() as u64);
+    assert_eq!(std::fs::read(&dest).expect("downloaded media"), AUDIO);
+    _ = std::fs::remove_dir_all(&dir);
+
+    let request = server.join().expect("loopback server");
+    assert!(request.starts_with("GET /rest/stream.view"), "{request}");
+    assert!(request.contains("format=opus"), "{request}");
+    assert!(request.contains("maxBitRate=320"), "{request}");
+}
+
+/// The key travels in the query string; transport errors must not echo the
+/// request URL (and therefore the secret) into logs or the login form.
+#[tokio::test]
+async fn api_key_login_errors_do_not_echo_the_key() {
+    let err = authenticate_api_key("http://127.0.0.1:1", "nds_supersecretkey")
+        .await
+        .expect_err("nothing listens on port 1");
+    let text = format!("{err:#}");
+    assert!(!text.contains("nds_supersecretkey"), "{text}");
+}

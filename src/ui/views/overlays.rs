@@ -688,11 +688,40 @@ impl AppRoot {
             reason = "the render path calls login_view only inside `if self.login.is_some()`"
         )]
         let login = self.login.as_ref().expect("login view");
-        let fields = [
-            ("Server URL", &login.server, 0, false),
-            ("Username", &login.username, 1, false),
-            ("Password", &login.password, 2, true),
-        ];
+        let auth = login.auth;
+        // API-key mode hides the Username field: the server resolves the
+        // account from the key through `tokenInfo`.
+        let mut fields: Vec<(&str, &TextModal, usize, bool)> =
+            vec![("Server URL", &login.server, 0, false)];
+        if auth == LoginAuth::Password {
+            fields.push(("Username", &login.username, 1, false));
+        }
+        fields.push((
+            if auth == LoginAuth::Password {
+                "Password"
+            } else {
+                "API key"
+            },
+            &login.password,
+            2,
+            true,
+        ));
+        let hint = if login.mode == LoginMode::AddAccount {
+            match auth {
+                LoginAuth::Password => "Tab moves · Enter adds account · F3 API key · Esc cancels",
+                LoginAuth::ApiKey => "Tab moves · Enter adds account · F3 password · Esc cancels",
+            }
+        } else {
+            match auth {
+                LoginAuth::Password if login.offline_available => {
+                    "Tab moves · Enter logs in · F2 offline · F3 API key"
+                }
+                LoginAuth::Password => "Tab moves · Enter logs in · F3 API key",
+                LoginAuth::ApiKey => {
+                    "Enter logs in with the key · Tab moves · F3 password · Key from Navidrome → Settings → Players & API keys"
+                }
+            }
+        };
         // Bare `relative(0.224)` collapsed to an unusable sliver on narrow
         // windows; clamp the form to a real minimum (and a sensible maximum
         // on very wide ones), then derive the text width from that column.
@@ -733,6 +762,56 @@ impl AppRoot {
                                     .text_color(rgb(palette::primary()))
                                     .text_center()
                                     .child("MUSIKA"),
+                            )
+                            .child(
+                                div().flex().flex_row().gap_2().w_full().children(
+                                    [
+                                        (LoginAuth::Password, "Password"),
+                                        (LoginAuth::ApiKey, "API key"),
+                                    ]
+                                    .into_iter()
+                                    .map(|(mode, label)| {
+                                        let active = auth == mode;
+                                        div()
+                                            .id((
+                                                "login-auth",
+                                                if mode == LoginAuth::ApiKey {
+                                                    1usize
+                                                } else {
+                                                    0usize
+                                                },
+                                            ))
+                                            .flex_1()
+                                            .h(px(34.0))
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .rounded_md()
+                                            .border_1()
+                                            .border_color(rgb(if active {
+                                                palette::primary()
+                                            } else {
+                                                palette::outline_variant()
+                                            }))
+                                            .bg(rgb(if active {
+                                                palette::primary_container()
+                                            } else {
+                                                palette::surface_container_highest()
+                                            }))
+                                            .text_color(rgb(if active {
+                                                palette::on_primary_container()
+                                            } else {
+                                                palette::on_surface_variant()
+                                            }))
+                                            .text_size(px(12.0))
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.set_login_auth(mode);
+                                                cx.notify();
+                                            }))
+                                            .child(label)
+                                    }),
+                                ),
                             )
                             .children(fields.into_iter().map(|(label, input, index, mask)| {
                                 let active = login.field == index;
@@ -821,16 +900,7 @@ impl AppRoot {
                                     }))
                                     .text_center()
                                     .whitespace_normal()
-                                    .child(login.error.clone().unwrap_or_else(|| {
-                                        if login.mode == LoginMode::AddAccount {
-                                            "Tab moves · Enter adds account · Esc cancels"
-                                                .to_string()
-                                        } else if login.offline_available {
-                                            "Tab moves · Enter logs in · F2 offline".to_string()
-                                        } else {
-                                            "Tab moves · Enter logs in".to_string()
-                                        }
-                                    })),
+                                    .child(login.error.clone().unwrap_or_else(|| hint.to_string())),
                             ),
                     ),
             )

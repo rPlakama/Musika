@@ -46,6 +46,8 @@ enum SettingsRowAction {
     Quality,
     FixedRate,
     Format,
+    DownloadFormat,
+    DownloadConcurrency,
     Sleep30,
     SleepOff,
     Close,
@@ -475,6 +477,17 @@ impl AppRoot {
             ("Stream quality".into(), quality, SettingsRowAction::Quality),
             ("Stream format".into(), format, SettingsRowAction::Format),
             (
+                "Download format".into(),
+                s.download_format.label().to_string(),
+                SettingsRowAction::DownloadFormat,
+            ),
+            (
+                "Parallel downloads".into(),
+                crate::playback_settings::clamp_download_concurrency(s.download_concurrency)
+                    .to_string(),
+                SettingsRowAction::DownloadConcurrency,
+            ),
+            (
                 "Fixed pipeline rate".into(),
                 fixed,
                 SettingsRowAction::FixedRate,
@@ -519,6 +532,26 @@ impl AppRoot {
             SettingsRowAction::ColorSaturation => {
                 let next = contrast_after_step(self.settings.color_saturation, direction);
                 self.bridge.set_color_saturation(next);
+            }
+            SettingsRowAction::DownloadFormat => {
+                let next = if direction < 0 {
+                    self.settings.download_format.prev()
+                } else {
+                    self.settings.download_format.next()
+                };
+                self.bridge.set_download_format(next);
+            }
+            SettingsRowAction::DownloadConcurrency => {
+                let next = if direction < 0 {
+                    crate::playback_settings::prev_download_concurrency(
+                        self.settings.download_concurrency,
+                    )
+                } else {
+                    crate::playback_settings::next_download_concurrency(
+                        self.settings.download_concurrency,
+                    )
+                };
+                self.bridge.set_download_concurrency(next);
             }
             SettingsRowAction::Shuffle
             | SettingsRowAction::Repeat
@@ -606,6 +639,17 @@ impl AppRoot {
                 };
                 self.bridge
                     .set_stream_change(crate::playback_settings::StreamChange::Format(next));
+            }
+            SettingsRowAction::DownloadFormat => {
+                self.bridge
+                    .set_download_format(self.settings.download_format.next());
+            }
+            SettingsRowAction::DownloadConcurrency => {
+                self.bridge.set_download_concurrency(
+                    crate::playback_settings::next_download_concurrency(
+                        self.settings.download_concurrency,
+                    ),
+                );
             }
             SettingsRowAction::FixedRate => {
                 let next = match self.settings.fixed_pipeline_hz {

@@ -2,6 +2,8 @@
 
 use anyhow::Result;
 
+use crate::accounts::AuthMode;
+
 pub struct Account {
     pub server_url: String,
     pub username: String,
@@ -10,14 +12,42 @@ pub struct Account {
 
 pub async fn login(server_url: &str, username: &str, password: &str) -> Result<Account> {
     let info = crate::http_client::authenticate(server_url, username, password).await?;
-    let stored = crate::accounts::upsert_and_activate(server_url, username, password, &info.kind)?;
+    let stored = crate::accounts::upsert_and_activate(
+        server_url,
+        username,
+        password,
+        AuthMode::Password,
+        &info.kind,
+    )?;
     switch_storage(&stored).await?;
-    crate::session::install(server_url, username, password).await;
+    crate::session::install(server_url, username, password, AuthMode::Password).await;
     crate::session::set_online(true);
     Ok(Account {
         server_url: stored.server_url,
         username: stored.username,
         server_type: info.kind,
+    })
+}
+
+/// Sign in with an OpenSubsonic player key (Navidrome ≥ 0.65
+/// `apiKeyAuthentication`): the server resolves the account name, so the
+/// caller only supplies the server URL and the key.
+pub async fn login_with_api_key(server_url: &str, api_key: &str) -> Result<Account> {
+    let identity = crate::http_client::authenticate_api_key(server_url, api_key).await?;
+    let stored = crate::accounts::upsert_and_activate(
+        server_url,
+        &identity.username,
+        api_key,
+        AuthMode::ApiKey,
+        &identity.server.kind,
+    )?;
+    switch_storage(&stored).await?;
+    crate::session::install(server_url, &identity.username, api_key, AuthMode::ApiKey).await;
+    crate::session::set_online(true);
+    Ok(Account {
+        server_url: stored.server_url,
+        username: stored.username,
+        server_type: identity.server.kind,
     })
 }
 

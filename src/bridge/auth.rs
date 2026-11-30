@@ -31,6 +31,37 @@ impl Bridge {
         });
     }
 
+    /// Sign in with an OpenSubsonic player key instead of a password. The
+    /// server resolves the account name through `tokenInfo`; success emits the
+    /// same `LoggedIn` event as a password login, so the daemon runs its
+    /// login-time full sync either way.
+    pub fn login_with_api_key(&self, server_url: String, api_key: String) {
+        self.sync.clear();
+        let tx = self.tx.clone();
+        let playback = self.playback.get().cloned();
+        crate::app::runtime().spawn(async move {
+            flush_status(&playback).await;
+            let event = match crate::auth::login_with_api_key(&server_url, &api_key).await {
+                Ok(account) => {
+                    crate::session::set_online(true);
+                    crate::debug_log!(
+                        "bridge: API-key login as {} @ {} ({})",
+                        account.username,
+                        account.server_url,
+                        account.server_type
+                    );
+                    Event::LoggedIn {
+                        server_url: account.server_url,
+                        username: account.username,
+                        offline: false,
+                    }
+                }
+                Err(err) => Event::AuthError(format!("{err:#}")),
+            };
+            send_event(&tx, event);
+        });
+    }
+
     pub fn offline_login(&self, server_url: String, username: String) {
         self.sync.clear();
         let tx = self.tx.clone();

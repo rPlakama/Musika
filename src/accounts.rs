@@ -13,13 +13,32 @@ use crate::db::Dbs;
 
 const REGISTRY_VERSION: u32 = 1;
 
+/// How an account authenticates against its server.
+///
+/// `Password` is the historical Subsonic token auth (`u`/`t`/`s`). `ApiKey`
+/// uses the OpenSubsonic `apiKeyAuthentication` extension (Navidrome ≥ 0.65):
+/// the encrypted account secret is the player key and the server resolves the
+/// username through `tokenInfo`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AuthMode {
+    #[default]
+    Password,
+    ApiKey,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredAccount {
     id: String,
     server_url: String,
     username: String,
-    /// AES-GCM encrypted with the shared local key.
+    /// AES-GCM encrypted with the shared local key. Holds the password or,
+    /// for [`AuthMode::ApiKey`] accounts, the API key.
     password: String,
+    /// Missing on registries written before API-key sign-in: those are
+    /// password accounts.
+    #[serde(default)]
+    auth: AuthMode,
     server_type: String,
     /// Relative to the config dir unless absolute. `.` is the legacy root.
     data_root: String,
@@ -68,6 +87,8 @@ impl Registry {
 pub struct Account {
     pub server_url: String,
     pub username: String,
+    /// Decrypted account secret: the password or, for [`AuthMode::ApiKey`],
+    /// the player API key.
     #[cfg_attr(
         test,
         expect(
@@ -76,6 +97,14 @@ pub struct Account {
         )
     )]
     pub password: String,
+    #[cfg_attr(
+        test,
+        expect(
+            dead_code,
+            reason = "only the non-test session cache builds the API-key client from the auth mode"
+        )
+    )]
+    pub auth: AuthMode,
     pub server_type: String,
     pub data_root: PathBuf,
 }
@@ -204,6 +233,7 @@ fn to_account(stored: &StoredAccount) -> Result<Account> {
         server_url: stored.server_url.clone(),
         username: stored.username.clone(),
         password: crate::crypto::decrypt_password(&stored.password)?,
+        auth: stored.auth,
         server_type: stored.server_type.clone(),
         data_root: resolve_data_root(&stored.data_root)?,
     })
@@ -253,11 +283,12 @@ pub fn account_for(server_url: &str, username: &str) -> Option<Account> {
 pub fn upsert_and_activate(
     server_url: &str,
     username: &str,
-    password: &str,
+    secret: &str,
+    auth: AuthMode,
     server_type: &str,
 ) -> Result<Account> {
     let id = account_id(server_url, username);
-    let encrypted = crate::crypto::encrypt_password(password)?;
+    let encrypted = crate::crypto::encrypt_password(secret)?;
     let now = crate::consts::now_secs();
     let mut guard = registry().write().unwrap_or_else(|e| e.into_inner());
     let mut candidate = guard.clone();
@@ -269,6 +300,7 @@ pub fn upsert_and_activate(
         existing.username = username.to_string();
         existing.server_url = server_url.to_string();
         existing.password = encrypted;
+        existing.auth = auth;
         existing.server_type = server_type.to_string();
         existing.last_used = now;
     } else {
@@ -278,6 +310,7 @@ pub fn upsert_and_activate(
             server_url: server_url.to_string(),
             username: username.to_string(),
             password: encrypted,
+            auth,
             server_type: server_type.to_string(),
             data_root,
             created_at: now,
@@ -408,6 +441,7 @@ pub async fn migrate_legacy(dbs: &Dbs) -> Result<()> {
             server_url: credential.server_url,
             username: credential.username,
             password: crate::crypto::encrypt_password(&credential.password)?,
+            auth: AuthMode::Password,
             server_type: credential.server_type,
             data_root: if legacy {
                 ".".to_string()
@@ -521,8 +555,14 @@ mod tests {
         if std::env::var_os("MUSIKA_TEST_REGISTRY_WRITE_CHILD").is_some() {
             crate::crypto::use_test_key();
             let reg_file = registry_path().unwrap();
-            let acc =
-                upsert_and_activate("https://music.example", "alice", "pw", "navidrome").unwrap();
+            let acc = upsert_and_activate(
+                "https://music.example",
+                "alice",
+                "pw",
+                AuthMode::Password,
+                "navidrome",
+            )
+            .unwrap();
             assert_eq!(acc.username, "alice");
             #[cfg(unix)]
             {
@@ -536,7 +576,14 @@ mod tests {
             let tmp_dir = reg_file.with_extension("json.tmp");
             std::fs::create_dir_all(&tmp_dir).unwrap();
             assert!(
-                upsert_and_activate("https://music.example", "bob", "pw2", "navidrome").is_err()
+                upsert_and_activate(
+                    "https://music.example",
+                    "bob",
+                    "pw2",
+                    AuthMode::Password,
+                    "navidrome",
+                )
+                .is_err()
             );
             assert_eq!(active_account().unwrap().username, "alice");
             assert!(account_for("https://music.example", "bob").is_none());
@@ -566,5 +613,29 @@ mod tests {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+
+    #[test]
+    fn stored_account_auth_defaults_to_password_and_round_trips() {
+        // A registry written before API-key sign-in has no `auth` field.
+        let legacy: StoredAccount = serde_json::from_str(
+            r#"{"id":"i","server_url":"https://s","username":"u","password":"p",
+                "server_type":"navidrome","data_root":".","created_at":1,"last_used":2}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.auth, AuthMode::Password);
+
+        let json = serde_json::to_string(&legacy).unwrap();
+        let back: StoredAccount = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.auth, AuthMode::Password);
+
+        let keyed = StoredAccount {
+            auth: AuthMode::ApiKey,
+            ..legacy
+        };
+        let json = serde_json::to_string(&keyed).unwrap();
+        assert!(json.contains(r#""auth":"apikey""#), "{json}");
+        let back: StoredAccount = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.auth, AuthMode::ApiKey);
     }
 }

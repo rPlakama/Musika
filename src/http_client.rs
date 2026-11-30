@@ -81,16 +81,25 @@ fn identity_encoding(request: reqwest::RequestBuilder) -> reqwest::RequestBuilde
     request.header(reqwest::header::ACCEPT_ENCODING, "identity")
 }
 
+/// How one client authenticates its requests.
+#[derive(Clone)]
+enum ClientAuth {
+    /// Historical Subsonic token auth: `u`, `t = md5(password + salt)`, `s`.
+    Password { username: String, password: String },
+    /// OpenSubsonic `apiKeyAuthentication` (Navidrome ≥ 0.65): `apiKey` only.
+    ApiKey { key: String },
+}
+
 /// A reusable client for the [Subsonic API](https://www.subsonic.org/pages/api.jsp).
 ///
 /// It owns the server URL and credentials and takes care of the shared
-/// authentication query parameters (`u`, `t`, `s`, `v`, `c`, `f`) on every
-/// call, so endpoint wrappers only have to name their method and extra params.
+/// authentication query parameters (`u`, `t`, `s` for password accounts;
+/// `apiKey` for key accounts; `v`, `c`, `f` for both) on every call, so
+/// endpoint wrappers only have to name their method and extra params.
 #[derive(Clone)]
 pub struct SubsonicClient {
     base: String,
-    username: String,
-    password: String,
+    auth: ClientAuth,
     http: reqwest::Client,
 }
 
@@ -98,8 +107,22 @@ impl SubsonicClient {
     pub fn new(server_url: &str, username: &str, password: &str) -> Self {
         Self {
             base: normalize_base(server_url),
-            username: username.to_string(),
-            password: password.to_string(),
+            auth: ClientAuth::Password {
+                username: username.to_string(),
+                password: password.to_string(),
+            },
+            http: shared_http_client(),
+        }
+    }
+
+    /// A client for an OpenSubsonic API key. The account name is not part of
+    /// the request: the server resolves the key's owner (see `tokenInfo`).
+    pub fn new_with_api_key(server_url: &str, key: &str) -> Self {
+        Self {
+            base: normalize_base(server_url),
+            auth: ClientAuth::ApiKey {
+                key: key.to_string(),
+            },
             http: shared_http_client(),
         }
     }
@@ -123,18 +146,29 @@ impl SubsonicClient {
     /// authentication parameters. Used for endpoints whose file name is not
     /// `<method>.view` (for example `hls.m3u8`).
     pub fn resource_url(&self, resource: &str, params: &[(&str, String)]) -> Result<Url> {
-        let salt = generate_salt()?;
-        let token = md5_token(&self.password, &salt)?;
-
         let mut url = Url::parse(&format!("{}/rest/{resource}", self.base))
             .with_context(|| format!("Invalid server URL: {}", self.base))?;
 
         {
             let mut query = url.query_pairs_mut();
+            match &self.auth {
+                ClientAuth::Password { username, password } => {
+                    // Subsonic token auth: never put the password itself on
+                    // the wire.
+                    let salt = generate_salt()?;
+                    let token = md5_token(password, &salt)?;
+                    query
+                        .append_pair("u", username)
+                        .append_pair("t", &token)
+                        .append_pair("s", &salt);
+                }
+                ClientAuth::ApiKey { key } => {
+                    // OpenSubsonic `apiKeyAuthentication`: the extension
+                    // rejects `u`/`t`/`s` alongside `apiKey` (error 43).
+                    query.append_pair("apiKey", key);
+                }
+            }
             query
-                .append_pair("u", &self.username)
-                .append_pair("t", &token)
-                .append_pair("s", &salt)
                 .append_pair("v", API_VERSION)
                 .append_pair("c", CLIENT_NAME)
                 .append_pair("f", "json");
@@ -157,9 +191,13 @@ impl SubsonicClient {
     ) -> Result<T> {
         let response = self.get_checked(self.endpoint_url(method, params)?).await?;
 
+        // `reqwest::Error` renders the request URL, and API-key requests carry
+        // the key in the query string: strip it before the error can reach a
+        // log or the login form.
         let envelope: Envelope<T> = response
             .json()
             .await
+            .map_err(|error| error.without_url())
             .context("Server did not return a valid Subsonic response")?;
 
         envelope.response.into_result()
@@ -195,7 +233,7 @@ impl SubsonicClient {
                 }
                 Err(error) => {
                     if retry.is_none() || !is_transient_error(&error) {
-                        return Err(error).context("Could not reach the server");
+                        return Err(error.without_url()).context("Could not reach the server");
                     }
                 }
             }
@@ -213,7 +251,7 @@ impl SubsonicClient {
     /// number of bytes written (CACHE-1/8).
     ///
     /// The body is never buffered whole: downloads run several at a time
-    /// ([`crate::consts::DOWNLOAD_CONCURRENCY`]) and a long lossless track can
+    /// (the configured download window) and a long lossless track can
     /// be tens of megabytes, so a `Vec<u8>` per fetch would multiply straight
     /// into the resident set. The caller supplies a `.part` path and adopts it
     /// atomically once the body is complete.
@@ -222,8 +260,10 @@ impl SubsonicClient {
         self.download_url_to(url, dest).await
     }
 
-    /// Streams `/rest/stream` with an optional bitrate cap/format into `dest`
-    /// (the playback-cache path; downloads still use the original `/download`).
+    /// Streams `/rest/stream` with an optional bitrate cap/format into `dest`.
+    ///
+    /// Used by the playback cache and by downloads whose configured profile is
+    /// a transcode; the Original download profile keeps `/rest/download`.
     pub async fn download_stream_to(
         &self,
         id: &str,
@@ -260,6 +300,7 @@ impl SubsonicClient {
         while let Some(chunk) = response
             .chunk()
             .await
+            .map_err(|error| error.without_url())
             .context("Could not read the media body")?
         {
             file.write_all(&chunk)
@@ -364,6 +405,7 @@ impl SubsonicClient {
         while let Some(chunk) = response
             .chunk()
             .await
+            .map_err(|error| error.without_url())
             .context("Could not read cover art body")?
         {
             if bytes.len() as u64 + chunk.len() as u64 > MAX_IMAGE_BYTES {
@@ -533,6 +575,50 @@ pub async fn authenticate(server_url: &str, username: &str, password: &str) -> R
         .await
 }
 
+/// A validated API-key login: the key's owner (from `tokenInfo`) and the
+/// server identity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApiKeyIdentity {
+    pub username: String,
+    pub server: ServerInfo,
+}
+
+/// Validates an OpenSubsonic API key and resolves its account name.
+///
+/// Signing in with a key is only meaningful on a server that advertises the
+/// `apiKeyAuthentication` extension (Navidrome ≥ 0.65), so the extension probe
+/// runs first and yields a clear "unsupported server" message instead of the
+/// generic auth failure an older server would answer. `tokenInfo` is required
+/// by that extension and returns the username the key belongs to.
+pub async fn authenticate_api_key(server_url: &str, api_key: &str) -> Result<ApiKeyIdentity> {
+    let client = SubsonicClient::new_with_api_key(server_url, api_key);
+    let extensions = client.get_open_subsonic_extensions().await.map_err(|err| {
+        anyhow::anyhow!(
+            "Could not verify API-key support; the server must be an OpenSubsonic \
+             server advertising `apiKeyAuthentication` (Navidrome 0.65 or newer): {err:#}"
+        )
+    })?;
+    if !extensions
+        .iter()
+        .any(|extension| extension.name == "apiKeyAuthentication")
+    {
+        bail!(
+            "This server does not support API-key sign-in. \
+             Navidrome 0.65 or newer is required."
+        );
+    }
+
+    let (info, username) = tokio::try_join!(client.ping(), client.token_info())?;
+    let username = username.trim().to_string();
+    if username.is_empty() {
+        bail!("The server did not identify the API key's account.");
+    }
+    Ok(ApiKeyIdentity {
+        username,
+        server: info,
+    })
+}
+
 /// Extracts the server identity from a ping body.
 pub(crate) fn server_info(body: &serde_json::Value) -> ServerInfo {
     ServerInfo {
@@ -570,22 +656,32 @@ impl<T> SubsonicResponse<T> {
             return Ok(self.body);
         }
 
-        // Only genuine auth codes (40-44) fall back to the credentials
-        // message; every other envelope error surfaces its own text (ARC-15).
-        let message = match self.error {
-            Some(error) => {
-                if let Some(message) = error.message.filter(|text| !text.trim().is_empty()) {
-                    message
-                } else if matches!(error.code, Some(40..=44)) {
-                    "Wrong username or password".to_string()
-                } else if let Some(code) = error.code {
-                    format!("Server rejected the request (code {code})")
-                } else {
-                    "Server rejected the request".to_string()
+        // Only genuine auth codes fall back to a credential message; every
+        // other envelope error surfaces its own text (ARC-15). API-key auth
+        // added codes 41-44 with their own meanings.
+        let message =
+            match self.error {
+                Some(error) => {
+                    if let Some(message) = error.message.filter(|text| !text.trim().is_empty()) {
+                        message
+                    } else {
+                        match error.code {
+                            Some(40) => "Wrong username or password".to_string(),
+                            Some(41) => {
+                                "Token authentication is not supported for this account".to_string()
+                            }
+                            Some(42) => "The server does not support this authentication mechanism"
+                                .to_string(),
+                            Some(43) => "Multiple conflicting authentication mechanisms provided"
+                                .to_string(),
+                            Some(44) => "Invalid API key".to_string(),
+                            Some(code) => format!("Server rejected the request (code {code})"),
+                            None => "Server rejected the request".to_string(),
+                        }
+                    }
                 }
-            }
-            None => "Server rejected the request".to_string(),
-        };
+                None => "Server rejected the request".to_string(),
+            };
 
         bail!("{message}")
     }

@@ -104,3 +104,32 @@ fn query_skips_none() {
     let params = query(&[("a", Some("1".to_string())), ("b", None)]);
     assert_eq!(params, vec![("a", "1".to_string())]);
 }
+
+#[test]
+fn parses_token_info_username() {
+    let body: Value = serde_json::from_str(r#"{"tokenInfo":{"username":"alice"}}"#).unwrap();
+    let info: TokenInfo = extract(body, "tokenInfo").unwrap();
+    assert_eq!(info.username, "alice");
+
+    // An absent payload defaults to an empty name; the login flow turns that
+    // into a clear error instead of an empty account.
+    let body: Value = serde_json::from_str(r#"{"version":"1.16.1"}"#).unwrap();
+    let info: TokenInfo = extract(body, "tokenInfo").unwrap();
+    assert!(info.username.is_empty());
+}
+
+#[test]
+fn parses_open_subsonic_api_key_extension() {
+    let body: Value = serde_json::from_str(
+        r#"{"openSubsonicExtensions":[
+             {"name":"apiKeyAuthentication","versions":[1]},
+             {"name":"songLyrics","versions":[1,2]}
+           ]}"#,
+    )
+    .unwrap();
+    let extensions: Vec<OpenSubsonicExtension> = extract(body, "openSubsonicExtensions").unwrap();
+    assert!(extensions.iter().any(|extension| {
+        extension.name == "apiKeyAuthentication" && extension.versions == [1]
+    }));
+    assert_eq!(extensions.len(), 2);
+}

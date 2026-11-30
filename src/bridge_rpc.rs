@@ -40,6 +40,8 @@ macro_rules! for_each_bridge_rpc {
             set_output_device(device: Option<String>, follow_default: bool),
             request_output_devices(),
             set_stream_change(change: $crate::playback_settings::StreamChange),
+            set_download_format(format: $crate::playback_settings::DownloadFormat),
+            set_download_concurrency(value: u32),
             set_color_contrast(contrast: f64),
             set_color_saturation(saturation: f64),
             set_sleep_timer(minutes: Option<u64>),
@@ -111,6 +113,7 @@ macro_rules! for_each_bridge_rpc {
                 current: Option<$crate::ipc_command::CurrentTrack>
             ),
             login(server_url: String, username: String, password: String),
+            login_with_api_key(server_url: String, api_key: String),
             offline_login(server_url: String, username: String),
             remove_account(keep_data: bool),
             // Playlists.

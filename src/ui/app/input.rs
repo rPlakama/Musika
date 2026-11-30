@@ -75,6 +75,21 @@ impl AppRoot {
             cx.notify();
             return;
         }
+        if !search_typing
+            && let Some(slot) = digit_seek_key(
+                event.keystroke.key.as_str(),
+                event.keystroke.modifiers.control,
+                event.keystroke.modifiers.alt,
+                event.keystroke.modifiers.platform,
+            )
+        {
+            // Absolute seeks are one-shot: unlike `,`/`.` there is no hold to
+            // fold, and the core clamps the target to its own length.
+            self.seek_to_slot(slot);
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         if self.search.is_none() || !self.search_open {
             let key = event.keystroke.key.as_str();
             if key == ":" || key == "colon" || (key == ";" && event.keystroke.modifiers.shift) {
@@ -540,6 +555,16 @@ impl AppRoot {
         self.hold_toast = None;
     }
 
+    /// One absolute digit seek: `0` rewinds to the start, `1`–`9` land on that
+    /// ninth of the current track. The core owns the playhead and clamps the
+    /// target, so the UI only resolves the length it was told.
+    pub(in crate::ui) fn seek_to_slot(&self, slot: u8) {
+        let Some(seconds) = seek_slot_seconds(slot, self.player.duration()) else {
+            return;
+        };
+        self.player.seek(seconds);
+    }
+
     /// Moves the search cursor by `rows` rows in one step (negative = up) and
     /// snaps the viewport to the new cursor row. Used by PageUp/PageDown and
     /// the Ctrl-D/Ctrl-U half-page motions.
@@ -556,6 +581,8 @@ impl AppRoot {
     ///
     /// Shared by the keyboard Enter path and the panel's submit button (U-29
     /// mouse parity) so the busy guard and the field validation cannot drift.
+    /// The credential shape follows the selected auth mode: a password login
+    /// needs a username; an API-key login resolves the username server-side.
     pub(in crate::ui) fn login_submit(&mut self, cx: &mut Context<Self>) {
         let Some(login) = self.login.as_mut() else {
             return;
@@ -565,21 +592,61 @@ impl AppRoot {
         if login.busy {
             return;
         }
-        if login.server.text.trim().is_empty()
-            || login.username.text.trim().is_empty()
-            || login.password.text.is_empty()
-        {
-            login.error = Some("Server, username and password are all required.".to_string());
+        let auth = login.auth;
+        let server_ok = !login.server.text.trim().is_empty();
+        let secret_ok = match auth {
+            LoginAuth::Password => {
+                !login.username.text.trim().is_empty() && !login.password.text.is_empty()
+            }
+            LoginAuth::ApiKey => !login.password.text.trim().is_empty(),
+        };
+        if !server_ok || !secret_ok {
+            login.error = Some(match auth {
+                LoginAuth::Password => {
+                    "Server, username and password are all required.".to_string()
+                }
+                LoginAuth::ApiKey => "Server URL and API key are both required.".to_string(),
+            });
             cx.notify();
             return;
         }
         login.busy = true;
         login.error = None;
         let server = login.server.text.trim().to_string();
-        let username = login.username.text.trim().to_string();
-        let password = login.password.text.clone();
-        self.bridge.login(server, username, password);
+        match auth {
+            LoginAuth::Password => {
+                let username = login.username.text.trim().to_string();
+                let password = login.password.text.clone();
+                self.bridge.login(server, username, password);
+            }
+            LoginAuth::ApiKey => {
+                // Keys are opaque tokens: trim only surrounding whitespace
+                // (a copied key can pick up a trailing newline).
+                let api_key = login.password.text.trim().to_string();
+                self.bridge.login_with_api_key(server, api_key);
+            }
+        }
         cx.notify();
+    }
+
+    /// Switches the login form between password and API-key credentials.
+    ///
+    /// The secret field is cleared because a password and a key are different
+    /// secrets; the Username stays so switching back does not lose it, and the
+    /// focused field moves off the Username that API-key mode hides.
+    pub(in crate::ui) fn set_login_auth(&mut self, auth: LoginAuth) {
+        let Some(login) = self.login.as_mut() else {
+            return;
+        };
+        if login.busy || login.auth == auth {
+            return;
+        }
+        login.auth = auth;
+        login.password = TextModal::new();
+        login.error = None;
+        if auth == LoginAuth::ApiKey && login.field == 1 {
+            login.field = 2;
+        }
     }
 
     pub(in crate::ui) fn login_key(&mut self, event: &gpui::KeyDownEvent, cx: &mut Context<Self>) {
@@ -594,34 +661,60 @@ impl AppRoot {
             return;
         };
         let key = event.keystroke.key.as_str();
+        // Mode/edit keys that do not target the text field run before the
+        // field borrow, so they can mutate the rest of `login`.
+        match key {
+            "f3" => {
+                let next = match login.auth {
+                    LoginAuth::Password => LoginAuth::ApiKey,
+                    LoginAuth::ApiKey => LoginAuth::Password,
+                };
+                self.set_login_auth(next);
+                cx.notify();
+                return;
+            }
+            "escape" if login.mode == LoginMode::AddAccount => {
+                self.login = None;
+                cx.notify();
+                return;
+            }
+            "tab" => {
+                login.field = next_login_field(login.field, login.auth, false);
+                cx.notify();
+                return;
+            }
+            "backtab" => {
+                login.field = next_login_field(login.field, login.auth, true);
+                cx.notify();
+                return;
+            }
+            "f2" => {
+                // Offline login resolves a stored account by username, so it
+                // only applies to password mode.
+                if login.auth == LoginAuth::Password && login.offline_available {
+                    let server = login.server.text.trim().to_string();
+                    let username = login.username.text.trim().to_string();
+                    self.bridge.offline_login(server, username);
+                }
+                cx.notify();
+                return;
+            }
+            _ => {}
+        }
         let control = event.keystroke.modifiers.control;
         let shift = event.keystroke.modifiers.shift;
         let modified =
             control || event.keystroke.modifiers.alt || event.keystroke.modifiers.platform;
         let field = match login.field {
             0 => &mut login.server,
-            1 => &mut login.username,
+            1 if login.auth == LoginAuth::Password => &mut login.username,
             _ => &mut login.password,
         };
-        // The password input is always painted masked; copying its selection
+        // The secret input is always painted masked; copying its selection
         // would put the plaintext on the clipboard, so both clipboard writes
         // are refused on that field.
         let masked = login.field == 2;
         match key {
-            "escape" if login.mode == LoginMode::AddAccount => {
-                self.login = None;
-                cx.notify();
-                return;
-            }
-            "tab" => login.field = (login.field + 1) % 3,
-            "backtab" => login.field = (login.field + 2) % 3,
-            "f2" => {
-                if login.offline_available {
-                    let server = login.server.text.trim().to_string();
-                    let username = login.username.text.trim().to_string();
-                    self.bridge.offline_login(server, username);
-                }
-            }
             "c" if control => {
                 if masked {
                     return;
@@ -661,6 +754,23 @@ impl AppRoot {
     }
 }
 
+/// The next visible login field. Password mode walks Server → Username →
+/// secret → Server; API-key mode hides Username, so it walks Server → secret.
+/// Shift-Tab reverses the same cycle.
+fn next_login_field(current: usize, auth: LoginAuth, backward: bool) -> usize {
+    let mut field = current % 3;
+    loop {
+        field = if backward {
+            (field + 2) % 3
+        } else {
+            (field + 1) % 3
+        };
+        if auth == LoginAuth::Password || field != 1 {
+            return field;
+        }
+    }
+}
+
 /// Playback key families must not steal modified shortcuts: `Ctrl-,` opens
 /// settings and `Ctrl-.` is a future surface, while bare `,`/`.` seek.
 fn batchable_playback_key(key: &str, control: bool, alt: bool, platform: bool) -> Option<char> {
@@ -678,6 +788,50 @@ fn batched_playback_key(key: &str) -> Option<char> {
         "+" | "=" | "equal" => Some('+'),
         _ => None,
     }
+}
+
+/// Digit seeks, like the bare playback punctuation, must not steal modified
+/// chords: only an unmodified (`Ctrl`/`Alt`/`Super`-free) digit seeks. Shift is
+/// not a gate because layouts that need it to type a digit (e.g. an AZERTY
+/// number row) still report the printed digit in `key`.
+fn digit_seek_key(key: &str, control: bool, alt: bool, platform: bool) -> Option<u8> {
+    if control || alt || platform {
+        return None;
+    }
+    seek_slot_key(key)
+}
+
+/// The absolute-seek slot a printed digit key names (`0`–`9`), if any.
+fn seek_slot_key(key: &str) -> Option<u8> {
+    let [digit] = key.as_bytes() else {
+        return None;
+    };
+    if digit.is_ascii_digit() {
+        Some(digit - b'0')
+    } else {
+        None
+    }
+}
+
+/// The digit row splits the track into nine intervals: `slot / 9`.
+const SEEK_SLOT_DIVISOR: f64 = 9.0;
+
+/// Absolute-seek target for one digit slot.
+///
+/// Ten keys address nine intervals: `0` is the start, `9` the end and `1`–`8`
+/// the intervening ninths. `0` needs no known length (a live stream can still
+/// rewind); the others are a no-op while the length is missing.
+fn seek_slot_seconds(slot: u8, duration: f64) -> Option<f64> {
+    if slot > 9 {
+        return None;
+    }
+    if slot == 0 {
+        return Some(0.0);
+    }
+    if !duration.is_finite() || duration <= 0.0 {
+        return None;
+    }
+    Some(duration * (f64::from(slot) / SEEK_SLOT_DIVISOR))
 }
 
 /// Half-page row count for the Ctrl-D/Ctrl-U motions (at least one row, so a
@@ -807,6 +961,73 @@ mod search_scope_tests {
         assert_eq!(search_scope_step("H", false), Some(-1));
         assert_eq!(search_scope_step("backtab", false), Some(-1));
         assert_eq!(search_scope_step("j", true), None);
+    }
+}
+
+#[cfg(test)]
+mod login_field_tests {
+    use super::{LoginAuth, next_login_field};
+
+    #[test]
+    fn password_mode_walks_all_three_fields() {
+        assert_eq!(next_login_field(0, LoginAuth::Password, false), 1);
+        assert_eq!(next_login_field(1, LoginAuth::Password, false), 2);
+        assert_eq!(next_login_field(2, LoginAuth::Password, false), 0);
+        assert_eq!(next_login_field(0, LoginAuth::Password, true), 2);
+        assert_eq!(next_login_field(2, LoginAuth::Password, true), 1);
+    }
+
+    #[test]
+    fn api_key_mode_skips_the_hidden_username() {
+        assert_eq!(next_login_field(0, LoginAuth::ApiKey, false), 2);
+        assert_eq!(next_login_field(2, LoginAuth::ApiKey, false), 0);
+        assert_eq!(next_login_field(0, LoginAuth::ApiKey, true), 2);
+        assert_eq!(next_login_field(2, LoginAuth::ApiKey, true), 0);
+        // Even from the hidden index, the next step lands on a visible field.
+        assert_eq!(next_login_field(1, LoginAuth::ApiKey, false), 2);
+        assert_eq!(next_login_field(1, LoginAuth::ApiKey, true), 0);
+    }
+}
+
+#[cfg(test)]
+mod digit_seek_tests {
+    use super::{digit_seek_key, seek_slot_key, seek_slot_seconds};
+
+    #[test]
+    fn only_bare_single_digits_name_a_slot() {
+        for slot in 0..=9 {
+            let key = slot.to_string();
+            assert_eq!(seek_slot_key(&key), Some(slot));
+            assert_eq!(digit_seek_key(&key, false, false, false), Some(slot));
+        }
+        for key in ["", "a", "10", "!", "space", "kp_1"] {
+            assert_eq!(seek_slot_key(key), None, "{key:?}");
+        }
+        // Modified digits belong to the keymap (Ctrl-style shortcuts), not to
+        // the transport.
+        assert_eq!(digit_seek_key("5", true, false, false), None);
+        assert_eq!(digit_seek_key("5", false, true, false), None);
+        assert_eq!(digit_seek_key("5", false, false, true), None);
+    }
+
+    #[test]
+    fn slots_land_on_ninths_of_the_track() {
+        // 90 s keeps every ninth exact in f64.
+        assert_eq!(seek_slot_seconds(0, 90.0), Some(0.0));
+        assert_eq!(seek_slot_seconds(1, 90.0), Some(10.0));
+        assert_eq!(seek_slot_seconds(4, 90.0), Some(40.0));
+        assert_eq!(seek_slot_seconds(9, 90.0), Some(90.0));
+        // 9/9 is exactly the duration even when it does not divide by 9.
+        assert_eq!(seek_slot_seconds(9, 210.5), Some(210.5));
+        assert_eq!(seek_slot_seconds(10, 90.0), None);
+    }
+
+    #[test]
+    fn zero_rewinds_even_without_a_length_and_ninths_need_one() {
+        for unknown in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            assert_eq!(seek_slot_seconds(0, unknown), Some(0.0), "{unknown}");
+            assert_eq!(seek_slot_seconds(1, unknown), None, "{unknown}");
+        }
     }
 }
 

@@ -326,6 +326,37 @@ pub async fn downloaded(pool: &SqlitePool, song_id: &str) -> Result<bool> {
         .is_some_and(|row| tier_for(&row.kind) == Tier::Config))
 }
 
+/// The download profile recorded for the config-tier copy, if the song has
+/// one. A `playback`/`rolling` row never answers here: those are purgeable
+/// stream caches, not the user's download.
+pub async fn download_quality(pool: &SqlitePool, song_id: &str) -> Result<Option<String>> {
+    let quality: Option<String> =
+        sqlx::query_scalar("SELECT quality FROM media WHERE song_id = ?1 AND kind IN (?2, ?3)")
+            .bind(song_id)
+            .bind(KIND_PERMANENT)
+            .bind(KIND_RULE)
+            .fetch_optional(pool)
+            .await?;
+    Ok(quality)
+}
+
+/// Config-tier songs whose recorded download profile is not `quality` — the
+/// download-format reconciliation window. Playback/rolling cache rows are
+/// deliberately excluded.
+pub async fn config_download_mismatches(pool: &SqlitePool, quality: &str) -> Result<Vec<String>> {
+    let ids = sqlx::query_scalar(
+        "SELECT song_id FROM media
+         WHERE kind IN (?1, ?2) AND quality <> ?3
+         ORDER BY song_id",
+    )
+    .bind(KIND_PERMANENT)
+    .bind(KIND_RULE)
+    .bind(quality)
+    .fetch_all(pool)
+    .await?;
+    Ok(ids)
+}
+
 /// Absolute path to the cached copy, when the row and the file both exist.
 pub async fn cached_path(pool: &SqlitePool, song_id: &str) -> Result<Option<PathBuf>> {
     let Some(row) = get(pool, song_id).await? else {

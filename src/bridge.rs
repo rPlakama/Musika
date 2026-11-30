@@ -16,6 +16,7 @@ use helpers::*;
 mod actions;
 mod auth;
 mod covers;
+mod downloads;
 mod library;
 mod maintenance;
 pub(crate) use maintenance::SyncQueue;
@@ -211,6 +212,12 @@ pub enum Event {
         id: String,
         on: bool,
     },
+    /// One download-format reconcile pass finished: how many blobs were
+    /// replaced and how many could not be (their old copies were kept).
+    DownloadsUpgraded {
+        updated: usize,
+        failed: usize,
+    },
     Palette {
         cover_art: String,
         roles: BTreeMap<String, String>,
@@ -360,6 +367,8 @@ pub struct Bridge {
     palette_inflight: Arc<Mutex<Option<String>>>,
     /// Serialises library passes and remembers one interrupted by offline.
     sync: Arc<SyncQueue>,
+    /// Coalesces download-format reconciliation passes.
+    download_upgrades: Arc<downloads::DownloadUpgradeGate>,
 }
 
 impl Bridge {
@@ -373,6 +382,7 @@ impl Bridge {
             playback: OnceLock::new(),
             palette_inflight: Arc::new(Mutex::new(None)),
             sync: Arc::new(SyncQueue::new()),
+            download_upgrades: Arc::new(downloads::DownloadUpgradeGate::default()),
         };
         bridge.refresh_header();
         bridge

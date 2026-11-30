@@ -284,11 +284,16 @@ async fn run_async() {
     // logout clears this until the next successful login.
     let mut connectivity_active = crate::accounts::active_identity().is_some();
     let connectivity_inflight = Arc::new(AtomicBool::new(false));
-    // One pass is owed per app opening (and per account switch): the first
-    // health probe that reaches the server claims it. It is incremental —
-    // the successful ping must not trigger a deep pass. Later reconnects must
-    // not trigger another sync either.
+    // One incremental pass is owed per app opening (and per account switch):
+    // the first health probe that reaches the server claims it. Interactive
+    // logins request their own full pass in the `LoggedIn` arm, and later
+    // reconnects must not trigger another sync.
     let startup_sync_owed = Arc::new(AtomicBool::new(connectivity_active));
+    // A download-format change made while offline (or whose reconcile pass
+    // was interrupted by the disconnect) is applied on the next online
+    // transition. Kept separate from the sync pass so a normal reconnect does
+    // not rescan the download ledger.
+    let download_reconcile_owed = Arc::new(AtomicBool::new(connectivity_active));
     let restore_started = Instant::now();
     page = restore_status(
         &playback_control,
@@ -332,6 +337,7 @@ async fn run_async() {
                         store_page(&page);
                         connectivity_active = false;
                         startup_sync_owed.store(false, Ordering::Release);
+                        download_reconcile_owed.store(false, Ordering::Release);
                         let _ = playback_control.send(PlaybackInput::SetOffline(true));
                         reset_playback(&playback_control);
                     }
@@ -342,13 +348,21 @@ async fn run_async() {
                         let _ = playback_control.send(PlaybackInput::SetOffline(*offline));
                         if *offline {
                             // Offline login: the first successful probe owns
-                            // the pass.
+                            // the pass; downloads are reconciled then too.
                             startup_sync_owed.store(true, Ordering::Release);
+                            download_reconcile_owed.store(true, Ordering::Release);
                         } else {
                             // `authenticate` already answered a ping, so the
                             // sync can start now instead of waiting a tick.
+                            // An interactive login owns a full pass; the
+                            // startup/reconnect passes stay incremental.
                             startup_sync_owed.store(false, Ordering::Release);
-                            bridge.sync(SyncMode::Incremental);
+                            bridge.sync(SyncMode::All);
+                            // Downloads belong to the incoming account; a
+                            // profile change made while signed out is applied
+                            // here rather than waiting for the next start.
+                            download_reconcile_owed.store(false, Ordering::Release);
+                            bridge.reconcile_downloads();
                         }
                         // An account switch: the switcher flushed the outgoing
                         // status row before swapping the pools (D-07). Drop the
@@ -368,6 +382,7 @@ async fn run_async() {
                         store_page(&page);
                         connectivity_active = false;
                         startup_sync_owed.store(false, Ordering::Release);
+                        download_reconcile_owed.store(false, Ordering::Release);
                         let _ = playback_control.send(PlaybackInput::SetOffline(true));
                         reset_playback(&playback_control);
                     }
@@ -493,6 +508,7 @@ async fn run_async() {
                     | Event::Wiped { .. }
                     | Event::DownloadSettled
                     | Event::DownloadStarted { .. }
+                    | Event::DownloadsUpgraded { .. }
                     | Event::Palette { .. }
                     | Event::PaletteReset { .. }
                     | Event::Command(_)
@@ -567,6 +583,7 @@ async fn run_async() {
                     &mut playback_settings,
                     &mut settings_dirty,
                     &mut status_dirty,
+                    &download_reconcile_owed,
                 );
             }
             Some(server_event) = server_rx.recv() => match server_event {
@@ -694,6 +711,7 @@ async fn run_async() {
                     let playback = playback_control.clone();
                     let inflight = Arc::clone(&connectivity_inflight);
                     let sync_owed = Arc::clone(&startup_sync_owed);
+                    let reconcile_owed = Arc::clone(&download_reconcile_owed);
                     tokio::spawn(async move {
                         let online = server_reachable().await;
                         inflight.store(false, Ordering::Release);
@@ -713,6 +731,11 @@ async fn run_async() {
                                 "daemon: first reachable probe; starting an incremental sync"
                             );
                             bridge.sync(SyncMode::Incremental);
+                        }
+                        // A download-format change made while offline is
+                        // applied now that the server is back.
+                        if online && reconcile_owed.swap(false, Ordering::AcqRel) {
+                            bridge.reconcile_downloads();
                         }
                     });
                 }
@@ -1288,6 +1311,10 @@ fn handle_client_message(
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the daemon loop passes its independent state slots; bundling them would restate the loop"
+)]
 fn handle_playback_output(
     ui_clients: &mut HashMap<u64, UiClient>,
     output: PlaybackOutput,
@@ -1296,6 +1323,7 @@ fn handle_playback_output(
     settings: &mut crate::playback_settings::PlaybackSettings,
     settings_dirty: &mut bool,
     status_dirty: &mut bool,
+    download_reconcile_owed: &AtomicBool,
 ) {
     match output {
         PlaybackOutput::Ack {
@@ -1378,9 +1406,20 @@ fn handle_playback_output(
             bridge.eq_changed(name);
         }
         PlaybackOutput::SettingsChanged(next) => {
+            let download_format_changed = settings.download_format != next.download_format;
             *settings = *next;
             *settings_dirty = true;
             bridge.settings_changed(settings.clone());
+            if download_format_changed {
+                // Existing config-tier downloads are re-fetched in the new
+                // profile; the bridge scan no-ops when nothing mismatches.
+                // The owed flag makes the next online probe retry a pass that
+                // an offline transition interrupted.
+                download_reconcile_owed.store(true, Ordering::Release);
+                if crate::session::online() {
+                    bridge.reconcile_downloads();
+                }
+            }
         }
         PlaybackOutput::ServerUnavailable => {
             // The core already stopped the transport. Flip the whole app to

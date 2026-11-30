@@ -337,6 +337,14 @@ pub struct OpenSubsonicExtension {
     pub versions: Vec<i64>,
 }
 
+/// The `tokenInfo` payload of the OpenSubsonic `apiKeyAuthentication`
+/// extension: the account that owns the presented API key.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct TokenInfo {
+    pub username: String,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct AlbumInfo {
@@ -574,10 +582,18 @@ impl SubsonicClient {
     }
 
     /// `getOpenSubsonicExtensions` — the extensions this server advertises, used
-    /// to decide whether `getLyricsBySongId` is worth calling.
+    /// to decide whether `getLyricsBySongId` / `apiKeyAuthentication` are
+    /// available.
     pub async fn get_open_subsonic_extensions(&self) -> Result<Vec<OpenSubsonicExtension>> {
         self.get_key("getOpenSubsonicExtensions", &[], "openSubsonicExtensions")
             .await
+    }
+
+    /// `tokenInfo` — OpenSubsonic `apiKeyAuthentication` extension: the
+    /// username the presented API key belongs to.
+    pub async fn token_info(&self) -> Result<String> {
+        let info: TokenInfo = self.get_key("tokenInfo", &[], "tokenInfo").await?;
+        Ok(info.username)
     }
 
     // -----------------------------------------------------------------------

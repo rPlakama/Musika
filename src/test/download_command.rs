@@ -502,7 +502,7 @@ async fn download_tries_every_song_and_reports_failures() {
 }
 
 /// The bounded, sliding download pass must attempt the whole scope even when it
-/// is wider than [`crate::consts::DOWNLOAD_CONCURRENCY`] (N-19).
+/// is wider than the default download window (N-19).
 ///
 /// The fixture uses its own artist and song ids on purpose: the in-process
 /// download claim registry (N-05 `ONGOING_DOWNLOADS`) is global to the test

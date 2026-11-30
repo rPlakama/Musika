@@ -608,3 +608,52 @@ async fn record_refuses_downgrading_a_download_to_playback_cache() {
         .unwrap();
     assert_eq!(kind, KIND_RULE, "the config-tier row survives untouched");
 }
+
+/// Download-format reconciliation windows: only config-tier rows count, and
+/// the playback cache must never be dragged into a format change.
+#[tokio::test]
+async fn download_quality_helpers_ignore_the_playback_tier() {
+    let pool = media_pool().await;
+    sqlx::raw_sql(
+        "INSERT INTO media
+             (song_id, kind, file, size, quality, fingerprint, rule_id, last_used, created_at)
+         VALUES
+             ('perm', 'permanent', 'p.flac', 10, 'original', 'fp', NULL, 1, 1),
+             ('ruled', 'rule', 'r.mp3', 10, 'download:mp3:320', 'fp', 'album-1', 1, 1),
+             ('cached', 'playback', 'c.opus', 10, 'stream:128:opus', 'fp', NULL, 1, 1),
+             ('rolling', 'rolling', 'o.ogg', 10, 'stream:0:original', 'fp', NULL, 1, 1);",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    assert_eq!(
+        download_quality(&pool, "perm").await.unwrap().as_deref(),
+        Some("original")
+    );
+    assert_eq!(
+        download_quality(&pool, "ruled").await.unwrap().as_deref(),
+        Some("download:mp3:320")
+    );
+    assert_eq!(download_quality(&pool, "cached").await.unwrap(), None);
+    assert_eq!(download_quality(&pool, "missing").await.unwrap(), None);
+
+    let mut mismatched = config_download_mismatches(&pool, "original").await.unwrap();
+    mismatched.sort();
+    assert_eq!(mismatched, ["ruled"], "only the config-tier mismatch");
+
+    let mut all_config = config_download_mismatches(&pool, "download:opus:128")
+        .await
+        .unwrap();
+    all_config.sort();
+    assert_eq!(all_config, ["perm", "ruled"]);
+
+    assert!(
+        config_download_mismatches(&pool, "download:mp3:320")
+            .await
+            .unwrap()
+            .iter()
+            .all(|song| song == "perm"),
+        "the matching config row is skipped"
+    );
+}

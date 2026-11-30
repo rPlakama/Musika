@@ -381,16 +381,26 @@ impl Bridge {
                 return;
             }
             if on {
+                let worker = dbs.clone();
                 let mut failed = 0usize;
                 let mut first_err: Option<String> = None;
-                for song in &ids {
-                    if let Err(err) = crate::media_actions::download_one(&dbs, song).await {
-                        failed += 1;
-                        if first_err.is_none() {
-                            first_err = Some(format!("{err:#}"));
+                crate::fanout::for_each_windowed(
+                    &ids,
+                    crate::playback_settings::current().download_window(),
+                    move |song| {
+                        let dbs = worker.clone();
+                        async move { crate::media_actions::download_one(&dbs, &song).await }
+                    },
+                    |_song, result| {
+                        if let Err(err) = result {
+                            failed += 1;
+                            if first_err.is_none() {
+                                first_err = Some(format!("{err:#}"));
+                            }
                         }
-                    }
-                }
+                    },
+                )
+                .await;
                 if let Some(first_err) = first_err {
                     _ = tx.send(Event::Error(format!(
                         "{failed} track download(s) failed: {first_err}"
@@ -454,6 +464,22 @@ impl Bridge {
         self.send_playback(crate::daemon::playback::PlaybackInput::ApplyStreamChange(
             change,
         ));
+    }
+
+    /// UI request: change the profile used by offline downloads. The playback
+    /// service persists it; the daemon notices the settings transition and
+    /// reconciles existing downloads against the new profile.
+    pub fn set_download_format(&self, format: crate::playback_settings::DownloadFormat) {
+        self.send_playback(crate::daemon::playback::PlaybackInput::SetDownloadFormat(
+            format,
+        ));
+    }
+
+    /// UI request: change how many download fetches may run at once. The
+    /// playback service persists the value; the next bulk pass reads it from
+    /// the process-wide settings snapshot.
+    pub fn set_download_concurrency(&self, value: u32) {
+        self.send_playback(crate::daemon::playback::PlaybackInput::SetDownloadConcurrency(value));
     }
 
     pub fn set_color_contrast(&self, contrast: f64) {

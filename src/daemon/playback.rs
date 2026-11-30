@@ -140,6 +140,10 @@ pub(crate) enum PlaybackInput {
     },
     /// One live stream-quality/cache change.
     ApplyStreamChange(crate::playback_settings::StreamChange),
+    /// Change the profile used by offline downloads.
+    SetDownloadFormat(crate::playback_settings::DownloadFormat),
+    /// Change how many offline-download fetches may run at once.
+    SetDownloadConcurrency(u32),
     /// Set the Material palette contrast offset (-1..=1).
     SetColorContrast(f64),
     /// Set the Material palette chroma offset (-1..=1).
@@ -189,6 +193,12 @@ impl std::fmt::Debug for PlaybackInput {
             ),
             Self::ApplyStreamChange(change) => {
                 write!(formatter, "ApplyStreamChange({change:?})")
+            }
+            Self::SetDownloadFormat(format) => {
+                write!(formatter, "SetDownloadFormat({format:?})")
+            }
+            Self::SetDownloadConcurrency(window) => {
+                write!(formatter, "SetDownloadConcurrency({window})")
             }
             Self::SetColorContrast(contrast) => {
                 write!(formatter, "SetColorContrast({contrast:?})")
@@ -1096,6 +1106,19 @@ fn run(
                 if fixed_changed {
                     service.apply_output_target();
                 }
+                capture_settings(&mut service);
+                force = true;
+            }
+            Some(ServiceInput::Command(PlaybackInput::SetDownloadFormat(format))) => {
+                service.settings.download_format = format;
+                crate::playback_settings::install(&service.settings);
+                capture_settings(&mut service);
+                force = true;
+            }
+            Some(ServiceInput::Command(PlaybackInput::SetDownloadConcurrency(window))) => {
+                service.settings.download_concurrency =
+                    crate::playback_settings::clamp_download_concurrency(window);
+                crate::playback_settings::install(&service.settings);
                 capture_settings(&mut service);
                 force = true;
             }

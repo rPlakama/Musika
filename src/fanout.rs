@@ -37,8 +37,8 @@ where
 
 /// [`for_each_bounded`] with an explicit window width.
 ///
-/// The download pass runs much heavier work per id and stays polite to the
-/// server with a smaller window ([`crate::consts::DOWNLOAD_CONCURRENCY`]).
+/// The download passes run much heavier work per id and stay polite to the
+/// server with the user-configured download window.
 pub async fn for_each_windowed<T, F, Fut, G>(ids: &[String], window: usize, f: F, mut on_result: G)
 where
     T: Send + 'static,

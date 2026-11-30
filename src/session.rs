@@ -24,6 +24,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use tokio::sync::watch;
 
+use crate::accounts::AuthMode;
 use crate::http_client::SubsonicClient;
 
 /// Whether the server is reachable for on-demand work outside the sync (cover
@@ -43,7 +44,9 @@ static CLIENT_CACHE: OnceLock<tokio::sync::Mutex<Option<CachedClient>>> = OnceLo
 struct CachedClient {
     server_url: String,
     username: String,
-    password: String,
+    /// Password or API key, depending on `auth`.
+    secret: String,
+    auth: AuthMode,
     client: SubsonicClient,
 }
 
@@ -85,24 +88,35 @@ fn client_cache() -> &'static tokio::sync::Mutex<Option<CachedClient>> {
 }
 
 #[cfg(not(test))]
+fn build_client(server_url: &str, username: &str, secret: &str, auth: AuthMode) -> SubsonicClient {
+    match auth {
+        AuthMode::Password => SubsonicClient::new(server_url, username, secret),
+        AuthMode::ApiKey => SubsonicClient::new_with_api_key(server_url, secret),
+    }
+}
+
+#[cfg(not(test))]
 fn install_locked(
     guard: &mut Option<CachedClient>,
     server_url: &str,
     username: &str,
-    password: &str,
+    secret: &str,
+    auth: AuthMode,
 ) -> SubsonicClient {
     if let Some(cached) = guard.as_ref()
         && cached.server_url == server_url
         && cached.username == username
-        && cached.password == password
+        && cached.secret == secret
+        && cached.auth == auth
     {
         return cached.client.clone();
     }
-    let client = SubsonicClient::new(server_url, username, password);
+    let client = build_client(server_url, username, secret, auth);
     *guard = Some(CachedClient {
         server_url: server_url.to_string(),
         username: username.to_string(),
-        password: password.to_string(),
+        secret: secret.to_string(),
+        auth,
         client: client.clone(),
     });
     client
@@ -111,9 +125,9 @@ fn install_locked(
 /// Installs the credentials just used to authenticate, so the first [`client`]
 /// call on any action does not re-read and decrypt them from the database.
 #[cfg(not(test))]
-pub(crate) async fn install(server_url: &str, username: &str, password: &str) {
+pub(crate) async fn install(server_url: &str, username: &str, secret: &str, auth: AuthMode) {
     let mut guard = client_cache().lock().await;
-    let _ = install_locked(&mut guard, server_url, username, password);
+    let _ = install_locked(&mut guard, server_url, username, secret, auth);
 }
 
 #[cfg(not(test))]
@@ -129,6 +143,7 @@ pub(crate) async fn client(_dbs: &crate::db::Dbs) -> anyhow::Result<SubsonicClie
         &account.server_url,
         &account.username,
         &account.password,
+        account.auth,
     ))
 }
 
@@ -137,7 +152,7 @@ pub(crate) async fn client(_dbs: &crate::db::Dbs) -> anyhow::Result<SubsonicClie
     clippy::unused_async,
     reason = "the test stub mirrors the async non-test signature used by shared call sites"
 )]
-pub(crate) async fn install(_server_url: &str, _username: &str, _password: &str) {}
+pub(crate) async fn install(_server_url: &str, _username: &str, _secret: &str, _auth: AuthMode) {}
 
 /// Tests use independent in-memory credential DBs; bypass the process-wide
 /// cache so one test cannot leak a session into another.

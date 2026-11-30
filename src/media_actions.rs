@@ -124,14 +124,37 @@ pub(crate) async fn download_one(
     dbs: &crate::db::Dbs,
     song_id: &str,
 ) -> anyhow::Result<&'static str> {
-    if crate::media::downloaded(&dbs.media, song_id).await?
+    let format = crate::playback_settings::current().download_format;
+    download_one_as(dbs, song_id, format).await
+}
+
+/// Fetches one song with an explicit download profile.
+///
+/// `Original` keeps the server's original bytes (`/rest/download`); a
+/// transcoded profile uses the standard Subsonic `stream?format=&maxBitRate=`
+/// endpoint and stores the encode under its quality key. A song that is
+/// already downloaded at the desired profile is a no-op; one downloaded at a
+/// different profile is *upgraded*: the new bytes are fetched first and the
+/// store step replaces the old blob, so a failed fetch leaves the previous
+/// copy playable (and the ledger at `done`).
+pub(crate) async fn download_one_as(
+    dbs: &crate::db::Dbs,
+    song_id: &str,
+    format: crate::playback_settings::DownloadFormat,
+) -> anyhow::Result<&'static str> {
+    let quality = format.quality_key();
+    let already_downloaded = crate::media::downloaded(&dbs.media, song_id).await?
         && crate::media::cached_path(&dbs.media, song_id)
             .await?
-            .is_some()
-    {
-        eprintln!("download: {song_id} already cached");
-        crate::download::set_state(&dbs.download, song_id, crate::download::DONE, None).await?;
-        return Ok(crate::download::DONE);
+            .is_some();
+    if already_downloaded {
+        let stored = crate::media::download_quality(&dbs.media, song_id).await?;
+        if stored.as_deref() == Some(quality.as_str()) {
+            eprintln!("download: {song_id} already cached at {quality}");
+            crate::download::set_state(&dbs.download, song_id, crate::download::DONE, None).await?;
+            return Ok(crate::download::DONE);
+        }
+        eprintln!("download: {song_id} replacing {stored:?} with {quality}");
     }
     // The blob's owner: the container rule whose mark selected this song
     // (the ledger's rule id), or none for an explicit download. A
@@ -156,13 +179,17 @@ pub(crate) async fn download_one(
         let (size, suffix, bit_rate) = crate::library::song_file_info(&dbs.library, song_id)
             .await?
             .unwrap_or((None, None, None));
-        let quality = "original";
         let fingerprint =
-            crate::media::fingerprint(size, suffix.as_deref(), bit_rate, client.base(), quality);
-        let extension = suffix
-            .as_deref()
-            .filter(|suffix| !suffix.is_empty())
-            .unwrap_or("bin");
+            crate::media::fingerprint(size, suffix.as_deref(), bit_rate, client.base(), &quality);
+        // A transcode's extension comes from the requested codec; Original
+        // keeps the source suffix (or `bin` when the library has none).
+        let extension = match format.extension() {
+            Some(extension) => extension,
+            None => suffix
+                .as_deref()
+                .filter(|suffix| !suffix.is_empty())
+                .unwrap_or("bin"),
+        };
         // A rule-marked song is `rule`-owned (the rule's removal deletes the
         // blob); an explicit download is `permanent`: it persists until the
         // user removes it (pins/rolling tiers are CACHE-3/4).
@@ -173,7 +200,15 @@ pub(crate) async fn download_one(
         // Stream the body into the tier's `.part` file: a fetched song is
         // never held whole in memory, and the adoption is one atomic rename.
         let temp = crate::media::temp_path(kind)?;
-        let written = match client.download_media_to(song_id, &temp).await {
+        let fetched = match (format.codec(), format.bitrate()) {
+            (Some(codec), Some(bitrate)) => {
+                client
+                    .download_stream_to(song_id, bitrate, Some(codec), &temp)
+                    .await
+            }
+            _ => client.download_media_to(song_id, &temp).await,
+        };
+        let written = match fetched {
             Ok(written) => written,
             Err(err) => {
                 _ = tokio::fs::remove_file(&temp).await;
@@ -191,7 +226,7 @@ pub(crate) async fn download_one(
             &temp,
             i64::try_from(written).unwrap_or(i64::MAX),
             kind,
-            quality,
+            &quality,
             &fingerprint,
             extension,
             rule,
@@ -204,19 +239,42 @@ pub(crate) async fn download_one(
     match fetched {
         Ok(()) => {
             crate::download::set_state(&dbs.download, song_id, crate::download::DONE, None).await?;
-            eprintln!("download: {song_id} finished");
+            eprintln!("download: {song_id} finished ({quality})");
             Ok(crate::download::DONE)
         }
         Err(err) => {
             let message = format!("{err:#}");
             eprintln!("download: {song_id} failed: {message}");
-            _ = crate::download::set_state(
-                &dbs.download,
-                song_id,
-                crate::download::ERROR,
-                Some(&message),
-            )
-            .await;
+            // A failed profile replacement must not drop the old copy from the
+            // offline catalog: keep the ledger `done` while the previous blob
+            // is still on disk.
+            // Keep the offline catalog truthful only when the previous blob
+            // is still on disk: a missing file must surface as an error.
+            let kept_previous = if already_downloaded {
+                crate::media::cached_path(&dbs.media, song_id)
+                    .await
+                    .ok()
+                    .flatten()
+                    .is_some()
+            } else {
+                false
+            };
+            let state = if kept_previous {
+                crate::download::DONE
+            } else {
+                crate::download::ERROR
+            };
+            let error = if kept_previous {
+                None
+            } else {
+                Some(message.as_str())
+            };
+            _ = crate::download::set_state(&dbs.download, song_id, state, error).await;
+            if kept_previous {
+                crate::debug_log!(
+                    "download: kept the previous {song_id} copy after a failed upgrade"
+                );
+            }
             Err(err)
         }
     }

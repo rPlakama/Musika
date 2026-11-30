@@ -347,10 +347,23 @@ enum LoginMode {
     AddAccount,
 }
 
+/// Which credential the login form asks for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum LoginAuth {
+    /// Username + password (Subsonic token auth).
+    #[default]
+    Password,
+    /// OpenSubsonic player key (`apiKeyAuthentication`); the server resolves
+    /// the account name, so the Username field is not shown.
+    ApiKey,
+}
+
 struct LoginState {
     mode: LoginMode,
+    auth: LoginAuth,
     server: TextModal,
     username: TextModal,
+    /// Password or API key, depending on `auth`; always masked.
     password: TextModal,
     field: usize,
     busy: bool,

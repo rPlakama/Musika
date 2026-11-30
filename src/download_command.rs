@@ -297,10 +297,10 @@ fn no_match(scope: DownloadScope, query: &str) -> anyhow::Error {
 /// failure; the first error (in completion order) is reported with a
 /// success/failure summary.
 ///
-/// Songs are fetched with [`crate::consts::DOWNLOAD_CONCURRENCY`] independent
-/// downloads in flight (N-19): a slow or stalled song no longer serialises the
-/// whole album/artist behind it, while the shared pool keeps the server load
-/// polite.
+/// Songs are fetched with the configured number of independent downloads in
+/// flight (`PlaybackSettings::download_concurrency`, N-19): a slow or stalled
+/// song no longer serialises the whole album/artist behind it, while the
+/// window keeps the server load polite.
 async fn download(dbs: &Dbs, resolved: ResolvedIds) -> Result<()> {
     let song_ids = resolved.song_ids();
     if song_ids.is_empty() {
@@ -314,7 +314,7 @@ async fn download(dbs: &Dbs, resolved: ResolvedIds) -> Result<()> {
     let dbs = Dbs::clone(dbs);
     crate::fanout::for_each_windowed(
         song_ids,
-        crate::consts::DOWNLOAD_CONCURRENCY,
+        crate::playback_settings::current().download_window(),
         move |song_id| {
             let dbs = dbs.clone();
             async move { crate::media_actions::download_one(&dbs, &song_id).await }

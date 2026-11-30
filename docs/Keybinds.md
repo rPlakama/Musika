@@ -1,8 +1,7 @@
 # Musika keybinds
 
 Musika is keyboard-first. The keymap is Vim-flavoured: bindings can be
-sequences (`g g`), motions take a count prefix (`3j`, `10l`, `5G`), and a
-half-typed sequence times out after 800 ms.
+sequences (`g g`), and a half-typed sequence times out after 800 ms.
 
 `Ctrl-J` / `Ctrl-K` are universal list-navigation keys: down / up in any list,
 search, suggestion list, and insert mode. They work wherever the arrow keys
@@ -15,6 +14,7 @@ work, including the command line.
 | `Space` | Play/pause |
 | `Ctrl-N` / `Ctrl-P` | Next / previous track |
 | `,` / `.` | Seek back / forward 5 s. Holding repeats, and alternating the pair keeps counting in one bubble: the toast shows the repeat count plus the net distance (e.g. `Seek forward x3 (+15 s)`, or `Seek x4 (0 s)` when a `,.` spam nets out). While held, the progress bar shows a ghost band where the playhead will land. |
+| `0`–`9` | Jump to that ninth of the track: `0` = start, `1` = 1/9, …, `9` = the end. `0` alone works when the track length is unknown. |
 | `-` / `=` (`+`) | Volume down / up 5%, with the same held-key counter, a direction chevron and the resulting level. |
 | `m` | Mute. A sticky toast stays on screen until you unmute. |
 | `Ctrl-R` | Cycle repeat (off → all → one) |
@@ -27,8 +27,21 @@ work, including the command line.
 | `Shift-Q` | Home: close overlays, leave fullscreen and pop every page |
 | `q` | Back; reaching Home ends the travel session. Press twice at Home for `qq`, the true quit (closing the window only closes the UI and leaves the core daemon playing in the tray). |
 | `Esc` / `Ctrl-[` | Cancel and hierarchical Back |
-| `1`–`9` prefix | Count for the next motion or action |
 | `Ctrl-J` / `Ctrl-K` | Move down / up in the current list or text selector |
+
+## Login form
+
+| Keys | Action |
+| --- | --- |
+| `Tab` / `Shift-Tab` | Move between the visible fields |
+| `Enter` | Log in / add the account |
+| `F2` | Offline sign-in with a saved account (password mode only) |
+| `F3` | Toggle password ↔ API-key sign-in |
+
+API-key sign-in needs a Navidrome ≥ 0.65 server: create a key under
+**Settings → Players & API keys** in Navidrome, then enter only the server URL
+and the key. Pressing `F3` from password mode clears the secret field; the
+server resolves the account name through `tokenInfo`.
 
 ## Lists and pages
 

@@ -122,12 +122,12 @@ The header is 8 bytes, integers are little-endian, a payload may not exceed
 `player_request`/`player_reply` (about 14 bytes), `queue_delta`, `ping`/`pong`,
 `activate`) and JSON for the cold control path (`hello`/`welcome`/`reject`/
 `bye`/`protocol_error`, the method-shaped `request_json`/`reply_json` bridge
-requests and the 38 `event_json` bridge events). Version comes first: the client
+requests and the `event_json` bridge events). Version comes first: the client
 sends `Hello { proto, role: ui|control, client, features }` and the core answers
 `Welcome { proto, core_version, session, features }`. A different `proto` gets
 `Reject { code: version_mismatch }` and the connection closes, so mismatched
-builds fail loudly. Bridge requests stay method-shaped (about 58 methods) but
-are now correlated by id and acked.
+builds fail loudly. Bridge requests stay method-shaped and are correlated by
+id and acked.
 
 ## Playback state and queue
 

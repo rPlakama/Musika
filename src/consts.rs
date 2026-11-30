@@ -19,9 +19,10 @@
 /// Bounded concurrency for network fetch fan-outs (index, covers, lyrics).
 pub const FETCH_CONCURRENCY: usize = 8;
 
-/// Bounded concurrency for download passes — at most this many song fetches
-/// in flight at once (the shared pool stays polite to the server).
-pub const DOWNLOAD_CONCURRENCY: usize = 3;
+/// Default number of download fetches in flight at once. The user can change
+/// it in the settings overlay (`PlaybackSettings::download_concurrency`); this
+/// constant is only the default for a fresh/corrupt settings row.
+pub const DEFAULT_DOWNLOAD_CONCURRENCY: u32 = 3;
 
 /// Default player volume before UI overrides.
 pub const DEFAULT_VOLUME: f64 = 70.0;

@@ -56,6 +56,167 @@ pub enum OutputBackend {
     Alsa,
 }
 
+/// Profile of the bytes stored by an offline download.
+///
+/// `Original` keeps the server's original file. The transcoded variants ask
+/// the standard Subsonic `stream?format=…&maxBitRate=…` endpoint for a fresh
+/// encode; the server may cap the bitrate, so the stored quality records the
+/// requested profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, Default)]
+pub enum DownloadFormat {
+    #[default]
+    #[serde(rename = "original")]
+    Original,
+    #[serde(rename = "mp3-128")]
+    Mp3128,
+    #[serde(rename = "mp3-192")]
+    Mp3192,
+    #[serde(rename = "mp3-320")]
+    Mp3320,
+    #[serde(rename = "opus-128")]
+    Opus128,
+    #[serde(rename = "opus-256")]
+    Opus256,
+    #[serde(rename = "opus-320")]
+    Opus320,
+}
+
+#[cfg_attr(
+    not(any(test, feature = "gpuui")),
+    expect(
+        dead_code,
+        reason = "cycling and labels are consumed by the GPUI settings overlay; the headless daemon only resolves stored profiles"
+    )
+)]
+impl DownloadFormat {
+    /// Every profile in settings-overlay cycle order.
+    pub const ALL: [Self; 7] = [
+        Self::Original,
+        Self::Mp3128,
+        Self::Mp3192,
+        Self::Mp3320,
+        Self::Opus128,
+        Self::Opus256,
+        Self::Opus320,
+    ];
+
+    /// Human-readable label for the settings overlay.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Original => "Original",
+            Self::Mp3128 => "MP3 128 kbps",
+            Self::Mp3192 => "MP3 192 kbps",
+            Self::Mp3320 => "MP3 320 kbps",
+            Self::Opus128 => "Opus 128 kbps",
+            Self::Opus256 => "Opus 256 kbps",
+            Self::Opus320 => "Opus 320 kbps",
+        }
+    }
+
+    /// Subsonic `format` value; `None` means the original file.
+    pub fn codec(self) -> Option<&'static str> {
+        match self {
+            Self::Original => None,
+            Self::Mp3128 | Self::Mp3192 | Self::Mp3320 => Some("mp3"),
+            Self::Opus128 | Self::Opus256 | Self::Opus320 => Some("opus"),
+        }
+    }
+
+    /// Requested `maxBitRate` in kbps; `None` for the original file.
+    pub fn bitrate(self) -> Option<u32> {
+        match self {
+            Self::Original => None,
+            Self::Mp3128 | Self::Opus128 => Some(128),
+            Self::Mp3192 => Some(192),
+            Self::Mp3320 | Self::Opus320 => Some(320),
+            Self::Opus256 => Some(256),
+        }
+    }
+
+    /// The stored blob's extension: the source suffix for Original, the codec
+    /// name for a transcode.
+    pub fn extension(self) -> Option<&'static str> {
+        self.codec()
+    }
+
+    /// Identity of the requested download profile, recorded in
+    /// `media.quality`. `"original"` is also the value written by releases
+    /// before configurable downloads existed, so existing files stay valid.
+    pub fn quality_key(self) -> String {
+        match (self.codec(), self.bitrate()) {
+            (Some(codec), Some(bitrate)) => format!("download:{codec}:{bitrate}"),
+            _ => "original".to_string(),
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match Self::ALL.iter().position(|format| *format == self) {
+            Some(index) => Self::ALL[(index + 1) % Self::ALL.len()],
+            None => Self::Original,
+        }
+    }
+
+    pub fn prev(self) -> Self {
+        match Self::ALL.iter().position(|format| *format == self) {
+            Some(index) => Self::ALL[(index + Self::ALL.len() - 1) % Self::ALL.len()],
+            None => Self::Original,
+        }
+    }
+}
+
+/// Values the settings overlay cycles through for parallel downloads.
+#[cfg_attr(
+    not(any(test, feature = "gpuui")),
+    expect(
+        dead_code,
+        reason = "the ladder is consumed by the GPUI settings overlay; the headless daemon only reads the stored window"
+    )
+)]
+pub const DOWNLOAD_CONCURRENCY_STEPS: [u32; 8] = [1, 2, 3, 4, 6, 8, 12, 16];
+
+/// Hard cap for a hand-edited concurrency value.
+pub const DOWNLOAD_CONCURRENCY_MAX: u32 = 16;
+
+/// Clamps a configured/edited download concurrency into the supported range.
+pub fn clamp_download_concurrency(value: u32) -> u32 {
+    value.clamp(1, DOWNLOAD_CONCURRENCY_MAX)
+}
+
+/// Next value on the settings ladder (wrapping to the smallest).
+#[cfg_attr(
+    not(any(test, feature = "gpuui")),
+    expect(
+        dead_code,
+        reason = "the ladder is consumed by the GPUI settings overlay; the headless daemon only reads the stored window"
+    )
+)]
+pub fn next_download_concurrency(current: u32) -> u32 {
+    let current = clamp_download_concurrency(current);
+    DOWNLOAD_CONCURRENCY_STEPS
+        .iter()
+        .copied()
+        .find(|value| *value > current)
+        .unwrap_or(DOWNLOAD_CONCURRENCY_STEPS[0])
+}
+
+/// Previous value on the settings ladder (wrapping to the largest).
+#[cfg_attr(
+    not(any(test, feature = "gpuui")),
+    expect(
+        dead_code,
+        reason = "the ladder is consumed by the GPUI settings overlay; the headless daemon only reads the stored window"
+    )
+)]
+pub fn prev_download_concurrency(current: u32) -> u32 {
+    let current = clamp_download_concurrency(current);
+    DOWNLOAD_CONCURRENCY_STEPS
+        .iter()
+        .copied()
+        .rev()
+        .find(|value| *value < current)
+        .unwrap_or(DOWNLOAD_CONCURRENCY_STEPS[DOWNLOAD_CONCURRENCY_STEPS.len() - 1])
+}
+
 /// Every persisted playback preference. Missing fields fall back to
 /// [`Self::default`] through `#[serde(default)]`, so a settings row written by
 /// an older release never fails to load.
@@ -79,6 +240,10 @@ pub struct PlaybackSettings {
     pub stream_max_bitrate: u32,
     /// `None`/`original` or a Subsonic format (`mp3`, `opus`, …).
     pub stream_format: Option<String>,
+    /// Profile used for offline downloads (original or a transcoded encode).
+    pub download_format: DownloadFormat,
+    /// How many song downloads may run at once (1..=16).
+    pub download_concurrency: u32,
     pub stream_cache: bool,
     pub stream_cache_mib: u64,
     /// Resample every track to `fixed_pipeline_hz` instead of following native
@@ -110,6 +275,8 @@ impl Default for PlaybackSettings {
             alsa_device: "default".to_string(),
             stream_max_bitrate: 0,
             stream_format: None,
+            download_format: DownloadFormat::Original,
+            download_concurrency: crate::consts::DEFAULT_DOWNLOAD_CONCURRENCY,
             stream_cache: true,
             stream_cache_mib: 2048,
             fixed_pipeline_rate: false,
@@ -180,6 +347,11 @@ impl PlaybackSettings {
         rate.clamp(44_100, 192_000)
     }
 
+    /// Number of simultaneous download fetches (always at least one).
+    pub fn download_window(&self) -> usize {
+        clamp_download_concurrency(self.download_concurrency) as usize
+    }
+
     /// True when no transcode/bitrate cap is requested.
     pub fn stream_is_original(&self) -> bool {
         self.stream_max_bitrate == 0
@@ -222,6 +394,7 @@ impl PlaybackSettings {
         }
         self.color_saturation = self.color_saturation.clamp(-1.0, 1.0);
         self.stream_cache_mib = Self::clamp_cache_mib(self.stream_cache_mib);
+        self.download_concurrency = clamp_download_concurrency(self.download_concurrency);
         self
     }
 }

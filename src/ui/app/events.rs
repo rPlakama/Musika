@@ -403,25 +403,24 @@ impl AppRoot {
             }
             Event::DownloadSettled => {
                 self.push_toast("Download updated.".to_string(), None);
-                self.marks.signature = None;
-                self.ensure_marks();
-                // The downloaded-catalog views gain or lose rows with the
-                // ledger, so they must be rebuilt (marks alone cannot add a
-                // row the server-backed list never had).
-                if self.connection_offline
-                    || self.view.order_label() == crate::library::DOWNLOADED_ORDER
-                {
-                    self.reload();
-                }
-                if let Some((kind, id)) = self.page.as_ref().and_then(|page| {
-                    matches!(page.descriptor.kind, PageKind::Album | PageKind::Artist)
-                        .then(|| (page.descriptor.kind, page.descriptor.id.clone()))
-                }) {
-                    if let Some(page) = self.page.as_mut() {
-                        page.container_downloading = false;
-                    }
-                    self.bridge.request_container_state(kind, id);
-                }
+                self.refresh_download_surfaces();
+            }
+            Event::DownloadsUpgraded { updated, failed } => {
+                let message = if failed == 0 {
+                    format!("Re-downloaded {updated} track(s) in the configured format.")
+                } else if updated == 0 {
+                    format!(
+                        "{failed} download(s) could not be converted; \
+                         the old copies were kept."
+                    )
+                } else {
+                    format!(
+                        "{updated} download(s) updated, {failed} failed; \
+                         the old copies were kept."
+                    )
+                };
+                self.push_toast(message, None);
+                self.refresh_download_surfaces();
             }
             Event::OpenPage { descriptor } => {
                 self.open_descriptor(descriptor);
@@ -867,9 +866,33 @@ impl AppRoot {
 }
 
 impl AppRoot {
+    /// Re-reads the download marks and any downloaded-catalog surface after a
+    /// download mutation. Shared by the single-download settle event and the
+    /// bulk download-format upgrade pass.
+    fn refresh_download_surfaces(&mut self) {
+        self.marks.signature = None;
+        self.ensure_marks();
+        // The downloaded-catalog views gain or lose rows with the ledger, so
+        // they must be rebuilt (marks alone cannot add a row that the
+        // server-backed list never had).
+        if self.connection_offline || self.view.order_label() == crate::library::DOWNLOADED_ORDER {
+            self.reload();
+        }
+        if let Some((kind, id)) = self.page.as_ref().and_then(|page| {
+            matches!(page.descriptor.kind, PageKind::Album | PageKind::Artist)
+                .then(|| (page.descriptor.kind, page.descriptor.id.clone()))
+        }) {
+            if let Some(page) = self.page.as_mut() {
+                page.container_downloading = false;
+            }
+            self.bridge.request_container_state(kind, id);
+        }
+    }
+
     pub(in crate::ui) fn login_state(mode: LoginMode, offline_available: bool) -> LoginState {
         LoginState {
             mode,
+            auth: LoginAuth::Password,
             server: TextModal::new(),
             username: TextModal::new(),
             password: TextModal::new(),

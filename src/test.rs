@@ -98,6 +98,8 @@ mod lyrics;
 
 mod media;
 
+mod media_actions;
+
 mod model;
 
 mod mpris;

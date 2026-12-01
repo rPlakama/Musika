@@ -4,9 +4,10 @@ Musika drives audio playback through a single persistent, crash-isolated,
 headless **`mpv`** subprocess over a private Unix-domain JSON IPC socket.
 There are no PipeWire, ALSA, or FFmpeg Rust FFI bindings in `Cargo.toml`;
 the Nix flake packages a stripped audio-only `mpvAudio` derivation
-(`mpv-unwrapped.override` inheriting `ffmpeg-headless` with PipeWire + ALSA
-support and all video/GUI/scripting/disc features disabled) as a runtime
-dependency of the headless `musika` core.
+(PipeWire + ALSA support, all video/GUI/scripting/disc features disabled,
+a curated audio-only FFmpeg and a client-only PipeWire) as a runtime
+dependency of the headless `musika` core. The package map and the stripped
+component matrix are in [MPV.md](MPV.md).
 
 ## Modules
 

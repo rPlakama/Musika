@@ -15,6 +15,7 @@ noctalia/
 !docs/Playback.md
 !docs/Radio.md
 !docs/Navidrome-0.65-Tasks.md
+!docs/MPV.md
 DankMaterialShell/
 
 # Runtime databases (never tracked; the app creates them under ~/.config/musika)

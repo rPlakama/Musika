@@ -3,6 +3,18 @@
 All notable changes to Musika, newest first. `TASKLISTMAJOR.md` tracks the
 open work; this file is the release history.
 
+## Unreleased
+
+- **Lean MPV runtime:** ship a curated audio-only FFmpeg (no encoders,
+  muxers, video/subtitle codecs, devices or external codec libraries; OpenSSL
+  TLS), a client-only PipeWire (no GStreamer/libcamera/Bluetooth/PulseAudio/
+  JACK/server integrations) and a trimmed MPV that no longer installs the
+  `umpv` script payload/subfont (Python 3 and FreeFont leave the closure).
+  The full Nix closure drops from 752.0 MiB NAR / 218 paths to 214.1 MiB NAR
+  / 66 paths — 537.9 MiB (71.5%) smaller — with the MPV integration tests and
+  the Navidrome playback surface unchanged. Mapping and strip matrix in
+  `docs/MPV.md`.
+
 ## 0.8.2 - _Player keys, digit seeks & download profiles_
 
 - **Absolute digit seeks:** `0`–`9` jump to that ninth of the current track

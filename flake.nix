@@ -34,15 +34,265 @@
       ];
       fontDataDirs = pkgs.lib.makeSearchPath "share" fonts;
 
-      # Headless FFmpeg inherited by our stripped audio-only MPV runtime.
-      ffmpegAudio = pkgs.ffmpeg-headless;
+      # Audio-only FFmpeg for the Navidrome client. Musika only decodes music
+      # bytes served by /rest/stream (or a downloaded file), so encoders,
+      # muxers, video/subtitle codecs, devices, playback programs and every
+      # external codec library are unreachable. Keep the component allow-list
+      # below in sync with docs/MPV.md.
+      ffmpegAudio =
+        (pkgs.ffmpeg-headless.override {
+          withGnutls = false;
+          withAlsa = false;
+          withAmf = false;
+          withAom = false;
+          withAribb24 = false;
+          withAribcaption = false;
+          withAss = false;
+          withAvisynth = false;
+          withBluray = false;
+          withBs2b = false;
+          withBzlib = false;
+          withCaca = false;
+          withCdio = false;
+          withChromaprint = false;
+          withCodec2 = false;
+          withCuda = false;
+          withCudaLLVM = false;
+          withCudaNVCC = false;
+          withCuvid = false;
+          withDav1d = false;
+          withDavs2 = false;
+          withDc1394 = false;
+          withDrm = false;
+          withDvdnav = false;
+          withDvdread = false;
+          withFdkAac = false;
+          withNvcodec = false;
+          withFlite = false;
+          withFontconfig = false;
+          withFreetype = false;
+          withFrei0r = false;
+          withFribidi = false;
+          withGme = false;
+          withGmp = false;
+          withGsm = false;
+          withHarfbuzz = false;
+          withIlbc = false;
+          withJack = false;
+          withJxl = false;
+          withKvazaar = false;
+          withLadspa = false;
+          withLc3 = false;
+          withLcevcdec = false;
+          withLcms2 = false;
+          withLzma = false;
+          withModplug = false;
+          withMp3lame = false;
+          withMysofa = false;
+          withNpp = false;
+          withNvdec = false;
+          withNvenc = false;
+          withOpenal = false;
+          withOpenapv = false;
+          withOpencl = false;
+          withOpencoreAmrnb = false;
+          withOpencoreAmrwb = false;
+          withOpengl = false;
+          withOpenh264 = false;
+          withOpenjpeg = false;
+          withOpenmpt = false;
+          withOpus = false;
+          withPlacebo = false;
+          withPulse = false;
+          withQrencode = false;
+          withQuirc = false;
+          withRav1e = false;
+          withRist = false;
+          withRtmp = false;
+          withRubberband = false;
+          withSamba = false;
+          withSdl2 = false;
+          withShaderc = false;
+          withShine = false;
+          withSnappy = false;
+          withSoxr = false;
+          withSpeex = false;
+          withSrt = false;
+          withSsh = false;
+          withSvg = false;
+          withSvtav1 = false;
+          withTensorflow = false;
+          withTheora = false;
+          withTwolame = false;
+          withUavs3d = false;
+          withV4l2 = false;
+          withV4l2M2m = false;
+          withVaapi = false;
+          withVdpau = false;
+          withVidStab = false;
+          withVmaf = false;
+          withVoAmrwbenc = false;
+          withVorbis = false;
+          withVpl = false;
+          withVpx = false;
+          withVulkan = false;
+          withVvenc = false;
+          withWebp = false;
+          withWhisper = false;
+          withX264 = false;
+          withX265 = false;
+          withXavs = false;
+          withXavs2 = false;
+          withXcb = false;
+          withXcbShape = false;
+          withXcbShm = false;
+          withXcbxfixes = false;
+          withXevd = false;
+          withXeve = false;
+          withXlib = false;
+          withXml2 = false;
+          withXvid = false;
+          withZimg = false;
+          withZmq = false;
+          withZlib = false;
+          withZvbi = false;
+          buildFfmpeg = false;
+          buildFfplay = false;
+          buildFfprobe = false;
+          withDocumentation = false;
+          withManPages = false;
+          withHtmlDoc = false;
+          withPodDoc = false;
+          withTxtDoc = false;
+        }).overrideAttrs
+          (old: {
+            # HTTPS through OpenSSL: it is already in the app closure, while
+            # GnuTLS would add p11-kit/libunbound/nettle for no benefit.
+            buildInputs = (old.buildInputs or [ ]) ++ [ pkgs.openssl ];
+            doCheck = false;
+            doInstallCheck = false;
+            # FFmpeg 9 builds its test programs during `all`; the package ships
+            # libraries only. Pinned to the flake's ffmpeg-headless 9.0.1;
+            # recheck this block on an FFmpeg bump.
+            postPatch = (old.postPatch or "") + ''
+              printf '\nTESTOBJS :=\nTESTPROGS :=\nHOSTPROGS :=\n' >> ffbuild/common.mak
+            '';
+            configureFlags = (old.configureFlags or [ ]) ++ [
+              "--disable-everything"
+              "--enable-network"
+              "--enable-openssl"
+              "--enable-protocol=file,http,https,tcp,tls"
+              # Music containers Navidrome serves (originals + transcodes).
+              "--enable-demuxer=aac,ac3,aiff,ape,asf,au,caf,dsf,dts,dtshd,eac3,flac,loas,matroska,mp3,mpc,mpc8,mov,ogg,tta,w64,wav,wv"
+              # Audio decoders only; all PCM variants stay for WAV/AIFF/CAF.
+              "--enable-decoder=aac,aac_fixed,aac_latm,ac3,ac3_fixed,alac,ape,dca,dsd_lsbf,dsd_lsbf_planar,dsd_msbf,dsd_msbf_planar,eac3,flac,mlp,mp1,mp1float,mp2,mp2float,mp3,mp3float,mpc7,mpc8,opus,pcm_alaw,pcm_bluray,pcm_dvd,pcm_f16le,pcm_f24le,pcm_f32be,pcm_f32le,pcm_f64be,pcm_f64le,pcm_lxf,pcm_mulaw,pcm_s16be,pcm_s16be_planar,pcm_s16le,pcm_s16le_planar,pcm_s24be,pcm_s24daud,pcm_s24le,pcm_s24le_planar,pcm_s32be,pcm_s32le,pcm_s32le_planar,pcm_s64be,pcm_s64le,pcm_s8,pcm_s8_planar,pcm_sga,pcm_u16be,pcm_u16le,pcm_u24be,pcm_u24le,pcm_u32be,pcm_u32le,pcm_u8,pcm_vidc,speex,truehd,tta,vorbis,wavpack,wmalossless,wmapro,wmav1,wmav2,wmavoice"
+              "--enable-parser=aac,aac_latm,ac3,dca,flac,mpegaudio,opus,vorbis"
+              # ReplayGain (volume), Equalizer APO (the rest) and conversion.
+              "--enable-filter=volume,equalizer,lowshelf,highshelf,lowpass,highpass,bandpass,bandreject,firequalizer,aresample,aformat,anull,atrim,abuffer,abuffersink"
+              "--enable-bsf=aac_adtstoasc,extract_extradata,null"
+            ];
+          });
 
-      # Stripped audio-only MPV: keeps PipeWire + ALSA output backends and
-      # FFmpeg lavfi audio filters (Equalizer APO, ReplayGain, gapless) while
-      # dropping all video/GUI/scripting/disc/archive dependencies.
+      # PipeWire client library for MPV's `--ao=pipewire`. The system PipeWire
+      # daemon is the server; Musika only needs libpipewire plus the SPA
+      # conversion plugins, so the server-side integrations (GStreamer,
+      # libcamera, BlueZ, PulseAudio, JACK, V4L2, Avahi, RAOP, ROC, WebRTC,
+      # systemd/logind/udev, ALSA/FFmpeg SPA modules) are not built.
+      pipewireAudio =
+        (pkgs.pipewire.override {
+          enableSystemd = false;
+          zeroconfSupport = false;
+          raopSupport = false;
+          rocSupport = false;
+          x11Support = false;
+          bluezSupport = false;
+          ffadoSupport = false;
+          vulkanSupport = false;
+          onnxruntimeSupport = false;
+        }).overrideAttrs
+          (old: {
+            outputs = [
+              "out"
+              "dev"
+            ];
+            doCheck = false;
+            doInstallCheck = false;
+            nativeBuildInputs = [
+              pkgs.meson
+              pkgs.ninja
+              pkgs.pkg-config
+              pkgs.python3
+            ];
+            buildInputs = [ pkgs.glib ];
+            mesonFlags = [
+              "-Ddocs=disabled"
+              "-Dman=disabled"
+              "-Dexamples=disabled"
+              "-Dtests=disabled"
+              "-Dinstalled_tests=disabled"
+              "-Dpipewire-alsa=disabled"
+              "-Dpipewire-jack=disabled"
+              "-Dpipewire-v4l2=disabled"
+              "-Djack=disabled"
+              "-Dalsa=disabled"
+              "-Dbluez5=disabled"
+              "-Dvulkan=disabled"
+              "-Dx11=disabled"
+              "-Dx11-xfixes=disabled"
+              "-Dlibcamera=disabled"
+              "-Dlibpulse=disabled"
+              "-Dffmpeg=disabled"
+              "-Dpw-cat=disabled"
+              "-Dpw-cat-ffmpeg=disabled"
+              "-Dgstreamer=disabled"
+              "-Dgstreamer-device-provider=disabled"
+              "-Dudev=disabled"
+              "-Dlogind=disabled"
+              "-Dlibsystemd=disabled"
+              "-Dsystemd-system-service=disabled"
+              "-Dsystemd-user-service=disabled"
+              "-Dselinux=disabled"
+              "-Dlibffado=disabled"
+              "-Dsndfile=disabled"
+              "-Dlibmysofa=disabled"
+              "-Dlibusb=disabled"
+              "-Dreadline=disabled"
+              "-Dfftw=disabled"
+              "-Debur128=disabled"
+              "-Dopus=disabled"
+              "-Dlibcanberra=disabled"
+              "-Droc=disabled"
+              "-Davahi=disabled"
+              "-Draop=disabled"
+              "-Dcompress-offload=disabled"
+              "-Dsnap=disabled"
+              "-Ddbus=disabled"
+              "-Dgsettings=disabled"
+              "-Dgsettings-pulse-schema=disabled"
+              "-Dlegacy-rtkit=false"
+              "-Dflatpak=disabled"
+              "-Davb=disabled"
+              "-Donnxruntime=disabled"
+              "-Decho-cancel-webrtc=disabled"
+              "-Dv4l2=disabled"
+              "-Dlv2=disabled"
+              "-Dsession-managers="
+              "-Dudevrulesdir=lib/udev/rules.d"
+              "-Drlimits-install=false"
+              "-Dsdl2=disabled"
+              "-Dsysconfdir=/etc"
+            ];
+          });
+
+      # Audio-only MPV: keeps the PipeWire + ALSA outputs, lavfi EQ,
+      # ReplayGain and gapless playback. Video/GUI/scripting/disc/archive
+      # paths are off, and the shipped scripts/font (umpv, identify, subfont)
+      # are not installed: they only pulled Python and FreeFont into the
+      # runtime closure.
       mpvAudio =
         (pkgs.mpv-unwrapped.override {
           ffmpeg = ffmpegAudio;
+          pipewire = pipewireAudio;
           pipewireSupport = true;
           alsaSupport = true;
           pulseSupport = false;
@@ -69,12 +319,30 @@
           zimgSupport = false;
         }).overrideAttrs
           (old: {
+            outputs = [
+              "out"
+              "dev"
+            ];
             mesonFlags = (old.mesonFlags or [ ]) ++ [
               "-Dlua=disabled"
               "-Dlibmpv=false"
               "-Dcplayer=true"
+              "-Duchardet=disabled"
+              "-Dzlib=disabled"
+              "-Diconv=disabled"
+              "-Djpeg=disabled"
+              "-Dlcms2=disabled"
+              "-Dx11-clipboard=disabled"
+              "-Dlibavdevice=disabled"
+              "-Dcplugins=enabled"
+              "-Dmanpage-build=disabled"
+              "-Dbuild-date=false"
             ];
+            postInstall = ''
+              mkdir -p $out/share/mpv
+            '';
           });
+
 
       musika = pkgs.rustPlatform.buildRustPackage {
         pname = "musika";
@@ -264,6 +532,9 @@
             rustfmt
             libglvnd
             mpvAudio
+            # Fixture encoder for scripts/check-mpv-lean.sh: the shipped
+            # ffmpegAudio has no encoders/programs, the dev shell does.
+            ffmpeg-headless
             openssl
             sqlx-cli
             clippy

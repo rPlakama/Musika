@@ -62,3 +62,11 @@ jobs:
         env:
           XDG_CACHE_HOME: ${{ github.workspace }}/.nix-cache
         run: nix develop --command cargo test --lib --features io-uring io_uring_read
+
+      # The packaged MPV runtime is not plain mpv: it has a curated FFmpeg
+      # component set and a client-only PipeWire. This checks the Navidrome
+      # playback surface (codecs, HTTP, EQ, ReplayGain, seek) before a tag.
+      - name: Lean MPV runtime checks
+        env:
+          XDG_CACHE_HOME: ${{ github.workspace }}/.nix-cache
+        run: nix develop --command scripts/check-mpv-lean.sh

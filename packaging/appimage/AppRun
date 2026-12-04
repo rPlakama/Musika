@@ -1,0 +1,26 @@
+#!/bin/sh
+set -eu
+
+APPDIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
+
+export MUSIKA_ASSET_DIR="${MUSIKA_ASSET_DIR:-$APPDIR/usr/share/musika}"
+export MUSIKA_UI_BIN="${MUSIKA_UI_BIN:-$APPDIR/usr/bin/musika-ui}"
+export MUSIKA_FOREGROUND_DAEMON="${MUSIKA_FOREGROUND_DAEMON:-1}"
+
+# Avoid exporting LD_LIBRARY_PATH globally so host mpv spawned by musika
+# never picks up bundled libraries; musika and musika-ui use RPATH=$ORIGIN/../lib.
+if [ -z "${SSL_CERT_FILE:-}" ]; then
+    for cert in \
+        /etc/ssl/certs/ca-certificates.crt \
+        /etc/pki/tls/certs/ca-bundle.crt \
+        /etc/ssl/ca-bundle.pem \
+        /etc/ssl/cert.pem
+    do
+        if [ -r "$cert" ]; then
+            export SSL_CERT_FILE="$cert"
+            break
+        fi
+    done
+fi
+
+exec "$APPDIR/usr/bin/musika" "$@"

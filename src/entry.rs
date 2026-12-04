@@ -151,14 +151,37 @@ fn exec_ui() -> ! {
     std::process::exit(1);
 }
 
+/// Returns `true` when `MUSIKA_FOREGROUND_DAEMON` requests keeping the launcher
+/// process alive for the lifetime of a newly spawned daemon (used by AppImage
+/// so the FUSE mount stays mounted while `musika --daemon` runs).
+fn is_foreground_daemon_value(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_some_and(|value| !value.is_empty() && value != "0")
+}
+
+fn keep_daemon_in_foreground() -> bool {
+    is_foreground_daemon_value(std::env::var_os("MUSIKA_FOREGROUND_DAEMON").as_deref())
+}
+
+fn stop_foreground_daemon(daemon_child: Option<std::process::Child>) {
+    if let Some(mut child) = daemon_child {
+        _ = child.kill();
+        _ = child.wait();
+    }
+}
+
 /// Default `musika` invocation: connect to the existing core (or start it),
-/// then ask it to spawn/raise the GPUI child. The CLI process exits; the core
-/// and the child live on.
+/// then ask it to spawn/raise the GPUI child. Unless foreground mode is
+/// active, the CLI process exits and the core and child live on.
 fn launch_or_show() {
+    let foreground = keep_daemon_in_foreground();
+    let mut daemon_child = None;
     let ipc = crate::ipc::socket_path();
     if std::os::unix::net::UnixStream::connect(&ipc).is_err() {
-        spawn_detached_daemon();
+        daemon_child = spawn_daemon(!foreground);
         if !wait_for_socket(&ipc, std::time::Duration::from_secs(8)) {
+            if foreground {
+                stop_foreground_daemon(daemon_child);
+            }
             eprintln!(
                 "musika: the core daemon did not start; see {}",
                 daemon_log_path()
@@ -174,14 +197,23 @@ fn launch_or_show() {
         &crate::ipc::daemon_socket_path(),
         std::time::Duration::from_secs(3),
     ) {
+        if foreground {
+            stop_foreground_daemon(daemon_child);
+        }
         eprintln!("musika: the core UI socket is not ready");
         std::process::exit(1);
     }
     for _ in 0..20 {
         if crate::ipc::send_line("show") {
+            if foreground && let Some(mut child) = daemon_child {
+                _ = child.wait();
+            }
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    if foreground {
+        stop_foreground_daemon(daemon_child);
     }
     eprintln!("musika: could not ask the core to show the window");
     std::process::exit(1);
@@ -204,11 +236,11 @@ fn daemon_log_path() -> Option<std::path::PathBuf> {
         .map(|dir| dir.join("musika-daemon.log"))
 }
 
-fn spawn_detached_daemon() {
+fn spawn_daemon(detached: bool) -> Option<std::process::Child> {
     use std::os::unix::process::CommandExt;
     let Ok(exe) = std::env::current_exe() else {
         eprintln!("musika: cannot locate the executable");
-        return;
+        return None;
     };
     let mut command = std::process::Command::new(exe);
     command.arg("--daemon");
@@ -227,12 +259,14 @@ fn spawn_detached_daemon() {
             command.stderr(std::process::Stdio::from(file2));
         }
     }
-    let child_setup = || {
-        // SAFETY: `setsid(2)` takes no pointers, allocates nothing and returns
-        // -1 on failure; it is async-signal-safe, which is what the
-        // fork/exec window requires.
-        if unsafe { libc::setsid() } == -1 {
-            return Err(std::io::Error::last_os_error());
+    let child_setup = move || {
+        if detached {
+            // SAFETY: `setsid(2)` takes no pointers, allocates nothing and returns
+            // -1 on failure; it is async-signal-safe, which is what the
+            // fork/exec window requires.
+            if unsafe { libc::setsid() } == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
         }
         // The launcher's descriptors (and anything inherited from a terminal
         // or shell) must not survive into the long-lived core.
@@ -240,14 +274,16 @@ fn spawn_detached_daemon() {
         Ok(())
     };
     // SAFETY: `pre_exec` requires the closure to be async-signal-safe in the
-    // forked child; `child_setup` only calls `setsid(2)` and
-    // `last_os_error()`, holds no locks and allocates nothing.
+    // forked child; `child_setup` only calls `setsid(2)` (when detached),
+    // `close_inherited_fds`, and `last_os_error()`, holds no locks and allocates
+    // nothing.
     unsafe {
         command.pre_exec(child_setup);
     }
     match command.spawn() {
         Ok(child) => {
             eprintln!("musika: core daemon started (pid {})", child.id());
+            Some(child)
         }
         Err(error) => {
             eprintln!("musika: could not start the core daemon: {error}");
@@ -379,5 +415,15 @@ mod tests {
         );
 
         _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn foreground_daemon_flag_treats_unset_empty_and_zero_as_detached() {
+        use std::ffi::OsStr;
+        assert!(!is_foreground_daemon_value(None));
+        assert!(!is_foreground_daemon_value(Some(OsStr::new(""))));
+        assert!(!is_foreground_daemon_value(Some(OsStr::new("0"))));
+        assert!(is_foreground_daemon_value(Some(OsStr::new("1"))));
+        assert!(is_foreground_daemon_value(Some(OsStr::new("true"))));
     }
 }

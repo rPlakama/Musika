@@ -1,0 +1,231 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-rpm:
+    name: Build RPM (x86_64)
+    runs-on: ubuntu-24.04
+    container: registry.fedoraproject.org/fedora:latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Fedora build dependencies
+        run: |
+          dnf install -y --setopt=install_weak_deps=False \
+            gcc \
+            gcc-c++ \
+            make \
+            pkgconf-pkg-config \
+            rpm-build \
+            desktop-file-utils \
+            librsvg2-tools \
+            openssl-devel \
+            sqlite-devel \
+            wayland-devel \
+            libxkbcommon-devel \
+            libxkbcommon-x11-devel \
+            libX11-devel \
+            libXcursor-devel \
+            libXrandr-devel \
+            libXi-devel \
+            libxcb-devel \
+            fontconfig-devel \
+            freetype-devel \
+            vulkan-loader-devel \
+            libglvnd-devel \
+            curl \
+            ca-certificates \
+            git
+
+      - name: Install Rust toolchain
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: rpm-${{ hashFiles('Cargo.lock') }}
+
+      - name: Resolve package version
+        shell: bash
+        run: |
+          CARGO_VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+          if [ -z "$CARGO_VERSION" ]; then
+            echo "error: could not parse version from Cargo.toml" >&2
+            exit 1
+          fi
+          if [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
+            TAG_VERSION="${GITHUB_REF_NAME#v}"
+            if [ "$TAG_VERSION" != "$CARGO_VERSION" ]; then
+              echo "error: tag v${TAG_VERSION} does not match Cargo.toml version ${CARGO_VERSION}" >&2
+              exit 1
+            fi
+          fi
+          RPM_VERSION="${CARGO_VERSION//-/\~}"
+          echo "VERSION=$CARGO_VERSION" >> "$GITHUB_ENV"
+          echo "RPM_VERSION=$RPM_VERSION" >> "$GITHUB_ENV"
+
+      - name: Verify icon assets
+        run: sh scripts/check-icons.sh
+
+      - name: Build release binaries
+        run: cargo build --release --locked --bins
+
+      - name: Build RPM package
+        run: |
+          rpmbuild -bb packaging/rpm/musika.spec \
+            --define "_topdir $PWD/rpmbuild" \
+            --define "version $RPM_VERSION" \
+            --define "srcdir $PWD"
+
+      - name: Verify RPM package
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          find rpmbuild/RPMS -name '*.rpm' -exec cp -v {} dist/ \;
+          rpm_file="$(find dist -maxdepth 1 -name '*.rpm' -print -quit)"
+          test -n "$rpm_file"
+          rpm -qp --info "$rpm_file"
+          rpm -qp --requires "$rpm_file"
+          rpm_list="$(rpm -qp --list "$rpm_file")"
+          echo "$rpm_list"
+          for expected in \
+            /usr/bin/musika \
+            /usr/bin/musika-ui \
+            /usr/share/applications/musika.desktop \
+            /usr/share/musika/icons/musika.svg
+          do
+            echo "$rpm_list" | grep -Fx "$expected"
+          done
+
+      - name: Upload RPM artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: musika-rpm
+          path: dist/*.rpm
+
+  build-appimage:
+    name: Build AppImage (x86_64)
+    runs-on: ubuntu-24.04
+    container: ubuntu:22.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Ubuntu build dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential \
+            pkg-config \
+            curl \
+            ca-certificates \
+            git \
+            file \
+            desktop-file-utils \
+            librsvg2-bin \
+            libssl-dev \
+            libsqlite3-dev \
+            libwayland-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libx11-dev \
+            libxcursor-dev \
+            libxrandr-dev \
+            libxi-dev \
+            libxcb1-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libxcb-render0-dev \
+            libfontconfig1-dev \
+            libfreetype-dev \
+            libvulkan-dev \
+            libglvnd-dev
+
+      - name: Install Rust toolchain
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: appimage-${{ hashFiles('Cargo.lock') }}
+
+      - name: Resolve package version
+        shell: bash
+        run: |
+          CARGO_VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n1)"
+          if [ -z "$CARGO_VERSION" ]; then
+            echo "error: could not parse version from Cargo.toml" >&2
+            exit 1
+          fi
+          if [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
+            TAG_VERSION="${GITHUB_REF_NAME#v}"
+            if [ "$TAG_VERSION" != "$CARGO_VERSION" ]; then
+              echo "error: tag v${TAG_VERSION} does not match Cargo.toml version ${CARGO_VERSION}" >&2
+              exit 1
+            fi
+          fi
+          echo "VERSION=$CARGO_VERSION" >> "$GITHUB_ENV"
+
+      - name: Verify icon assets
+        run: sh scripts/check-icons.sh
+
+      - name: Build release binaries
+        run: cargo build --release --locked --bins
+
+      - name: Build and smoke-test AppImage
+        run: bash packaging/appimage/build-appimage.sh "$VERSION"
+
+      - name: Upload AppImage artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: musika-appimage
+          path: dist/*.AppImage
+
+  release:
+    name: Publish GitHub Release
+    needs:
+      - build-rpm
+      - build-appimage
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256 checksums
+        run: |
+          cd release-assets
+          sha256sum *.rpm *.AppImage > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          body: |
+            Runtime requirements:
+            - `mpv` installed on the host with PipeWire or ALSA audio support
+            - Vulkan drivers (`vulkan-loader` / ICD for your GPU)
+          files: release-assets/*

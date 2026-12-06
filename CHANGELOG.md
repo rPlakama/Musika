@@ -3,8 +3,17 @@
 All notable changes to Musika, newest first. `TASKLISTMAJOR.md` tracks the
 open work; this file is the release history.
 
-## Unreleased
+## 0.8.3 - _Fullscreen redesign & lean MPV runtime_
 
+- **Fullscreen player redesign (Design A, static cover):** the fullscreen
+  top bar and full-width bottom identity strip are gone. A fixed two-column
+  shell puts the cover, track identity and transport on the left and lyrics on
+  the right; the cover keeps the same size and position while focus, lyrics and
+  tracks change. Focus chrome is reduced to a translucent hairline ring around
+  the cover and a fading underline under the focused identity line. Inline
+  lyrics use a 30% larger type ramp (the floating overlay keeps its current
+  size), and when the window has no lyrics column the identity and transport
+  group anchors to the bottom of the player.
 - **Lean MPV runtime:** ship a curated audio-only FFmpeg (no encoders,
   muxers, video/subtitle codecs, devices or external codec libraries; OpenSSL
   TLS), a client-only PipeWire (no GStreamer/libcamera/Bluetooth/PulseAudio/
@@ -14,6 +23,11 @@ open work; this file is the release history.
   / 66 paths — 537.9 MiB (71.5%) smaller — with the MPV integration tests and
   the Navidrome playback surface unchanged. Mapping and strip matrix in
   `docs/MPV.md`.
+- **Verification:** 820 default lib tests (833 total, 13 ignored) and 528
+  headless tests (540 total, 12 ignored) pass,
+  `cargo clippy --all-targets -- -D warnings` is clean in both feature sets,
+  `cargo fmt --check` and `scripts/check-icons.sh` are clean, and the Nix
+  release build succeeds.
 
 ## 0.8.2 - _Player keys, digit seeks & download profiles_
 

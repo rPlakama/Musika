@@ -2,6 +2,13 @@
 
 use super::super::*;
 
+/// Gap between the parts of the identity line (title, artist, repeat) and
+/// between the metadata block and the transport row.
+const PLAYER_ROW_GAP: f32 = 8.0;
+/// Room between the metadata text and its focus hairline.
+const UNDERLINE_GAP: f32 = 6.0;
+const COVER_RADIUS: f32 = 4.0;
+
 impl AppRoot {
     pub(in crate::ui) fn lyric_line_elements(
         &self,
@@ -126,6 +133,7 @@ impl AppRoot {
         cx: &Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         let track = self.player.current().cloned();
+        let has_track = track.is_some();
         let (title, artist, cover) = match &track {
             // Identity-cached full source: a same-album track change reuses
             // the exact same cover (no re-resolve, no reload, no refade).
@@ -140,21 +148,20 @@ impl AppRoot {
         let title_size = (metrics::font_size("headline", self.win_h)
             * metrics::width_scale(self.win_w))
         .clamp(18.0, 32.0);
-        // Natural widths for the identity line: the title is sized to its text
-        // (capped to the row budget) so the artist sits immediately after it
-        // instead of being pinned to the right edge; the repeat insight follows
-        // the artist. Effects and track marks live in the top bar.
+        // The shell is window-driven. The cover and the identity/transport
+        // block therefore keep exactly the same geometry whether lyrics are
+        // loading, present or absent. This is what makes the cover static.
+        let layout = metrics::FullscreenMetrics::new(self.win_w, self.win_h);
+        let details_width = layout.details_width;
         let repeat_visible = self.repeat != crate::player::Repeat::Off;
         let repeat_text = repeat_label(self.repeat);
-        let identity_inner = (self.win_w - 50.0).max(220.0);
-        let repeat_gap = 8.0;
         let repeat_width = if repeat_visible {
-            line_width(window, repeat_text, 12.0, 400.0) + repeat_gap
+            line_width(window, repeat_text, 12.0, 400.0) + PLAYER_ROW_GAP
         } else {
             0.0
         };
         let (title_width, artist_width) = identity_widths(
-            identity_inner,
+            details_width,
             line_width(window, &title, title_size, 700.0),
             if artist.is_empty() {
                 0.0
@@ -163,23 +170,25 @@ impl AppRoot {
             },
             repeat_width,
         );
+        // Natural widths for the identity line: the title is sized to its text
+        // (capped to the details budget) so the artist sits immediately after
+        // it instead of being pinned to the right edge; the repeat insight
+        // follows the artist.
+        let metadata_width = (title_width
+            + if artist.is_empty() {
+                0.0
+            } else {
+                PLAYER_ROW_GAP + artist_width
+            }
+            + repeat_width)
+            .min(details_width);
         // The same predicate that blocks Tab in `on_tab` gates the focus
         // chrome: while the lyrics overlay owns the keyboard, the player
-        // underneath must not advertise a focused pane. Keep the 1 px border
-        // box so nothing shifts, but paint it transparent.
+        // underneath must not advertise a focused pane.
         let focus_chrome = self.fullscreen_focus_walk_available();
         let cover_focus = focus_chrome && self.fullscreen_focus == FullscreenFocus::Cover;
         let title_focus = focus_chrome && self.fullscreen_focus == FullscreenFocus::Title;
         let lyrics_focus = focus_chrome && self.fullscreen_focus == FullscreenFocus::Lyrics;
-        let focus_border = |highlighted: bool| {
-            if !focus_chrome {
-                gpui::rgba(0x0000_0000)
-            } else if highlighted {
-                rgb(palette::primary())
-            } else {
-                rgb(palette::outline_variant())
-            }
-        };
         let cover_anchor_slot = self.fullscreen_anchors.clone();
         let title_anchor_slot = self.fullscreen_anchors.clone();
         let position = self.player.position_now();
@@ -198,15 +207,15 @@ impl AppRoot {
             Some(lyrics) => lyrics.lines.as_slice(),
             None => &[],
         };
-        let lyrics_label = match lyrics {
-            Some(lyrics) if lyrics.lines.is_empty() => "No lyrics".to_string(),
-            Some(lyrics) if lyrics_focus => {
+        let lyrics_label = match (has_track, lyrics) {
+            (false, _) => "No lyrics".to_string(),
+            (true, Some(lyrics)) if lyrics.lines.is_empty() => "No lyrics".to_string(),
+            (true, Some(lyrics)) if lyrics_focus => {
                 format!("Lyrics · {} · j/k scroll", lyrics.source)
             }
-            Some(lyrics) => format!("Lyrics · {}", lyrics.source),
-            None => "Loading lyrics…".to_string(),
+            (true, Some(lyrics)) => format!("Lyrics · {}", lyrics.source),
+            (true, None) => "Loading lyrics…".to_string(),
         };
-        let lyrics_inline = self.lyrics_inline();
         let lyrics_synced = lyrics.is_some_and(|lyrics| lyrics.synced);
         let lyric_gap = self
             .lyrics_layout
@@ -218,14 +227,72 @@ impl AppRoot {
             .as_ref()
             .map(|layout| self.lyric_line_elements(layout, lines, lyrics_synced))
             .unwrap_or_default();
-        // The overlay is a centered lyrics panel over the full player: keep the
-        // cover as the backdrop instead of hiding it and splitting the pane.
-        let split_lyrics = lyrics_inline && !self.lyrics_overlay;
-        let cover_side = if split_lyrics {
-            ((self.win_w * 0.95 - 24.0) * 0.5).min(self.win_h * 0.62)
-        } else {
-            (self.win_w * 0.95).min(self.win_h * 0.62)
+        let focus = self.visuals.focus;
+        let underline_fade = focus.line_fade.min(metadata_width * 0.25);
+        let ring_radius = COVER_RADIUS + focus.ring_inset;
+        // The floating lyrics overlay is a focused view of the same document;
+        // fade the inline column out with the scrim so the two lyric columns
+        // never ghost through each other. The cover/player column and the
+        // shell geometry stay put.
+        let inline_lyrics_opacity = self.lyrics_track_fade.value(&self.clock)
+            * (1.0 - self.lyrics_overlay_anim.value(&self.clock).clamp(0.0, 1.0));
+
+        // One transport row for the identity/transport group. The group sits
+        // under the cover in the split shell; without a lyrics column the
+        // whole group is anchored to the bottom instead.
+        let transport_row = || {
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(px(12.0))
+                .child(transport_controls(
+                    self.player.state(),
+                    self.player.is_loading() || self.player.is_retrying(),
+                    self.stream_loading_angle(),
+                    [
+                        self.transport_scale(0),
+                        self.transport_scale(1),
+                        self.transport_scale(2),
+                    ],
+                    22.0,
+                    28.0,
+                    4.0,
+                ))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(10.0))
+                        .text_color(rgb(palette::on_surface_variant()))
+                        .child(format_time(position)),
+                )
+                .child(
+                    progress_bar(progress_ratio, self.seek_preview(), 4.0, true)
+                        .flex_1()
+                        .min_w(px(80.0)),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(px(10.0))
+                        .text_color(rgb(palette::on_surface_variant()))
+                        .child(format_time(duration)),
+                )
+                // Volume insight, greyed out while the output is muted (same
+                // rule as the bottom player bar). Narrow details drop it
+                // instead of squeezing the seek bar.
+                .when(layout.volume_visible(), |this| {
+                    this.child(
+                        div()
+                            .w(relative(0.12))
+                            .min_w(px(64.0))
+                            .max_w(px(160.0))
+                            .flex_none()
+                            .child(volume_meter(volume, muted)),
+                    )
+                })
         };
+
         div()
             .id("fullscreen-backdrop")
             .absolute()
@@ -239,258 +306,322 @@ impl AppRoot {
             .on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()))
             .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.stop_propagation()))
             .flex()
-            .flex_col()
-            .p(px(16.0))
-            .gap_3()
-            .child(self.fullscreen_top_bar())
+            .flex_row()
+            .p(px(layout.padding))
+            .gap(px(layout.gap))
+            // Left column: cover plus the identity/transport group. In the
+            // split shell the group sits directly under the cover; without a
+            // lyrics column the group anchors to the bottom and the cover
+            // stage above it takes the remaining height.
             .child(
                 div()
-                    .flex()
-                    .flex_row()
-                    .flex_1()
-                    .w_full()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_1()
-                            .h_full()
-                            .min_w_0()
-                            .items_center()
-                            .justify_center()
-                            .overflow_hidden()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(focus_border(cover_focus))
-                            .on_children_prepainted(move |bounds, _, _| {
-                                if let Some(bounds) = bounds.first() {
-                                    let x = f32::from(bounds.origin.x)
-                                        + f32::from(bounds.size.width) * 0.5;
-                                    let y = f32::from(bounds.origin.y)
-                                        + f32::from(bounds.size.height) * 0.5;
-                                    cover_anchor_slot.borrow_mut().cover = Some((x, y));
-                                }
-                            })
-                            .child(self.cover_view_fading(
-                                "fullscreen-cover",
-                                0,
-                                cover,
-                                self.current_cover.thumb(),
-                                cover_side,
-                                cover_side,
-                                gpui::ObjectFit::Contain,
-                                4.0,
-                                cover_fade,
-                            )),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .when(split_lyrics, |this| this.flex_1())
-                            .when(!split_lyrics, |this| this.hidden())
-                            .h_full()
-                            .opacity(if split_lyrics {
-                                self.lyrics_track_fade.value(&self.clock)
-                            } else {
-                                0.0
-                            })
-                            .min_w_0()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(focus_border(lyrics_focus))
-                            .overflow_hidden()
-                            .relative()
-                            .on_scroll_wheel(cx.listener(Self::on_lyrics_wheel))
-                            // The follow glide moves only the lyric column
-                            // inside the pane: the highlighted (focused) pane
-                            // and its keybind insight stay put.
-                            .child(
-                                div()
-                                    .absolute()
-                                    .top(px(6.0))
-                                    .left_0()
-                                    .w_full()
-                                    .flex()
-                                    .justify_center()
-                                    .text_size(px(10.0))
-                                    .text_color(rgb(palette::on_surface_variant()))
-                                    .child(lyrics_label),
-                            )
-                            .child(
-                                div()
-                                    .w_full()
-                                    .h_full()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .items_center()
-                                    .justify_center()
-                                    .gap(px(lyric_gap))
-                                    .relative()
-                                    .top(px(self.lyrics_shift.value(&self.clock)))
-                                    .children(lyric_children),
-                            ),
-                    ),
-            )
-            .child(
-                div()
+                    .w(px(layout.left_width))
+                    .h_full()
+                    .flex_none()
+                    .min_w_0()
+                    .overflow_hidden()
                     .flex()
                     .flex_col()
-                    .w_full()
-                    .gap_2()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(layout.gap))
                     .child(
-                        // One identity line: the title keeps the focus border
-                        // and its Alt anchor, the artist sits immediately to
-                        // its right, and the repeat insight follows the artist.
-                        // Effects and track marks live in the top bar.
+                        // In the split shell the cover occupies its own fixed
+                        // square; without a lyrics column the stage takes the
+                        // remaining height and centres the same square above
+                        // the bottom identity/transport group.
                         div()
                             .w_full()
-                            .rounded_md()
-                            .border_1()
-                            .border_color(focus_border(title_focus))
-                            .px_2()
-                            .py_1()
-                            .on_children_prepainted(move |bounds, _, _| {
-                                if let Some(first) = bounds.first() {
-                                    let mut left = f32::from(first.origin.x);
-                                    let mut right = left + f32::from(first.size.width);
-                                    let mut top = f32::from(first.origin.y);
-                                    let mut bottom = top + f32::from(first.size.height);
-                                    for bounds in bounds.iter().skip(1) {
-                                        left = left.min(f32::from(bounds.origin.x));
-                                        right = right.max(
-                                            f32::from(bounds.origin.x)
-                                                + f32::from(bounds.size.width),
-                                        );
-                                        top = top.min(f32::from(bounds.origin.y));
-                                        bottom = bottom.max(
-                                            f32::from(bounds.origin.y)
-                                                + f32::from(bounds.size.height),
-                                        );
-                                    }
-                                    title_anchor_slot.borrow_mut().title =
-                                        Some(((left + right) * 0.5, (top + bottom) * 0.5));
-                                }
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(layout.split(), |this| {
+                                this.flex_none().h(px(layout.cover_side))
                             })
+                            .when(!layout.split(), |this| this.flex_1().min_h_0())
                             .child(
+                                // The focus ring is an absolute sibling of the
+                                // cover: drawing it never changes the cover's
+                                // layout or position.
                                 div()
-                                    .w_full()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .overflow_hidden()
+                                    .relative()
+                                    .flex_none()
+                                    .w(px(layout.cover_side))
+                                    .h(px(layout.cover_side))
                                     .child(
-                                        // Sized to the shaped title: a shorter
-                                        // name leaves the artist right after
-                                        // it instead of at the far edge.
-                                        div().w(px(title_width)).min_w_0().overflow_hidden().child(
-                                            MarqueeText::new(
-                                                "fullscreen-title",
+                                        div()
+                                            .size_full()
+                                            .on_children_prepainted(move |bounds, _, _| {
+                                                if let Some(bounds) = bounds.first() {
+                                                    let x = f32::from(bounds.origin.x)
+                                                        + f32::from(bounds.size.width) * 0.5;
+                                                    let y = f32::from(bounds.origin.y)
+                                                        + f32::from(bounds.size.height) * 0.5;
+                                                    cover_anchor_slot.borrow_mut().cover =
+                                                        Some((x, y));
+                                                }
+                                            })
+                                            .child(self.cover_view_fading(
+                                                "fullscreen-cover",
                                                 0,
-                                                title,
-                                                title_size,
-                                                700.0,
-                                                palette::on_surface(),
-                                            ),
-                                        ),
+                                                cover,
+                                                self.current_cover.thumb(),
+                                                layout.cover_side,
+                                                layout.cover_side,
+                                                gpui::ObjectFit::Contain,
+                                                COVER_RADIUS,
+                                                cover_fade,
+                                            )),
                                     )
-                                    .when(!artist.is_empty(), |this| {
-                                        this.child(
-                                            // The artist rides the title line
-                                            // so the block loses a whole row of
-                                            // height.
-                                            div()
-                                                .w(px(artist_width))
-                                                .min_w_0()
-                                                .overflow_hidden()
-                                                .child(MarqueeText::new(
-                                                    "fullscreen-artist",
-                                                    0,
-                                                    artist,
-                                                    12.0,
-                                                    400.0,
-                                                    palette::on_surface_variant(),
-                                                )),
-                                        )
-                                    })
-                                    .when(repeat_visible, |this| {
-                                        // Repeat insight: the same "one"/"all"
-                                        // label the bottom player bar uses,
-                                        // placed next to the artist. Effects
-                                        // and track marks live in the top bar.
-                                        this.child(
-                                            div()
-                                                .flex_none()
-                                                .text_size(px(12.0))
-                                                .text_color(rgb(palette::primary()))
-                                                .child(repeat_text),
-                                        )
+                                    .when(cover_focus, |this| {
+                                        this.child(focus_ring(
+                                            focus.ring_inset,
+                                            ring_radius,
+                                            focus.ring_alpha,
+                                        ))
                                     }),
                             ),
                     )
                     .child(
-                        // Squashed control strip: transport, seek, times and
-                        // the volume meter on one baseline (the old design had
-                        // a progress row, a centred transport row and a hints
-                        // line). Key hints live in docs/Keybinds.md.
                         div()
+                            .w(px(details_width))
+                            .flex_none()
                             .flex()
-                            .items_center()
-                            .gap_3()
-                            .w_full()
-                            .child(transport_controls(
-                                self.player.state(),
-                                self.player.is_loading() || self.player.is_retrying(),
-                                self.stream_loading_angle(),
-                                [
-                                    self.transport_scale(0),
-                                    self.transport_scale(1),
-                                    self.transport_scale(2),
-                                ],
-                                22.0,
-                                28.0,
-                                4.0,
-                            ))
+                            .flex_col()
+                            .items_start()
+                            .gap(px(PLAYER_ROW_GAP))
                             .child(
+                                // Metadata line: title, artist and repeat sit
+                                // on one baseline. The focus hairline lives
+                                // under the measured text width, not around a
+                                // box, and the row keeps the Alt anchor.
                                 div()
-                                    .flex_none()
-                                    .text_size(px(10.0))
-                                    .text_color(rgb(palette::on_surface_variant()))
-                                    .child(format_time(position)),
+                                    .w(px(metadata_width))
+                                    .relative()
+                                    .pb(px(UNDERLINE_GAP))
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(PLAYER_ROW_GAP))
+                                            .overflow_hidden()
+                                            .on_children_prepainted(move |bounds, _, _| {
+                                                if let Some(first) = bounds.first() {
+                                                    let mut left = f32::from(first.origin.x);
+                                                    let mut right =
+                                                        left + f32::from(first.size.width);
+                                                    let mut top = f32::from(first.origin.y);
+                                                    let mut bottom =
+                                                        top + f32::from(first.size.height);
+                                                    for bounds in bounds.iter().skip(1) {
+                                                        left = left.min(f32::from(bounds.origin.x));
+                                                        right = right.max(
+                                                            f32::from(bounds.origin.x)
+                                                                + f32::from(bounds.size.width),
+                                                        );
+                                                        top = top.min(f32::from(bounds.origin.y));
+                                                        bottom = bottom.max(
+                                                            f32::from(bounds.origin.y)
+                                                                + f32::from(bounds.size.height),
+                                                        );
+                                                    }
+                                                    title_anchor_slot.borrow_mut().title = Some((
+                                                        (left + right) * 0.5,
+                                                        (top + bottom) * 0.5,
+                                                    ));
+                                                }
+                                            })
+                                            .child(
+                                                // Sized to the shaped title: a
+                                                // shorter name leaves the
+                                                // artist right after it.
+                                                div()
+                                                    .w(px(title_width))
+                                                    .min_w_0()
+                                                    .overflow_hidden()
+                                                    .child(MarqueeText::new(
+                                                        "fullscreen-title",
+                                                        0,
+                                                        title,
+                                                        title_size,
+                                                        700.0,
+                                                        palette::on_surface(),
+                                                    )),
+                                            )
+                                            .when(!artist.is_empty(), |this| {
+                                                this.child(
+                                                    // The artist rides the
+                                                    // title line so the block
+                                                    // loses a whole row of
+                                                    // height.
+                                                    div()
+                                                        .w(px(artist_width))
+                                                        .min_w_0()
+                                                        .overflow_hidden()
+                                                        .child(MarqueeText::new(
+                                                            "fullscreen-artist",
+                                                            0,
+                                                            artist,
+                                                            12.0,
+                                                            400.0,
+                                                            palette::on_surface_variant(),
+                                                        )),
+                                                )
+                                            })
+                                            .when(repeat_visible, |this| {
+                                                // Repeat insight: the same
+                                                // "one"/"all" label the bottom
+                                                // player bar uses.
+                                                this.child(
+                                                    div()
+                                                        .flex_none()
+                                                        .text_size(px(12.0))
+                                                        .text_color(rgb(palette::primary()))
+                                                        .child(repeat_text),
+                                                )
+                                            }),
+                                    )
+                                    .when(title_focus, |this| {
+                                        this.child(focus_underline(
+                                            underline_fade,
+                                            focus.line_thickness,
+                                            focus.line_alpha,
+                                        ))
+                                    }),
                             )
-                            .child(
-                                progress_bar(progress_ratio, self.seek_preview(), 4.0, true)
-                                    .flex_1()
-                                    .min_w(px(80.0)),
-                            )
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .text_size(px(10.0))
-                                    .text_color(rgb(palette::on_surface_variant()))
-                                    .child(format_time(duration)),
-                            )
-                            // Volume insight, greyed out while the output is
-                            // muted (the same rule as the bottom player bar).
-                            .child(
-                                div()
-                                    .w(relative(0.12))
-                                    .min_w(px(64.0))
-                                    .max_w(px(160.0))
-                                    .flex_none()
-                                    .child(volume_meter(volume, muted)),
-                            ),
+                            // In the split shell the identity and transport sit
+                            // under the cover. Without a lyrics column the
+                            // whole details block is at the bottom of this
+                            // column instead (the cover stage above takes the
+                            // remaining height).
+                            .child(transport_row()),
                     ),
             )
+            // Right column: the lyrics shell is always present when the
+            // window has room for it. Absent/loading lyrics show their status
+            // label here, so the cover never jumps when a document arrives.
+            .when(layout.split(), |this| {
+                this.child(
+                    div()
+                        .flex_1()
+                        .h_full()
+                        .min_w_0()
+                        .relative()
+                        .overflow_hidden()
+                        .opacity(inline_lyrics_opacity)
+                        .on_scroll_wheel(cx.listener(Self::on_lyrics_wheel))
+                        .child(
+                            div()
+                                .absolute()
+                                .top(px(6.0))
+                                .left_0()
+                                .w_full()
+                                .flex()
+                                .justify_center()
+                                .child(
+                                    // Compact label: the focus hairline is
+                                    // exactly as wide as the insight, not the
+                                    // whole pane.
+                                    div()
+                                        .relative()
+                                        .pb(px(4.0))
+                                        .text_size(px(10.0))
+                                        .text_color(rgb(palette::on_surface_variant()))
+                                        .child(lyrics_label)
+                                        .when(lyrics_focus, |this| {
+                                            this.child(focus_underline(
+                                                focus.line_fade,
+                                                focus.line_thickness,
+                                                focus.line_alpha,
+                                            ))
+                                        }),
+                                ),
+                        )
+                        // The follow glide moves only the lyric column
+                        // inside the pane: the label and its hairline stay
+                        // put.
+                        .child(
+                            div()
+                                .w_full()
+                                .h_full()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .justify_center()
+                                .gap(px(lyric_gap))
+                                .relative()
+                                .top(px(self.lyrics_shift.value(&self.clock)))
+                                .children(lyric_children),
+                        ),
+                )
+            })
     }
+}
+
+fn focus_ink(alpha: f32) -> gpui::Hsla {
+    gpui::Hsla::from(rgb(palette::primary())).opacity(alpha)
+}
+
+/// The cover focus ring: a 1px primary hairline floating `inset` px outside
+/// the art. It is positioned absolutely so toggling focus cannot shift the
+/// cover or its neighbours.
+fn focus_ring(inset: f32, radius: f32, alpha: f32) -> gpui::Div {
+    div()
+        .absolute()
+        .top(px(-inset))
+        .left(px(-inset))
+        .right(px(-inset))
+        .bottom(px(-inset))
+        .rounded(px(radius))
+        .border_1()
+        .border_color(focus_ink(alpha))
+}
+
+/// The focus hairline shared by the metadata line and the lyrics insight.
+/// The ends fade to transparent so the focus mark never reads as a border.
+fn focus_underline(fade: f32, thickness: f32, alpha: f32) -> gpui::Div {
+    let solid = focus_ink(alpha);
+    let clear = focus_ink(0.0);
+    div()
+        .absolute()
+        .left_0()
+        .right_0()
+        .bottom_0()
+        .h(px(thickness))
+        .flex()
+        .child(
+            div()
+                .w(px(fade))
+                .h_full()
+                .flex_none()
+                .bg(gpui::linear_gradient(
+                    90.0,
+                    gpui::linear_color_stop(clear, 0.0),
+                    gpui::linear_color_stop(solid, 1.0),
+                )),
+        )
+        .child(div().flex_1().h_full().bg(solid))
+        .child(
+            div()
+                .w(px(fade))
+                .h_full()
+                .flex_none()
+                .bg(gpui::linear_gradient(
+                    90.0,
+                    gpui::linear_color_stop(solid, 0.0),
+                    gpui::linear_color_stop(clear, 1.0),
+                )),
+        )
 }
 
 /// Sizes for the fullscreen identity line.
 ///
 /// The title is shaped to its text and then capped so the artist sits right
 /// after it while the repeat insight still fits. The artist is capped
-/// independently; both fall back to a minimum so a very narrow window still
-/// shows something before the row clips.
+/// independently; both fall back to a minimum so a very narrow details block
+/// still shows something before the row clips.
 pub(in crate::ui) fn identity_widths(
     inner: f32,
     title: f32,
@@ -501,6 +632,6 @@ pub(in crate::ui) fn identity_widths(
         return (title.min((inner - reserved).max(120.0)), 0.0);
     }
     let artist = artist.min(((inner - reserved) * 0.34).clamp(70.0, 240.0));
-    let title = title.min((inner - reserved - artist - 8.0).max(120.0));
+    let title = title.min((inner - reserved - artist - PLAYER_ROW_GAP).max(120.0));
     (title, artist)
 }

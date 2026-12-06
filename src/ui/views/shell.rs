@@ -4,52 +4,12 @@ use super::super::widgets::marquee::marquee_next_change;
 use super::super::*;
 use gpui::StatefulInteractiveElement;
 
-/// Identity of the currently playing cover. The same album keeps the same
-/// thumb and full-resolution sources (and skips every reload/fade) across its
-/// tracks, even when per-song cover ids/URLs differ.
-/// The metadata and status insights both top bars fill. The main bar uses the
-/// compact form (file quality); fullscreen adds the insight row and output.
-/// `TopBarInfo` is the single shape, so neither bar re-derives labels, device
-/// shortening, bitrate units, effect state or track marks.
+/// The file-quality chips the main top bar paints. One owner for the labels
+/// and units, so the page/home bar never re-derives the bitrate formatting.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(in crate::ui) struct TopBarInfo {
-    pub output: String,
     pub codec: String,
     pub bitrate: String,
-    pub normalization: bool,
-    pub equalizer: bool,
-    pub favorite: bool,
-    pub downloaded: bool,
-    pub pending_download: bool,
-}
-
-impl TopBarInfo {
-    fn has_insights(&self) -> bool {
-        self.normalization
-            || self.equalizer
-            || self.favorite
-            || self.downloaded
-            || self.pending_download
-    }
-}
-
-/// Device names are the informative part of the output metadata, so drop the
-/// backend prefix and keep the label within ten characters. "Default" is the
-/// fallback when no explicit node/device is configured.
-const OUTPUT_DEVICE_CHARS: usize = 10;
-
-fn output_device_label(device: &str) -> String {
-    let device = device.trim();
-    if device.is_empty() {
-        return "Default".to_string();
-    }
-    let mut chars = device.chars();
-    let mut label: String = chars.by_ref().take(OUTPUT_DEVICE_CHARS).collect();
-    if chars.next().is_some() {
-        label.pop();
-        label.push('…');
-    }
-    label
 }
 
 fn grouped_integer(value: i64) -> String {
@@ -600,7 +560,7 @@ impl AppRoot {
         }
         if self.win_w >= 900.0 {
             let info = self.top_bar_info();
-            let info_view = self.top_bar_info_view(&info, true);
+            let info_view = self.top_bar_info_view(&info);
             row = row.child(
                 div()
                     .flex_none()
@@ -749,8 +709,8 @@ impl AppRoot {
         }
     }
 
-    /// One shell for both top bars. The page/home bar and the fullscreen
-    /// metadata bar share the height, surface, padding and bottom rule.
+    /// One shell for the page and home top bars: they share the height,
+    /// surface, padding and bottom rule.
     pub(in crate::ui) fn top_bar_shell(&self, content: impl IntoElement) -> impl IntoElement {
         let m = self.top_bar_metrics();
         div()
@@ -782,33 +742,12 @@ impl AppRoot {
         self.top_bar_shell(content)
     }
 
-    /// Source/output facts for the top bars. One owner for the labels and
+    /// File-quality facts for the main top bar. One owner for the labels and
     /// units; callers only decide where to paint the result.
     pub(in crate::ui) fn top_bar_info(&self) -> TopBarInfo {
-        let settings = &self.settings;
-        let output = match settings.output_backend {
-            crate::playback_settings::OutputBackend::Alsa => {
-                output_device_label(&settings.alsa_device)
-            }
-            crate::playback_settings::OutputBackend::Pipewire => {
-                if settings.follow_default {
-                    output_device_label("")
-                } else {
-                    output_device_label(settings.output_device.as_deref().unwrap_or_default())
-                }
-            }
-        };
-        let insights = TopBarInfo {
-            output,
-            normalization: self.player.normalization().enabled(),
-            equalizer: self.eq_profile.is_some(),
-            ..TopBarInfo::default()
-        };
         let Some(track) = self.player.current() else {
-            return insights;
+            return TopBarInfo::default();
         };
-        let pending_download = self.marks.pending(&track.id, &track.album_id);
-        let downloaded = self.marks.downloaded(&track.id, &track.album_id);
         let info = self
             .track_info
             .as_ref()
@@ -821,79 +760,7 @@ impl AppRoot {
         let bitrate = info
             .map(|info| bitrate_label(info.bit_rate, info.size, track.duration))
             .unwrap_or_default();
-        TopBarInfo {
-            codec,
-            bitrate,
-            favorite: track.favorite,
-            downloaded,
-            pending_download,
-            ..insights
-        }
-    }
-
-    fn top_bar_insight_slot(&self, content: impl IntoElement) -> gpui::AnyElement {
-        let m = self.top_bar_metrics();
-        div()
-            .flex_none()
-            .size(px(m.insight_slot))
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(content)
-            .into_any_element()
-    }
-
-    /// Status insights in one place so the fullscreen identity row no longer
-    /// repeats effects or track marks. The top bar paints this row before the
-    /// metadata.
-    fn top_bar_insights_view(&self, info: &TopBarInfo) -> gpui::AnyElement {
-        let m = self.top_bar_metrics();
-        let mut row = div().flex().flex_none().items_center().gap(px(m.gap * 0.5));
-        if info.normalization {
-            row = row.child(
-                self.top_bar_insight_slot(
-                    div()
-                        .text_size(px(m.insight_text))
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .text_color(rgb(palette::primary()))
-                        .child("N"),
-                ),
-            );
-        }
-        if info.equalizer {
-            row = row.child(
-                self.top_bar_insight_slot(
-                    div()
-                        .text_size(px(m.insight_small))
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .text_color(rgb(palette::primary()))
-                        .child("EQ"),
-                ),
-            );
-        }
-        if info.favorite {
-            row = row.child(self.top_bar_insight_slot(icon(
-                "baseline-favorite.svg",
-                m.insight_icon,
-                FAVORITE_GOLD,
-            )));
-        }
-        if info.pending_download {
-            row = row.child(self.top_bar_insight_slot(spinning_icon(
-                "fullscreen-topbar-download-spin",
-                0,
-                "loading-loop.svg",
-                m.insight_icon,
-                palette::primary(),
-            )));
-        } else if info.downloaded {
-            row = row.child(self.top_bar_insight_slot(icon(
-                "outline-download.svg",
-                m.insight_icon,
-                palette::primary(),
-            )));
-        }
-        row.into_any_element()
+        TopBarInfo { codec, bitrate }
     }
 
     fn top_bar_info_chip(&self, label: &str, value: &str) -> gpui::AnyElement {
@@ -924,14 +791,9 @@ impl AppRoot {
             .into_any_element()
     }
 
-    /// The shared metadata line. `compact` drops the output chip so the main
-    /// bar keeps room for its page identity and action chips; fullscreen pins
-    /// the file/rate chips right while the output chip takes the middle.
-    pub(in crate::ui) fn top_bar_info_view(
-        &self,
-        info: &TopBarInfo,
-        compact: bool,
-    ) -> gpui::AnyElement {
+    /// The file/rate quality chips on the main top bar. The row keeps its
+    /// natural width so overflow scrolls instead of shrinking every value.
+    pub(in crate::ui) fn top_bar_info_view(&self, info: &TopBarInfo) -> gpui::AnyElement {
         let m = self.top_bar_metrics();
         let mut row = div()
             .flex()
@@ -939,30 +801,6 @@ impl AppRoot {
             .gap(px(m.gap))
             .min_w_0()
             .overflow_hidden();
-        if !compact {
-            row = row.child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .child(self.top_bar_info_chip("Output", &info.output)),
-            );
-            if !info.codec.is_empty() {
-                row = row.child(self.bar_separator()).child(
-                    div()
-                        .flex_none()
-                        .child(self.top_bar_info_chip("File", &info.codec)),
-                );
-            }
-            if !info.bitrate.is_empty() {
-                row = row.child(self.bar_separator()).child(
-                    div()
-                        .flex_none()
-                        .child(self.top_bar_info_chip("Rate", &info.bitrate)),
-                );
-            }
-            return row.into_any_element();
-        }
         let mut first = true;
         for (label, value) in [
             ("File", info.codec.as_str()),
@@ -977,37 +815,7 @@ impl AppRoot {
             row = row.child(self.top_bar_info_chip(label, value));
             first = false;
         }
-        // The compact chips live in a horizontal viewport: keep their natural
-        // width so overflow scrolls instead of shrinking every value.
-        row = row.flex_none();
-        row.into_any_element()
-    }
-
-    /// Fullscreen's metadata bar, using the exact shell of the page top bar.
-    /// Effect insights sit before the shared metadata view, not beside the
-    /// title, so the identity line stays title/artist/repeat/marks.
-    pub(in crate::ui) fn fullscreen_top_bar(&self) -> gpui::AnyElement {
-        let m = self.top_bar_metrics();
-        let info = self.top_bar_info();
-        let content = div()
-            .w_full()
-            .h_full()
-            .px(px(m.padding_x))
-            .flex()
-            .items_center()
-            .gap(px(m.gap))
-            .when(info.has_insights(), |this| {
-                this.child(self.top_bar_insights_view(&info))
-                    .child(self.bar_separator())
-            })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .child(self.top_bar_info_view(&info, false)),
-            );
-        self.top_bar_shell(content).into_any_element()
+        row.flex_none().into_any_element()
     }
 
     /// Refreshes the playing-cover identity once per render, before any
@@ -1459,7 +1267,7 @@ mod cover_cache_tests {
 
 #[cfg(test)]
 mod topbar_info_tests {
-    use super::{TopBarInfo, bitrate_label, grouped_integer, output_device_label};
+    use super::{TopBarInfo, bitrate_label, grouped_integer};
 
     #[test]
     fn bitrate_uses_kbps_until_ten_mbit_then_mb_s() {
@@ -1477,42 +1285,8 @@ mod topbar_info_tests {
     }
 
     #[test]
-    fn output_label_names_the_device_and_caps_at_ten_chars() {
-        assert_eq!(output_device_label("bitperfect"), "bitperfect");
-        assert_eq!(output_device_label("  default  "), "default");
-        assert_eq!(output_device_label(""), "Default");
-        assert_eq!(output_device_label("long-device"), "long-devi…");
-        assert_eq!(output_device_label("último-sink"), "último-si…");
-    }
-
-    #[test]
-    fn topbar_info_shape_is_shared_and_empty_by_default() {
+    fn topbar_info_starts_empty() {
         let info = TopBarInfo::default();
-        assert!(info.output.is_empty() && info.codec.is_empty() && info.bitrate.is_empty());
-        assert!(!info.has_insights());
-        for info in [
-            TopBarInfo {
-                normalization: true,
-                ..TopBarInfo::default()
-            },
-            TopBarInfo {
-                equalizer: true,
-                ..TopBarInfo::default()
-            },
-            TopBarInfo {
-                favorite: true,
-                ..TopBarInfo::default()
-            },
-            TopBarInfo {
-                downloaded: true,
-                ..TopBarInfo::default()
-            },
-            TopBarInfo {
-                pending_download: true,
-                ..TopBarInfo::default()
-            },
-        ] {
-            assert!(info.has_insights());
-        }
+        assert!(info.codec.is_empty() && info.bitrate.is_empty());
     }
 }

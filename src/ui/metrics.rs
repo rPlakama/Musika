@@ -302,6 +302,86 @@ impl PlayerBarMetrics {
     }
 }
 
+/// Fullscreen playback: the fixed two-column shell.
+///
+/// The left player column is width-driven: whether the lyrics column exists
+/// depends on the window width only, never on whether the current track has
+/// lyrics. That is what keeps the cover static while a track's lyrics load or
+/// while focus moves. The cover is also capped by the height left over after
+/// reserving the identity/transport block below it.
+pub const FULLSCREEN_PADDING: f32 = 16.0;
+pub const FULLSCREEN_GAP: f32 = 12.0;
+pub const FULLSCREEN_COVER_HEIGHT_RATIO: f32 = 0.62;
+/// Vertical room reserved for the identity line, its focus hairline and the
+/// transport row. The reserve only bites on very short windows.
+pub const FULLSCREEN_DETAILS_RESERVE: f32 = 104.0;
+/// Below this width the transport drops the volume meter so the remaining
+/// controls, seek bar and times cannot overflow.
+pub const FULLSCREEN_MIN_DETAILS_WIDTH: f32 = 360.0;
+/// Minimum lyrics-column width for the two-column shell.
+pub const FULLSCREEN_MIN_SPLIT_WIDTH: f32 = 300.0;
+
+/// Width of one column when the fullscreen shell is split, or 0 when the
+/// window is too narrow for a lyrics column.
+pub fn fullscreen_split_side(window_width: f32) -> f32 {
+    ((window_width - 2.0 * FULLSCREEN_PADDING - FULLSCREEN_GAP) / 2.0).max(0.0)
+}
+
+/// Whether the fullscreen shell reserves a lyrics column. Window-driven only.
+pub fn fullscreen_split_capable(window_width: f32) -> bool {
+    fullscreen_split_side(window_width) >= FULLSCREEN_MIN_SPLIT_WIDTH
+}
+
+/// One fullscreen geometry snapshot. The view and the lyrics text layout read
+/// the same numbers, so the wrapped lyric width can never drift from the pane
+/// it is painted into.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FullscreenMetrics {
+    pub padding: f32,
+    pub gap: f32,
+    pub left_width: f32,
+    pub right_width: f32,
+    pub cover_side: f32,
+    pub details_width: f32,
+}
+
+impl FullscreenMetrics {
+    pub fn new(window_width: f32, window_height: f32) -> Self {
+        let width = window_width.max(1.0);
+        let height = window_height.max(1.0);
+        let inner_width = (width - 2.0 * FULLSCREEN_PADDING).max(1.0);
+        let inner_height = (height - 2.0 * FULLSCREEN_PADDING).max(1.0);
+        let split_side = fullscreen_split_side(width);
+        let split = split_side >= FULLSCREEN_MIN_SPLIT_WIDTH;
+        let left_width = if split { split_side } else { inner_width };
+        let right_width = if split { split_side } else { 0.0 };
+        let cover_side = (height * FULLSCREEN_COVER_HEIGHT_RATIO)
+            .min(left_width)
+            .min((inner_height - FULLSCREEN_DETAILS_RESERVE).max(96.0))
+            .max(1.0);
+        let details_width = left_width
+            .min(cover_side.max(FULLSCREEN_MIN_DETAILS_WIDTH))
+            .max(1.0);
+        Self {
+            padding: FULLSCREEN_PADDING,
+            gap: FULLSCREEN_GAP,
+            left_width,
+            right_width,
+            cover_side,
+            details_width,
+        }
+    }
+
+    pub fn split(&self) -> bool {
+        self.right_width > 0.0
+    }
+
+    /// Whether the transport has room for the trailing volume meter.
+    pub fn volume_visible(&self) -> bool {
+        self.details_width >= FULLSCREEN_MIN_DETAILS_WIDTH
+    }
+}
+
 /// Responsive geometry for the top chrome band.
 ///
 /// The same rule as [`PlayerBarMetrics`]: the bar height is the parent scale.
@@ -325,10 +405,7 @@ pub struct TopBarMetrics {
     pub badge_pad_x: f32,
     pub badge_pad_y: f32,
     pub star_size: f32,
-    pub insight_slot: f32,
-    pub insight_icon: f32,
     pub insight_text: f32,
-    pub insight_small: f32,
     pub chip_label_size: f32,
     pub chip_value_size: f32,
     pub sync_bar_w: f32,
@@ -355,10 +432,7 @@ impl TopBarMetrics {
             badge_pad_x: 8.0 * scale,
             badge_pad_y: 4.0 * scale,
             star_size: 13.0 * scale,
-            insight_slot: 18.0 * scale,
-            insight_icon: 16.0 * scale,
             insight_text: 13.0 * scale,
-            insight_small: 11.0 * scale,
             chip_label_size: 9.0 * scale,
             chip_value_size: 12.0 * scale,
             sync_bar_w: 2.0 * scale,
@@ -988,6 +1062,66 @@ mod tests {
     }
 
     #[test]
+    fn fullscreen_columns_are_window_driven() {
+        // 1913x1143: both columns are half the inner width; the cover keeps
+        // the old 62%-of-window-height cap and the details share its width.
+        let wide = FullscreenMetrics::new(1913.0, 1143.0);
+        assert_close(wide.padding, 16.0);
+        assert_close(wide.gap, 12.0);
+        assert_close(wide.left_width, 934.5);
+        assert!(wide.split());
+        assert_close(wide.right_width, 934.5);
+        assert_close(wide.cover_side, 1143.0 * 0.62);
+        assert_close(wide.details_width, wide.cover_side);
+        assert!(wide.volume_visible());
+
+        // 1200x800: the height cap wins on both sides, so the cover is the
+        // same size whether the shell reserves lyrics or not.
+        let reference = FullscreenMetrics::new(1200.0, 800.0);
+        assert_close(reference.left_width, 578.0);
+        assert_close(reference.cover_side, 800.0 * 0.62);
+        assert_close(reference.details_width, reference.cover_side);
+
+        // 480x320: no split, the details keep their 360 px minimum, and the
+        // height cap leaves room for the identity/transport below the cover.
+        let minimum = FullscreenMetrics::new(480.0, 320.0);
+        assert!(!minimum.split());
+        assert_close(minimum.right_width, 0.0);
+        assert_close(minimum.left_width, 448.0);
+        assert_close(minimum.cover_side, 184.0);
+        assert_close(minimum.details_width, 360.0);
+        assert!(minimum.volume_visible());
+    }
+
+    #[test]
+    fn fullscreen_split_threshold_is_window_only() {
+        assert!(!fullscreen_split_capable(640.0));
+        assert_close(fullscreen_split_side(640.0), 298.0);
+        assert!(fullscreen_split_capable(645.0));
+        assert_close(fullscreen_split_side(645.0), 300.5);
+
+        // Just above the threshold the cover shrinks to the column width and
+        // the volume meter is dropped rather than overflowing.
+        let edge = FullscreenMetrics::new(645.0, 600.0);
+        assert!(edge.split());
+        assert_close(edge.cover_side, 300.5);
+        assert_close(edge.details_width, 300.5);
+        assert!(!edge.volume_visible());
+
+        // Below it the extra width goes to the cover.
+        let narrow = FullscreenMetrics::new(640.0, 600.0);
+        assert!(!narrow.split());
+        assert_close(narrow.cover_side, 372.0);
+        assert_close(narrow.details_width, 372.0);
+
+        // The 626 px screenshot case: one full-width player column.
+        let portrait = FullscreenMetrics::new(626.0, 1133.0);
+        assert!(!portrait.split());
+        assert_close(portrait.cover_side, 594.0);
+        assert_close(portrait.details_width, 594.0);
+    }
+
+    #[test]
     fn top_bar_children_share_the_bar_scale() {
         let reference = TopBarMetrics::new(REFERENCE_HEIGHT);
         assert_close(reference.bar_h, TOP_BAR_REFERENCE_HEIGHT);
@@ -1000,7 +1134,6 @@ mod tests {
         assert_close(reference.gap, 8.0);
         assert_close(reference.chip_label_size, 9.0);
         assert_close(reference.chip_value_size, 12.0);
-        assert_close(reference.insight_slot, 18.0);
         assert_close(reference.sync_bar_h, TOP_BAR_REFERENCE_HEIGHT * 0.16);
 
         let tall = TopBarMetrics::new(REFERENCE_HEIGHT * 1.25);

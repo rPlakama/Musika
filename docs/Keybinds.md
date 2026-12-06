@@ -117,13 +117,15 @@ album wall and the artist's full track list.
 
 | Keys | Action |
 | --- | --- |
-| `Tab` / `Shift-Tab` | Cycle the album and lyrics panes (lyrics is skipped while hidden) |
+| `Tab` / `Shift-Tab` | Cycle the cover, track info and lyrics panes (lyrics is skipped while it has no lines) |
 | `j` / `k`, `Ctrl-D` / `Ctrl-U`, `PageDown` / `PageUp` | Scroll the lyrics pane (and the floating overlay when it is open) |
 | `g g` / `G` | Jump to the first / last lyric |
 | `h` / `l` | Move between the lyrics and album panes |
 | `Enter` | Open the current album or track actions |
 | `?` | Toggle the floating lyrics overlay (its body scrolls with the same grammar) |
 | `Esc` / `Ctrl-[` | Close the lyrics overlay, otherwise leave fullscreen |
+
+The fullscreen shell is fixed: cover, track info and transport on the left; lyrics on the right. Focus chrome is a hairline ring around the cover and a fading underline under the focused track-info line, not a pane border.
 
 The lyrics pane/overlay scrolls by hand for a few seconds and then returns to
 following the played line (5 s when the lyrics are in focus, 2 s otherwise);

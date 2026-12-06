@@ -204,9 +204,13 @@ impl AppRoot {
             FullscreenFocus::Title => anchors.title,
             FullscreenFocus::Lyrics => None,
         };
+        let layout = metrics::FullscreenMetrics::new(self.win_w, self.win_h);
+        let player_x = layout.padding + layout.left_width * 0.5;
         let (x, y) = stored.unwrap_or(match focus {
-            FullscreenFocus::Cover => (self.win_w * 0.5, self.win_h * 0.42),
-            FullscreenFocus::Title => (self.win_w * 0.5, self.win_h * 0.86),
+            // The player column is left-aligned; the cover sits in its upper
+            // half and the identity line under the cover.
+            FullscreenFocus::Cover => (player_x, self.win_h * 0.42),
+            FullscreenFocus::Title => (player_x, self.win_h * 0.82),
             FullscreenFocus::Lyrics => (self.win_w * 0.5, self.win_h * 0.5),
         });
         (

@@ -58,10 +58,10 @@ use self::text_modal::TextModal;
 use self::widgets::cover_image::CoverImage;
 use self::widgets::marquee::{MarqueeText, line_width, marquee_offset};
 use self::widgets::media::{
-    CoverRole, CoverSource, FAVORITE_GOLD, RowMarks, collage_art_from_sources,
-    cover_source_with_remote, format_time, full_cover_source_with_remote, highlighted_text, icon,
-    icon_rotated, loading_placeholder, loading_skeleton, page_key, progress_bar, repeat_label,
-    row_mark_icons, spinning_icon, transport_controls, volume_meter,
+    CoverRole, CoverSource, RowMarks, collage_art_from_sources, cover_source_with_remote,
+    format_time, full_cover_source_with_remote, highlighted_text, icon, icon_rotated,
+    loading_placeholder, loading_skeleton, page_key, progress_bar, repeat_label, row_mark_icons,
+    spinning_icon, transport_controls, volume_meter,
 };
 use self::widgets::retained_icon::RetainedIcon;
 use self::widgets::retained_text::RetainedText;

@@ -10,6 +10,7 @@ use crate::ui::anim::Curve;
 pub struct Visuals {
     pub fonts: Fonts,
     pub motion: Motion,
+    pub focus: FocusStyle,
 }
 
 impl Visuals {
@@ -123,6 +124,37 @@ impl Default for Motion {
     }
 }
 
+/// Focus chrome for the fullscreen player.
+///
+/// The fullscreen design deliberately keeps selection quiet: a hairline ring
+/// around the art and a fading underline under the focused metadata. Alphas
+/// are translucent so the accent marks the focused surface without painting a
+/// box around a whole pane.
+#[derive(Debug, Clone, Copy)]
+pub struct FocusStyle {
+    /// Gap between the cover art and its focus ring.
+    pub ring_inset: f32,
+    /// Primary-colour opacity of the cover ring.
+    pub ring_alpha: f32,
+    /// Primary-colour opacity at the centre of the underline.
+    pub line_alpha: f32,
+    pub line_thickness: f32,
+    /// Width of the transparent-to-solid fade at each underline end.
+    pub line_fade: f32,
+}
+
+impl Default for FocusStyle {
+    fn default() -> Self {
+        Self {
+            ring_inset: 4.0,
+            ring_alpha: 0.45,
+            line_alpha: 0.45,
+            line_thickness: 1.0,
+            line_fade: 16.0,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -139,5 +171,10 @@ mod tests {
         assert_eq!(visuals.motion.lyrics_scrim, 0.525);
         assert_eq!(visuals.motion.lyrics_line_ms, 400.0);
         assert_eq!(visuals.motion.lyrics_scroll_ms, 300.0);
+        assert_eq!(visuals.focus.ring_inset, 4.0);
+        assert_eq!(visuals.focus.ring_alpha, 0.45);
+        assert_eq!(visuals.focus.line_alpha, 0.45);
+        assert_eq!(visuals.focus.line_thickness, 1.0);
+        assert_eq!(visuals.focus.line_fade, 16.0);
     }
 }

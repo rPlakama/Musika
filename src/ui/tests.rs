@@ -465,4 +465,14 @@ mod fullscreen_identity_tests {
         let (title, artist) = identity_widths(1000.0, 400.0, 0.0, 40.0);
         assert_eq!((title, artist), (400.0, 0.0));
     }
+
+    #[test]
+    fn narrow_details_still_fit_the_identity() {
+        // The fullscreen details block keeps a 360 px floor at the minimum
+        // window. Both lines must fit the block before the row clips.
+        let (title, artist) = identity_widths(360.0, 2000.0, 2000.0, 40.0);
+        assert!(title >= 120.0);
+        assert!(artist >= 70.0);
+        assert!(title + artist + 40.0 + 8.0 <= 360.0 + 1e-4);
+    }
 }

@@ -2,6 +2,15 @@
 
 use super::super::*;
 
+/// The inline lyrics pane uses a larger type ramp than the floating overlay.
+/// The overlay keeps its current size so its fixed 720 px column does not
+/// become a wall of text.
+const INLINE_LYRICS_SCALE: f32 = 1.3;
+
+fn lyrics_base_size(height: f32, scale: f32) -> f32 {
+    (height * 0.055).clamp(13.0, 22.0) * scale
+}
+
 impl AppRoot {
     pub(in crate::ui) fn request_current_lyrics(&mut self) {
         let Some(track) = self.player.current() else {
@@ -23,11 +32,10 @@ impl AppRoot {
     }
 
     pub(in crate::ui) fn lyrics_inline(&self) -> bool {
-        let inline_width = (self.win_w * 0.95 - self.win_w * 0.012) / 2.0;
         self.lyrics
             .as_ref()
             .is_some_and(|lyrics| !lyrics.lines.is_empty())
-            && inline_width >= 300.0
+            && metrics::fullscreen_split_capable(self.win_w)
     }
 
     pub(in crate::ui) fn press_transport(&mut self, index: usize) {
@@ -163,7 +171,7 @@ impl AppRoot {
             )
         } else if self.fullscreen {
             (
-                ((self.win_w * 0.95 - 24.0) * 0.5 - 24.0).max(1.0),
+                (metrics::fullscreen_split_side(self.win_w) - 24.0).max(1.0),
                 (self.win_h * 0.55 - 18.0).max(1.0),
             )
         } else {
@@ -181,7 +189,7 @@ impl AppRoot {
             .lyrics_hold
             .unwrap_or(active)
             .min(lyrics.lines.len() - 1);
-        let mut base = (height * 0.055).clamp(13.0, 22.0);
+        let mut base = lyrics_base_size(height, if overlay { 1.0 } else { INLINE_LYRICS_SCALE });
         // Wrapped-line measurement is the expensive part of a lyrics layout
         // (font shaping per line); memoize it by
         // `(track_id, lyrics_rev, width_px, font_size)` so a frame that only
@@ -446,5 +454,26 @@ impl AppRoot {
         }
         self.scroll_lyrics_by(steps, cx);
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod lyrics_size_tests {
+    use super::{INLINE_LYRICS_SCALE, lyrics_base_size};
+
+    #[test]
+    fn inline_lyrics_are_thirty_percent_larger_than_the_overlay() {
+        let overlay = lyrics_base_size(610.0, 1.0);
+        let inline = lyrics_base_size(610.0, INLINE_LYRICS_SCALE);
+        assert!((inline / overlay - 1.3).abs() < 1e-6);
+        assert!((inline - 28.6).abs() < 1e-4);
+    }
+
+    #[test]
+    fn both_ramps_keep_the_legacy_clamps() {
+        // The 0.055 ramp clamps to 13 at the low end and 22 at the high end.
+        assert!((lyrics_base_size(100.0, 1.0) - 13.0).abs() < 1e-6);
+        assert!((lyrics_base_size(1000.0, 1.0) - 22.0).abs() < 1e-6);
+        assert!((lyrics_base_size(1000.0, INLINE_LYRICS_SCALE) - 28.6).abs() < 1e-4);
     }
 }

@@ -1023,6 +1023,7 @@ impl AppRoot {
         self.topbar_marquee_started = std::time::Instant::now();
         self.topbar_manual_scroll = None;
         self.topbar_last_offset = 0.0;
+        self.topbar_identity_width.set(0.0);
         self.topbar_identity_signature = 0;
         self.resize_last_size = None;
         self.resize_recenter = false;

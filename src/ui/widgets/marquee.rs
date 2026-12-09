@@ -1,8 +1,12 @@
-//! One-line horizontal marquee for now-playing names.
+//! One-line looping marquee for now-playing names and page identities.
 //!
-//! The normal labels use `text_ellipsis`. Spotify-style names keep moving when
-//! they do not fit, so this small custom element measures the shaped line once
-//! and slides it inside its clipped parent.
+//! Normal labels use `text_ellipsis`; these keep moving when they do not fit.
+//! The shaped line is painted twice, one loop-block apart, and the shared
+//! offset wraps from the end of the first copy to the start of the second, so
+//! the scroll loops continuously instead of ping-ponging backwards.
+//!
+//! Callers must clip the element with an `overflow_hidden` parent: that mask
+//! also clips the duplicate copy outside the viewport.
 
 use std::time::Instant;
 
@@ -12,52 +16,48 @@ use gpui::{
 };
 
 const INITIAL_PAUSE: f32 = 0.8;
-const END_PAUSE: f32 = 1.0;
 const SPEED: f32 = 36.0;
+/// Blank space between a repeated marquee line and its next copy. The same gap
+/// is used by the top-bar identity row so both loop surfaces share the rhythm.
+pub(crate) const MARQUEE_LOOP_GAP: f32 = 32.0;
 
-/// Ping-pong scroll offset for a line overflowing its viewport by `overflow`
-/// pixels after `elapsed` seconds. Shared by the bottom-bar `MarqueeText` and
-/// the top-bar identity viewport so both surfaces move identically.
-pub(crate) fn marquee_offset(overflow: f32, elapsed: f32) -> f32 {
-    let overflow = overflow.max(0.0);
-    if overflow <= 0.0 {
+/// Width of one repeated marquee block: the content plus the inter-repeat gap.
+pub(crate) fn marquee_loop_width(content: f32) -> f32 {
+    content.max(0.0) + MARQUEE_LOOP_GAP
+}
+
+/// Whether `content` needs the looping treatment in a `viewport`-wide box.
+/// The half-pixel guard absorbs layout rounding.
+pub(crate) fn marquee_overflows(content: f32, viewport: f32) -> bool {
+    content.max(0.0) > viewport.max(0.0) + 0.5
+}
+
+/// Continuous forward scroll offset after `elapsed` seconds. The offset wraps
+/// from the end of one repeated block straight back to its start, so the
+/// marquee loops instead of bouncing backwards. `0` when the content fits.
+///
+/// Shared by the bottom-bar `MarqueeText` and the top-bar identity viewport so
+/// both surfaces move identically.
+pub(crate) fn marquee_offset(content: f32, viewport: f32, elapsed: f32) -> f32 {
+    if !marquee_overflows(content, viewport) {
         return 0.0;
     }
-    let travel = overflow / SPEED;
-    let cycle = INITIAL_PAUSE + travel + END_PAUSE + travel;
-    let mut phase = elapsed.max(0.0) % cycle;
-    if phase < INITIAL_PAUSE {
-        0.0
-    } else if phase < INITIAL_PAUSE + travel {
-        phase -= INITIAL_PAUSE;
-        phase * SPEED
-    } else if phase < INITIAL_PAUSE + travel + END_PAUSE {
-        overflow
-    } else {
-        phase -= INITIAL_PAUSE + travel + END_PAUSE;
-        overflow - phase * SPEED
-    }
+    let span = marquee_loop_width(content);
+    let travelled = (elapsed.max(0.0) - INITIAL_PAUSE).max(0.0) * SPEED;
+    travelled % span
 }
 
 /// Seconds until the marquee offset next changes after `elapsed`, or `None`
 /// while the line is travelling (which needs every frame).
 ///
-/// The ping-pong holds at the ends; during a hold nothing moves, so the owner
-/// can arm a timer for the next motion instead of spinning on vsync.
-pub(crate) fn marquee_next_change(overflow: f32, elapsed: f32) -> Option<f32> {
-    let overflow = overflow.max(0.0);
-    if overflow <= 0.0 {
+/// A seamless loop only holds during the initial pause; once travelling it
+/// requests a frame until the content changes or the window goes inactive.
+pub(crate) fn marquee_next_change(content: f32, viewport: f32, elapsed: f32) -> Option<f32> {
+    if !marquee_overflows(content, viewport) {
         return None;
     }
-    let travel = overflow / SPEED;
-    let cycle = INITIAL_PAUSE + travel + END_PAUSE + travel;
-    let phase = elapsed.max(0.0) % cycle;
-    if phase < INITIAL_PAUSE {
-        Some(INITIAL_PAUSE - phase)
-    } else if phase < INITIAL_PAUSE + travel {
-        None
-    } else if phase < INITIAL_PAUSE + travel + END_PAUSE {
-        Some(INITIAL_PAUSE + travel + END_PAUSE - phase)
+    if elapsed < INITIAL_PAUSE {
+        Some(INITIAL_PAUSE - elapsed.max(0.0))
     } else {
         None
     }
@@ -87,7 +87,9 @@ impl MarqueeKey {
 struct MarqueeCache {
     key: MarqueeKey,
     line: ShapedLine,
-    overflow: f32,
+    content: f32,
+    viewport: f32,
+    span: f32,
     started: Instant,
 }
 
@@ -111,14 +113,20 @@ impl MarqueeCache {
             &[run],
             None,
         );
-        let available = f32::from_bits(key.width);
-        let overflow = (f32::from(line.width) - available).max(0.0);
+        let content = f32::from(line.width);
+        let viewport = f32::from_bits(key.width);
         Self {
             key,
             line,
-            overflow,
+            content,
+            viewport,
+            span: marquee_loop_width(content),
             started: Instant::now(),
         }
+    }
+
+    fn overflowing(&self) -> bool {
+        marquee_overflows(self.content, self.viewport)
     }
 
     fn elapsed_at(&self, now: Instant) -> f32 {
@@ -126,7 +134,7 @@ impl MarqueeCache {
     }
 
     fn offset_at(&self, now: Instant) -> f32 {
-        marquee_offset(self.overflow, self.elapsed_at(now))
+        marquee_offset(self.content, self.viewport, self.elapsed_at(now))
     }
 }
 
@@ -142,6 +150,9 @@ pub(crate) struct MarqueeText {
 pub struct MarqueePaint {
     line: ShapedLine,
     offset: f32,
+    span: f32,
+    /// Whether a second copy has to enter from the right as the first leaves.
+    repeat: bool,
 }
 
 /// Natural pixel width of `text` shaped at `size`/`weight`.
@@ -238,9 +249,12 @@ impl Element for MarqueeText {
         let now = Instant::now();
         let Some(id) = id else {
             let cache = MarqueeCache::shape(key, window);
+            let repeat = cache.overflowing();
             return MarqueePaint {
                 line: cache.line,
                 offset: 0.0,
+                span: cache.span,
+                repeat,
             };
         };
         window.with_element_state::<MarqueeCache, _>(id, |cache, window| {
@@ -253,9 +267,8 @@ impl Element for MarqueeText {
             // on; a playing transport keeps animating even unfocused. On
             // reactivation AppRoot's activation observer also repaints and the
             // marquee resumes from its wall-clock phase.
-            if cache.overflow > 0.0 && super::super::perf::frames_wanted(window.is_window_active())
-            {
-                match marquee_next_change(cache.overflow, elapsed) {
+            if cache.overflowing() && super::super::perf::frames_wanted(window.is_window_active()) {
+                match marquee_next_change(cache.content, cache.viewport, elapsed) {
                     // Travelling: the offset changes on every frame.
                     None => super::super::perf::request_frame(window, "marquee"),
                     // Held at an end: wake once for the next leg instead of
@@ -282,6 +295,8 @@ impl Element for MarqueeText {
                 MarqueePaint {
                     line: cache.line.clone(),
                     offset: cache.offset_at(now),
+                    span: cache.span,
+                    repeat: cache.overflowing(),
                 },
                 cache,
             )
@@ -304,6 +319,13 @@ impl Element for MarqueeText {
             bounds.origin.y + (bounds.size.height - line_height) * 0.5,
         );
         _ = paint.line.paint(origin, line_height, window, cx);
+        // The second copy starts exactly one loop-block to the right. At the
+        // wrap point it lands where the first copy started, so the jump back to
+        // offset 0 repaints identical pixels and looks continuous.
+        if paint.repeat {
+            let copy = point(origin.x + px(paint.span), origin.y);
+            _ = paint.line.paint(copy, line_height, window, cx);
+        }
     }
 }
 
@@ -311,52 +333,87 @@ impl Element for MarqueeText {
 mod tests {
     use super::*;
 
+    fn approx(actual: f32, expected: f32) {
+        assert!(
+            (actual - expected).abs() < 0.02,
+            "expected {expected}, got {actual}"
+        );
+    }
+
     #[test]
-    fn marquee_offset_starts_paused_then_travels_and_returns() {
-        assert_eq!(marquee_offset(0.0, 0.0), 0.0);
-        assert_eq!(marquee_offset(0.0, 10.0), 0.0);
+    fn marquee_offset_starts_paused_then_loops_forward() {
+        assert_eq!(marquee_offset(0.0, 0.0, 0.0), 0.0);
+        assert_eq!(marquee_offset(0.0, 10.0, 10.0), 0.0);
         // Initial pause keeps the line at rest.
-        assert_eq!(marquee_offset(72.0, 0.4), 0.0);
-        // 72 px at 36 px/s: 2 s forward, 1 s end pause, 2 s back, 0.8 s start.
-        assert!((marquee_offset(72.0, INITIAL_PAUSE + 1.0) - 36.0).abs() < 0.01);
-        assert!((marquee_offset(72.0, INITIAL_PAUSE + 2.0) - 72.0).abs() < 0.01);
-        assert!((marquee_offset(72.0, INITIAL_PAUSE + 2.7) - 72.0).abs() < 0.01);
-        assert!((marquee_offset(72.0, INITIAL_PAUSE + 3.5) - 54.0).abs() < 0.01);
-        // After the full cycle the line is resting again.
-        let cycle = INITIAL_PAUSE + 2.0 + END_PAUSE + 2.0;
-        assert_eq!(marquee_offset(72.0, cycle), marquee_offset(72.0, 0.0));
+        assert_eq!(marquee_offset(120.0, 50.0, 0.4), 0.0);
+        // 36 px/s, strictly forward: 1 s after the pause is 36 px, not a hold.
+        approx(marquee_offset(120.0, 50.0, INITIAL_PAUSE + 1.0), 36.0);
+        approx(marquee_offset(120.0, 50.0, INITIAL_PAUSE + 2.0), 72.0);
+        // Still moving forward at what used to be the return leg.
+        approx(marquee_offset(120.0, 50.0, INITIAL_PAUSE + 3.0), 108.0);
     }
 
     #[test]
-    fn marquee_offset_is_bounded() {
-        for step in 0..200 {
-            let value = marquee_offset(120.0, step as f32 * 0.1);
-            assert!((0.0..=120.0 + f32::EPSILON).contains(&value), "{value}");
+    fn marquee_offset_wraps_without_reversing() {
+        let content = 120.0;
+        let viewport = 50.0;
+        let span = marquee_loop_width(content);
+        let wrap = INITIAL_PAUSE + span / SPEED;
+
+        // Just before the wrap the offset is at the end of the block; just
+        // after it has moved one normal frame step past zero.
+        let before = marquee_offset(content, viewport, wrap - 0.01);
+        let after = marquee_offset(content, viewport, wrap + 0.01);
+        assert!(before > span - 1.0, "before={before}");
+        assert!(after < 1.0, "after={after}");
+        approx(before + 0.01 * SPEED, span);
+        approx(after, 0.01 * SPEED);
+    }
+
+    #[test]
+    fn marquee_offset_stays_bounded_and_forward() {
+        let span = marquee_loop_width(120.0);
+        let mut previous = 0.0;
+        for step in 0..500 {
+            let elapsed = INITIAL_PAUSE + step as f32 * 0.01;
+            let value = marquee_offset(120.0, 50.0, elapsed);
+            assert!((0.0..span + f32::EPSILON).contains(&value), "{value}");
+            // The only backward-looking transition is the intentional wrap.
+            assert!(value >= previous || previous - value > span * 0.5);
+            previous = value;
         }
     }
 
     #[test]
-    fn marquee_next_change_reports_end_holds() {
+    fn marquee_next_change_only_covers_the_initial_pause() {
         // No overflow: nothing moves at all.
-        assert_eq!(marquee_next_change(0.0, 0.0), None);
+        assert_eq!(marquee_next_change(100.0, 100.0, 0.0), None);
         // Initial pause: schedule the first motion.
-        assert!((marquee_next_change(72.0, 0.0).unwrap() - INITIAL_PAUSE).abs() < 0.01);
-        // Travelling needs every frame (2 s at 36 px/s for 72 px).
-        assert_eq!(marquee_next_change(72.0, INITIAL_PAUSE + 0.5), None);
-        // End pause: schedule the return leg.
-        let end_pause_start = INITIAL_PAUSE + 2.0;
-        assert!((marquee_next_change(72.0, end_pause_start + 0.25).unwrap() - 0.75).abs() < 0.01);
-        // The hold timer always lands inside a phase boundary, never spinning.
+        approx(
+            marquee_next_change(120.0, 50.0, 0.0).unwrap(),
+            INITIAL_PAUSE,
+        );
+        approx(
+            marquee_next_change(120.0, 50.0, 0.6).unwrap(),
+            INITIAL_PAUSE - 0.6,
+        );
+        // Once travelling there is no hold and no return leg.
         for step in 0..200 {
-            let elapsed = step as f32 * 0.05;
-            if let Some(delay) = marquee_next_change(72.0, elapsed) {
-                let before = marquee_offset(72.0, elapsed);
-                let after = marquee_offset(72.0, elapsed + delay + 0.01);
-                assert!(
-                    (before - after).abs() > 0.0,
-                    "wake must land on a moving phase at {elapsed}"
-                );
-            }
+            let elapsed = INITIAL_PAUSE + step as f32 * 0.05;
+            assert_eq!(marquee_next_change(120.0, 50.0, elapsed), None);
         }
+    }
+
+    #[test]
+    fn loop_width_includes_the_repeat_gap() {
+        approx(marquee_loop_width(120.0), 120.0 + MARQUEE_LOOP_GAP);
+    }
+
+    #[test]
+    fn overflow_threshold_absorbs_layout_rounding() {
+        assert!(marquee_overflows(101.0, 100.0));
+        assert!(!marquee_overflows(100.4, 100.0));
+        assert!(!marquee_overflows(100.0, 100.0));
+        assert!(!marquee_overflows(80.0, 120.0));
     }
 }

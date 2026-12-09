@@ -383,8 +383,8 @@ impl Render for AppRoot {
             request_frame(window, "follow");
         }
         if let Some(delay) = self.refresh_topbar_marquee(window) {
-            // The top-bar title is holding at an end of its ping-pong; a timer
-            // wakes it for the next leg instead of vsync frames during the hold.
+            // The top-bar title is in its initial pause; a timer wakes it for
+            // the loop instead of burning vsync frames during the hold.
             wake_after(cx, delay);
         }
         let top = self.top_bar(&*cx);
@@ -625,7 +625,7 @@ thread_local! {
 /// Repaints after `delay` without keeping the vsync loop alive in between.
 ///
 /// For states that are visually static for a while (a toast's TTL hold, a
-/// marquee end pause) one timer replaces a per-frame repaint chain. Requests
+/// marquee initial pause) one timer replaces a per-frame repaint chain. Requests
 /// coalesce onto the earliest deadline; when the timer fires it ticks the clock
 /// and notifies the root, which re-schedules whatever is still static.
 pub(in crate::ui) fn wake_after(cx: &Context<AppRoot>, delay: std::time::Duration) {

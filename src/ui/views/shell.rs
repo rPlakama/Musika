@@ -1,6 +1,8 @@
 //! Top bar, status bar, player bar and login view.
 
-use super::super::widgets::marquee::marquee_next_change;
+use super::super::widgets::marquee::{
+    MARQUEE_LOOP_GAP, marquee_next_change, marquee_offset, marquee_overflows,
+};
 use super::super::*;
 use gpui::StatefulInteractiveElement;
 
@@ -436,23 +438,20 @@ impl AppRoot {
             .into_any_element()
     }
 
-    pub(in crate::ui) fn page_context_bar(
+    /// One copy of the page-context identity row (album title, artist and
+    /// track metadata). The row is built twice for the seamless top-bar loop,
+    /// so this stays the single source of its typography and separator layout.
+    fn page_identity_row(
         &self,
+        page: &PageBarState<'_>,
         mode: SuperiorMode,
-        cx: &Context<Self>,
-    ) -> gpui::AnyElement {
-        let m = self.top_bar_metrics();
-        let Some(page) = self.page_bar() else {
-            return div().into_any_element();
-        };
+        m: metrics::TopBarMetrics,
+    ) -> gpui::Div {
         let title = if page.title.is_empty() {
             page.kind.label().to_string()
         } else {
             page.title.to_string()
         };
-        // Natural-width identity row inside a clipped horizontal viewport;
-        // the marquee offset is driven once per render by
-        // `refresh_topbar_marquee`. Action chips below stay pinned right.
         let mut identity = div()
             .flex()
             .flex_none()
@@ -491,13 +490,65 @@ impl AppRoot {
                     .child(page.meta.to_string()),
             );
         }
+        identity
+    }
+
+    pub(in crate::ui) fn page_context_bar(
+        &self,
+        mode: SuperiorMode,
+        cx: &Context<Self>,
+    ) -> gpui::AnyElement {
+        let m = self.top_bar_metrics();
+        let Some(page) = self.page_bar() else {
+            return div().into_any_element();
+        };
+        // The identity is painted as one natural-width row clipped by the
+        // top-bar viewport. A second copy follows the loop gap so the shared
+        // marquee timeline can wrap without a visible snap. Keep the scroll
+        // node a flex container: a block node stretches the row to the
+        // viewport and GPUI then reports zero scrollable content.
+        let measured = self.topbar_identity_width.get();
+        let viewport = f32::from(self.topbar_scroll.bounds().size.width);
+        let duplicated = marquee_overflows(measured, viewport);
+        let width_slot = self.topbar_identity_width.clone();
+        let scroll = self.topbar_scroll.clone();
+        let mut loop_row = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(MARQUEE_LOOP_GAP))
+            .child(self.page_identity_row(&page, mode, m));
+        if duplicated {
+            loop_row = loop_row.child(self.page_identity_row(&page, mode, m));
+        }
+        // When the measured row starts/stops overflowing, add/remove the
+        // duplicate on the next frame. The width cell also lets the driver
+        // reuse the shared marquee math without re-measuring text.
+        let loop_row = loop_row.on_children_prepainted(move |bounds, window, _| {
+            let Some(first) = bounds.first() else {
+                return;
+            };
+            let width = f32::from(first.size.width);
+            if (width - width_slot.get()).abs() > 0.5 {
+                width_slot.set(width);
+            }
+            // Read the viewport now, not from the render pass: prepaint is
+            // where a sibling chip appearing/disappearing updates the
+            // scrollable width, and the stale value would hide a newly
+            // overflowing identity for a frame.
+            let viewport = f32::from(scroll.bounds().size.width);
+            if marquee_overflows(width, viewport) != duplicated {
+                super::render::request_frame(window, "topbar-identity-measure");
+            }
+        });
         let identity_viewport = div().flex_1().min_w_0().overflow_hidden().child(
             div()
                 .id("topbar-identity-scroll")
+                .flex()
                 .overflow_x_scroll()
                 .scrollbar_width(px(0.0))
                 .track_scroll(&self.topbar_scroll)
-                .child(identity),
+                .child(loop_row),
         );
         let mut row = div()
             .flex()
@@ -605,12 +656,11 @@ impl AppRoot {
     }
 
     /// Drives the top-bar identity viewport. Short identities stay at offset
-    /// zero; an overflowing one slides exactly like the bottom-bar marquee.
+    /// zero; an overflowing one loops exactly like the bottom-bar marquee.
     ///
-    /// Returns the delay until the next visible motion when the marquee is
-    /// holding at an end of its ping-pong; the caller arms a timer for that
-    /// instead of spinning on vsync through the pause. `None` means the frame
-    /// chain was already requested here, or nothing animates at all.
+    /// Returns the delay until the initial pause ends; after that the loop
+    /// requests a frame continuously. `None` means the frame chain was already
+    /// requested here, or nothing animates at all.
     pub(in crate::ui) fn refresh_topbar_marquee(
         &mut self,
         window: &gpui::Window,
@@ -625,6 +675,7 @@ impl AppRoot {
             self.topbar_manual_scroll = None;
             self.topbar_last_offset = 0.0;
             self.topbar_scroll.set_offset(gpui::point(px(0.0), px(0.0)));
+            self.topbar_identity_width.set(0.0);
             return None;
         }
         // An idle unfocused window has no visible motion; a playing transport
@@ -639,6 +690,7 @@ impl AppRoot {
             self.topbar_marquee_started = std::time::Instant::now();
             self.topbar_manual_scroll = None;
             self.topbar_last_offset = 0.0;
+            self.topbar_identity_width.set(0.0);
             self.topbar_scroll.set_offset(gpui::point(px(0.0), px(0.0)));
             // The content width is only known after this frame's layout.
             perf::request_frame(window, "topbar-marquee");
@@ -663,24 +715,25 @@ impl AppRoot {
             }
         }
         self.topbar_manual_scroll = None;
-        let overflow = f32::from(self.topbar_scroll.max_offset().width);
-        if overflow <= 0.5 {
+        let content = self.topbar_identity_width.get();
+        let viewport = f32::from(self.topbar_scroll.bounds().size.width);
+        if !marquee_overflows(content, viewport) {
             self.topbar_scroll.set_offset(gpui::point(px(0.0), px(0.0)));
             self.topbar_last_offset = 0.0;
             return None;
         }
         let elapsed = self.topbar_marquee_started.elapsed().as_secs_f32();
-        let offset = marquee_offset(overflow, elapsed);
+        let offset = marquee_offset(content, viewport, elapsed);
         self.topbar_scroll
             .set_offset(gpui::point(px(-offset), px(0.0)));
         self.topbar_last_offset = -offset;
-        match marquee_next_change(overflow, elapsed) {
+        match marquee_next_change(content, viewport, elapsed) {
             // Travelling: the offset changes on every frame.
             None => {
                 perf::request_frame(window, "topbar-marquee");
                 None
             }
-            // Held at an end: the caller arms one timer for the next leg.
+            // Initial pause only: the caller arms one timer for it.
             Some(delay) => Some(std::time::Duration::from_secs_f32(delay.max(0.001))),
         }
     }

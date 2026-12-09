@@ -57,7 +57,7 @@ mod widgets;
 use self::text_modal::TextModal;
 use self::widgets::cover_image::CoverImage;
 use self::widgets::empty_space_ellipsis;
-use self::widgets::marquee::{MarqueeText, line_width, marquee_offset};
+use self::widgets::marquee::{MarqueeText, line_width};
 use self::widgets::media::{
     CoverRole, CoverSource, RowMarks, collage_art_from_sources, cover_source_with_remote,
     format_time, full_cover_source_with_remote, highlighted_text, icon, icon_rotated,
@@ -1286,6 +1286,10 @@ struct AppRoot {
     /// Offset written by the marquee on the previous frame; a different value
     /// means a wheel/drag moved the viewport.
     topbar_last_offset: f32,
+    /// Measured natural width of one top-bar identity row. The row is duplicated
+    /// only once this exceeds the viewport; the cell is shared with the
+    /// prepaint listener so the next frame can add/remove the loop copy.
+    topbar_identity_width: std::rc::Rc<std::cell::Cell<f32>>,
     topbar_identity_signature: u64,
     resize_last_size: Option<(f32, f32)>,
     resize_recenter: bool,
@@ -1592,6 +1596,7 @@ impl AppRoot {
             topbar_marquee_started: std::time::Instant::now(),
             topbar_manual_scroll: None,
             topbar_last_offset: 0.0,
+            topbar_identity_width: std::rc::Rc::new(std::cell::Cell::new(0.0)),
             topbar_identity_signature: 0,
             resize_last_size: None,
             resize_recenter: false,

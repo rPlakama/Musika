@@ -295,6 +295,7 @@ impl AppRoot {
                     items
                 }),
             )
+            .with_decoration(empty_space_ellipsis())
             .h(px(row_h * state::SEARCH_VISIBLE_ROWS as f32))
             .w_full()
             .track_scroll(scroll)

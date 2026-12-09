@@ -15,11 +15,11 @@ use crate::ui::palette;
 
 /// Minimum remaining height that reads as intentional empty space. Smaller
 /// gaps are ordinary list padding and stay unmarked.
-pub(crate) const MIN_FREE_HEIGHT: f32 = 80.0;
-const DOT_SMALL: f32 = 5.0;
-const DOT_LARGE: f32 = 7.0;
-const DOT_GAP: f32 = 11.0;
-const DOT_ALPHA: f32 = 0.28;
+pub(crate) const MIN_FREE_HEIGHT: f32 = 32.0;
+const DOT_SMALL: f32 = 6.0;
+const DOT_LARGE: f32 = 9.0;
+const DOT_GAP: f32 = 13.0;
+const DOT_ALPHA: f32 = 0.30;
 
 /// A floating ellipsis for the free space below a short list.
 pub(crate) fn empty_space_ellipsis() -> EmptySpaceEllipsis {
@@ -99,8 +99,10 @@ mod tests {
 
     #[test]
     fn ellipsis_is_only_drawn_for_real_empty_space() {
-        assert_eq!(ellipsis_top(600.0, 540.0, DOT_LARGE), None);
-        assert_eq!(ellipsis_top(600.0, 440.0, DOT_LARGE), Some(524.5));
+        // Any visible gap counts, but a couple of pixels of list padding do not.
+        assert_eq!(ellipsis_top(600.0, 580.0, DOT_LARGE), None);
+        assert_eq!(ellipsis_top(600.0, 568.0, DOT_LARGE), Some(581.1));
+        assert_eq!(ellipsis_top(600.0, 400.0, DOT_LARGE), Some(505.5));
     }
 
     #[test]

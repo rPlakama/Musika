@@ -342,6 +342,7 @@ async fn album_rows(
                     album_id: album.id.clone(),
                 },
                 track: String::new(),
+                disc_number: None,
                 kind: RowKind::Album,
                 subtitle: crate::browse::rows::album_subtitle(&album),
                 meta: format!("{track_count} tracks"),
@@ -389,6 +390,7 @@ async fn artist_rows(
                     album_id: String::new(),
                 },
                 track: String::new(),
+                disc_number: None,
                 kind: RowKind::Artist,
                 subtitle: String::new(),
                 meta: format!("{albums} album{}", if albums == 1 { "" } else { "s" }),
@@ -421,6 +423,7 @@ async fn song_rows(dbs: &Dbs, songs: Vec<crate::library::SongRow>) -> anyhow::Re
                 album_id: song.album_id.unwrap_or_default(),
             },
             track: String::new(),
+            disc_number: None,
             kind: RowKind::Song,
             subtitle: crate::browse::rows::song_subtitle_from_parts(
                 song.artist.as_deref(),

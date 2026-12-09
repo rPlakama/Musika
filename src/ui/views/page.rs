@@ -197,7 +197,7 @@ impl AppRoot {
         row_flags: page_profile::RowFlags,
         list_pad: f32,
     ) -> impl IntoElement {
-        let count = self.page.as_ref().map_or(0, |page| page.rows.len());
+        let count = self.page.as_ref().map_or(0, state::PageState::display_len);
         let scroll = self.page_scroll_modal.handle.clone();
         uniform_list(
             "page-rows",
@@ -206,9 +206,19 @@ impl AppRoot {
                 let row_h = this.page_scroll_modal.row_h;
                 let line_query: gpui::SharedString = this.line_search.query().to_string().into();
                 let mut items = Vec::with_capacity(range.len());
-                for index in range {
+                for display_index in range {
                     let Some(page) = this.page.as_ref() else {
                         break;
+                    };
+                    let Some(display_row) = page.display_row(display_index) else {
+                        break;
+                    };
+                    let index = match display_row {
+                        state::PageDisplayRow::DiscHeader { disc } => {
+                            items.push(disc_header_row(display_index, disc, row_h));
+                            continue;
+                        }
+                        state::PageDisplayRow::Item(index) => index,
                     };
                     let Some(row) = page.rows.get(index) else {
                         break;
@@ -294,6 +304,7 @@ impl AppRoot {
                 items
             }),
         )
+        .with_decoration(empty_space_ellipsis())
         .pt(px(list_pad))
         .pb(px(list_pad))
         .h_full()
@@ -303,4 +314,43 @@ impl AppRoot {
         }))
         .track_scroll(scroll)
     }
+}
+
+/// A non-interactive `Disc N` separator. It uses the exact track-row slot
+/// geometry (same outer height/margin) so `uniform_list`'s item-0 measurement
+/// and every scroll stride stay identical to track rows.
+fn disc_header_row(display_index: usize, disc: i32, row_h: f32) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(gpui::ElementId::named_usize(
+            "page-disc-header",
+            display_index,
+        ))
+        .w_full()
+        .flex()
+        .items_end()
+        .h(px((row_h - 2.0).max(metrics::MIN_ROW_HEIGHT - 2.0)))
+        .mt(px(1.0))
+        .px_3()
+        .pb(px(6.0))
+        .child(
+            div()
+                .w_full()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(icon("album.svg", 14.0, palette::on_surface_variant()))
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(palette::on_surface_variant()))
+                        .child(format!("Disc {disc}")),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .h(px(1.0))
+                        .bg(rgb(palette::outline_variant())),
+                ),
+        )
 }

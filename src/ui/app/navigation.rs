@@ -35,13 +35,10 @@ impl AppRoot {
         let Some(page) = self.page.as_ref() else {
             return;
         };
-        state::follow_list(
-            &page.list,
-            &mut self.page_scroll_modal,
-            page.rows.len(),
-            animated,
-            self.clock.now,
-        );
+        let count = page.display_len();
+        let target = page.display_scroll_target();
+        self.page_scroll_modal
+            .start(count, target, animated, self.clock.now);
     }
 
     pub(in crate::ui) fn follow_search(&mut self, _animated: bool) {
@@ -107,12 +104,14 @@ impl AppRoot {
         let Some(page) = self.page.as_mut() else {
             return;
         };
-        state::land_list(
-            &mut page.list,
-            &mut self.page_scroll_modal,
-            page.rows.len(),
-            index,
-        );
+        // `index` is a data index; only the scroll surface uses the display
+        // projection. Never call `land_list` with a display index here — it
+        // would overwrite `page.list.cursor` with a coordinate that can point
+        // at a disc header.
+        page.select(index);
+        let count = page.display_len();
+        let target = page.display_scroll_target();
+        _ = self.page_scroll_modal.land(count, target);
         self.hovered_page = None;
     }
 
@@ -228,7 +227,7 @@ impl AppRoot {
             self.page_scroll_modal.reset_metrics();
             self.marks.signature = None;
         }
-        let count = self.page.as_ref().map_or(0, |page| page.rows.len());
+        let count = self.page.as_ref().map_or(0, state::PageState::display_len);
         if self
             .page_scroll_modal
             .ensure_metrics_for_rows(layout.row_reference(), count)
@@ -236,6 +235,28 @@ impl AppRoot {
             self.marks.signature = None;
             self.follow_page(false);
         }
+    }
+
+    /// The page rows inside the painted display window, projected back to
+    /// data rows. Disc headers occupy a display slot but never a data row.
+    fn visible_page_rows<'a>(&self, page: &'a state::PageState) -> impl Iterator<Item = &'a Row> {
+        let (top, viewport) = {
+            let state = self.page_scroll_modal.handle.0.borrow();
+            let top = state.base_handle.logical_scroll_top().0;
+            let viewport = state
+                .last_item_size
+                .map(|size| f32::from(size.item.height))
+                .unwrap_or(600.0);
+            (top, viewport)
+        };
+        let visible = ((viewport / self.page_scroll_modal.row_h).ceil() as usize).max(1);
+        let display_len = page.display_len();
+        let lo = top.saturating_sub(10);
+        let hi = (top + visible + 10).min(display_len.saturating_sub(1));
+        (lo..=hi).filter_map(|display_index| match page.display_row(display_index) {
+            Some(state::PageDisplayRow::Item(data_index)) => page.rows.get(data_index),
+            Some(state::PageDisplayRow::DiscHeader { .. }) | None => None,
+        })
     }
 
     /// Stable hash of the marks window: the current track ids plus the ids of
@@ -248,23 +269,8 @@ impl AppRoot {
             .current()
             .map(|track| (track.id.as_str(), track.album_id.as_str()));
         if let Some(page) = self.page.as_ref() {
-            let (top, viewport) = {
-                let state = self.page_scroll_modal.handle.0.borrow();
-                let top = state.base_handle.logical_scroll_top().0;
-                let viewport = state
-                    .last_item_size
-                    .map(|size| f32::from(size.item.height))
-                    .unwrap_or(600.0);
-                (top, viewport)
-            };
-            let visible = ((viewport / self.page_scroll_modal.row_h).ceil() as usize).max(1);
-            let lo = top.saturating_sub(10);
-            let hi = (top + visible + 10).min(page.rows.len().saturating_sub(1));
-            let rows = page
-                .rows
-                .get(lo..=hi)
-                .unwrap_or_default()
-                .iter()
+            let rows = self
+                .visible_page_rows(page)
                 .map(|row| (row.song_id.as_str(), row.album_id.as_str()));
             marks_signature(1, player, rows)
         } else {
@@ -306,19 +312,9 @@ impl AppRoot {
             }
         };
         if let Some(page) = self.page.as_ref() {
-            let (top, viewport) = {
-                let state = self.page_scroll_modal.handle.0.borrow();
-                let top = state.base_handle.logical_scroll_top().0;
-                let viewport = state
-                    .last_item_size
-                    .map(|size| f32::from(size.item.height))
-                    .unwrap_or(600.0);
-                (top, viewport)
-            };
-            let visible = ((viewport / self.page_scroll_modal.row_h).ceil() as usize).max(1);
-            let lo = top.saturating_sub(10);
-            let hi = (top + visible + 10).min(page.rows.len().saturating_sub(1));
-            for row in page.rows.get(lo..=hi).unwrap_or_default() {
+            // Disc headers are not rows: filter the display window back to
+            // data rows so marks still cover only real tracks.
+            for row in self.visible_page_rows(page) {
                 push(row, &mut songs, &mut albums);
             }
         } else {

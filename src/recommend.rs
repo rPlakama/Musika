@@ -253,6 +253,7 @@ impl SongFeature {
             album: self.album,
             album_id: self.album_id,
             track: self.track,
+            disc_number: None,
             duration: self.duration,
             suffix: self.suffix,
             cover_art: self.cover_art,

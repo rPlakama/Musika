@@ -259,6 +259,7 @@ mod tests {
                 album_id: String::new(),
             },
             track: String::new(),
+            disc_number: None,
             kind: RowKind::Song,
             subtitle: String::new(),
             meta: String::new(),
@@ -307,6 +308,7 @@ mod tests {
                     album_id: "a".into(),
                 },
                 track: String::new(),
+                disc_number: None,
                 kind: RowKind::Album,
                 subtitle: String::new(),
                 meta: String::new(),
@@ -356,6 +358,7 @@ mod tests {
                     album_id: "ten".into(),
                 },
                 track: String::new(),
+                disc_number: None,
                 kind: RowKind::Album,
                 subtitle: String::new(),
                 meta: String::new(),
@@ -376,11 +379,74 @@ mod tests {
     }
 }
 
+/// One painted row of a page list. `uniform_list` addresses these display
+/// indices, while every persisted/selection/playback coordinate stays a
+/// 0-based track data index ([`PageState::rows`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageDisplayRow {
+    /// A non-selectable `Disc N` separator emitted before each contiguous
+    /// disc run on a multi-disc album page.
+    DiscHeader { disc: i32 },
+    /// A real track row, by its index in [`PageState::rows`].
+    Item(usize),
+}
+
+/// The effective disc a row belongs to: an untagged/zero disc is Disc 1.
+fn effective_disc(row: &Row) -> i32 {
+    row.disc_number.filter(|&disc| disc > 0).unwrap_or(1)
+}
+
+/// Build the visual projection of a page payload. Only multi-disc album
+/// pages synthesize headers; every other page maps one display row per track.
+fn build_page_display(kind: PageKind, rows: &[Row]) -> (Vec<PageDisplayRow>, Vec<usize>) {
+    if rows.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+    let mut display_rows = Vec::with_capacity(rows.len());
+    let mut row_to_display = vec![0; rows.len()];
+    if kind != PageKind::Album {
+        for (index, display) in row_to_display.iter_mut().enumerate() {
+            *display = index;
+            display_rows.push(PageDisplayRow::Item(index));
+        }
+        return (display_rows, row_to_display);
+    }
+
+    // Show headers when the album actually uses more than one disc. The max
+    // check also catches a partially downloaded album whose only available
+    // disc is Disc 2+ (e.g. an offline subset).
+    let mut distinct = std::collections::BTreeSet::new();
+    let mut max_disc = 0;
+    for row in rows {
+        let disc = effective_disc(row);
+        distinct.insert(disc);
+        max_disc = max_disc.max(disc);
+    }
+    let show_headers = distinct.len() > 1 || max_disc > 1;
+    let mut current_disc = None;
+    for (index, row) in rows.iter().enumerate() {
+        let disc = effective_disc(row);
+        if show_headers && current_disc != Some(disc) {
+            display_rows.push(PageDisplayRow::DiscHeader { disc });
+            current_disc = Some(disc);
+        }
+        row_to_display[index] = display_rows.len();
+        display_rows.push(PageDisplayRow::Item(index));
+    }
+    (display_rows, row_to_display)
+}
+
 #[derive(Debug, Clone)]
 pub struct PageState {
     pub descriptor: PageDescriptor,
     pub header: PageHeader,
     pub rows: Vec<Row>,
+    /// Visual projection painted by `uniform_list` (possibly with `Disc N`
+    /// separators); `list.cursor` never indexes this vector.
+    pub display_rows: Vec<PageDisplayRow>,
+    /// Data index → display index, identity when the projection is stale
+    /// (tests assign `rows` directly instead of calling `install_payload`).
+    pub row_to_display: Vec<usize>,
     pub list: ListState,
     pub loading: bool,
     pub error: Option<String>,
@@ -409,6 +475,8 @@ impl PageState {
                 starred: false,
             },
             rows: Vec::new(),
+            display_rows: Vec::new(),
+            row_to_display: Vec::new(),
             list: ListState::default(),
             loading: true,
             error: None,
@@ -439,6 +507,12 @@ impl PageState {
             self.header = header;
         }
         if self.rows == rows {
+            // A repeated payload can still arrive after a direct `rows`
+            // assignment in tests/staging; rebuild when the projection no
+            // longer matches the data.
+            if self.row_to_display.len() != self.rows.len() {
+                self.rebuild_display();
+            }
             return;
         }
         let mut reused: std::collections::HashMap<(String, String), std::sync::Arc<CoverSource>> =
@@ -466,6 +540,68 @@ impl PageState {
             })
             .collect();
         self.rows = rows;
+        self.rebuild_display();
+    }
+
+    /// Rebuild the display projection from `rows` and the page kind.
+    fn rebuild_display(&mut self) {
+        let (display_rows, row_to_display) = build_page_display(self.descriptor.kind, &self.rows);
+        self.display_rows = display_rows;
+        self.row_to_display = row_to_display;
+    }
+
+    /// True when the projection can be trusted for the current rows. Tests
+    /// assign `rows` directly; every accessor then falls back to identity.
+    fn display_projection_current(&self) -> bool {
+        self.row_to_display.len() == self.rows.len() && self.display_rows.len() >= self.rows.len()
+    }
+
+    /// Number of rows `uniform_list` paints (tracks plus disc separators).
+    pub fn display_len(&self) -> usize {
+        if self.display_projection_current() {
+            self.display_rows.len()
+        } else {
+            self.rows.len()
+        }
+    }
+
+    /// Painted row at a display index.
+    pub fn display_row(&self, display_idx: usize) -> Option<PageDisplayRow> {
+        if self.display_projection_current() {
+            self.display_rows.get(display_idx).copied()
+        } else {
+            (display_idx < self.rows.len()).then_some(PageDisplayRow::Item(display_idx))
+        }
+    }
+
+    /// Display index of a track data index.
+    pub fn display_index_for_row(&self, data_idx: usize) -> usize {
+        if self.display_projection_current() {
+            self.row_to_display
+                .get(data_idx)
+                .copied()
+                .unwrap_or(data_idx)
+        } else {
+            data_idx
+        }
+    }
+
+    /// Display index of the cursor row.
+    pub fn display_cursor(&self) -> usize {
+        self.display_index_for_row(self.list.cursor)
+    }
+
+    /// Scroll target for the cursor. At the head of a page whose first
+    /// painted row is a disc header, target the header itself so `Disc 1`
+    /// stays visible on first open and after `g g`.
+    pub fn display_scroll_target(&self) -> usize {
+        if self.list.cursor == 0
+            && matches!(self.display_row(0), Some(PageDisplayRow::DiscHeader { .. }))
+        {
+            0
+        } else {
+            self.display_cursor()
+        }
     }
 
     pub fn cover(&self, index: usize) -> Option<&Arc<CoverSource>> {
@@ -553,6 +689,7 @@ mod page_tests {
                 album_id: String::new(),
             },
             track: String::new(),
+            disc_number: None,
             kind: RowKind::Song,
             subtitle: String::new(),
             meta: String::new(),
@@ -560,6 +697,191 @@ mod page_tests {
             starred: false,
             rating: 0,
         }
+    }
+
+    fn song_row(title: &str, disc: Option<i32>) -> Row {
+        let mut row = test_row();
+        row.item.title = title.into();
+        row.item.id = title.into();
+        row.song_id = title.into();
+        row.disc_number = disc;
+        row
+    }
+
+    fn album_page(rows: Vec<Row>) -> PageState {
+        let mut page = PageState::new(PageDescriptor::new(PageKind::Album, "a"));
+        let header = page.header.clone();
+        page.install_payload(header, rows);
+        page
+    }
+
+    fn headers(page: &PageState) -> Vec<i32> {
+        page.display_rows
+            .iter()
+            .filter_map(|row| match row {
+                PageDisplayRow::DiscHeader { disc } => Some(*disc),
+                PageDisplayRow::Item(_) => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn single_disc_albums_have_no_headers() {
+        for disc in [None, Some(0), Some(1), Some(-2)] {
+            let page = album_page((0..3).map(|i| song_row(&format!("s{i}"), disc)).collect());
+            assert!(headers(&page).is_empty(), "disc {disc:?}");
+            assert_eq!(page.display_len(), 3);
+            assert_eq!(page.display_cursor(), 0);
+            assert_eq!(
+                page.display_rows,
+                (0..3).map(PageDisplayRow::Item).collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn multi_disc_albums_emit_a_header_before_each_run() {
+        let page = album_page(vec![
+            song_row("a", Some(1)),
+            song_row("b", Some(1)),
+            song_row("c", Some(2)),
+            song_row("d", Some(2)),
+        ]);
+        assert_eq!(headers(&page), vec![1, 2]);
+        assert_eq!(
+            page.display_rows,
+            vec![
+                PageDisplayRow::DiscHeader { disc: 1 },
+                PageDisplayRow::Item(0),
+                PageDisplayRow::Item(1),
+                PageDisplayRow::DiscHeader { disc: 2 },
+                PageDisplayRow::Item(2),
+                PageDisplayRow::Item(3),
+            ]
+        );
+        assert_eq!(page.display_len(), 6);
+        assert_eq!(page.display_index_for_row(0), 1);
+        assert_eq!(page.display_index_for_row(3), 5);
+    }
+
+    #[test]
+    fn sparse_discs_never_synthesize_missing_headers() {
+        let page = album_page(vec![
+            song_row("a", Some(1)),
+            song_row("b", Some(3)),
+            song_row("c", Some(3)),
+        ]);
+        assert_eq!(headers(&page), vec![1, 3]);
+        assert_eq!(page.display_len(), 5);
+    }
+
+    #[test]
+    fn disc_two_only_offline_album_shows_its_header() {
+        let page = album_page(vec![song_row("a", Some(2)), song_row("b", Some(2))]);
+        assert_eq!(headers(&page), vec![2]);
+        assert_eq!(page.rows[0].title, "a");
+    }
+
+    #[test]
+    fn untagged_tracks_join_disc_one_before_disc_two() {
+        let page = album_page(vec![
+            song_row("a", None),
+            song_row("b", Some(1)),
+            song_row("c", Some(2)),
+        ]);
+        assert_eq!(headers(&page), vec![1, 2]);
+        assert_eq!(page.display_len(), 5);
+        assert_eq!(page.display_index_for_row(0), 1);
+        assert_eq!(page.display_index_for_row(1), 2);
+        assert_eq!(page.display_index_for_row(2), 4);
+    }
+
+    #[test]
+    fn non_album_pages_never_emit_headers() {
+        for kind in [PageKind::Artist, PageKind::Playlist, PageKind::Radio] {
+            let mut page = PageState::new(PageDescriptor::new(kind, "p"));
+            let header = page.header.clone();
+            page.install_payload(header, vec![song_row("a", Some(1)), song_row("b", Some(2))]);
+            assert!(headers(&page).is_empty(), "{kind:?}");
+            assert_eq!(page.display_len(), 2);
+        }
+    }
+
+    #[test]
+    fn empty_album_has_no_display_rows() {
+        let page = album_page(Vec::new());
+        assert_eq!(page.display_len(), 0);
+        assert!(page.display_rows.is_empty());
+        assert!(page.row_to_display.is_empty());
+    }
+
+    #[test]
+    fn display_scroll_target_keeps_a_leading_disc_header_visible() {
+        let mut page = album_page(vec![song_row("a", Some(1)), song_row("b", Some(2))]);
+        assert_eq!(page.display_scroll_target(), 0);
+        page.select(1);
+        assert_eq!(page.display_cursor(), 3);
+        assert_eq!(page.display_scroll_target(), 3);
+    }
+
+    #[test]
+    fn visible_display_window_filters_headers_and_keeps_data_indices() {
+        let page = album_page(vec![
+            song_row("d1a", Some(1)),
+            song_row("d1b", Some(1)),
+            song_row("d2a", Some(2)),
+            song_row("d2b", Some(2)),
+        ]);
+        // Marks and `/` both walk the display window and must land on tracks,
+        // never on a separator, while keeping data indices intact.
+        let mut data_rows = Vec::new();
+        for display_index in 0..page.display_len() {
+            if let Some(PageDisplayRow::Item(data_index)) = page.display_row(display_index) {
+                data_rows.push(data_index);
+            }
+        }
+        assert_eq!(data_rows, vec![0, 1, 2, 3]);
+        assert_eq!(
+            page.display_row(0),
+            Some(PageDisplayRow::DiscHeader { disc: 1 })
+        );
+        assert_eq!(
+            page.display_row(3),
+            Some(PageDisplayRow::DiscHeader { disc: 2 })
+        );
+    }
+
+    #[test]
+    fn cursor_landing_uses_display_coordinates_but_keeps_data_index() {
+        let mut page = album_page(vec![
+            song_row("d1", Some(1)),
+            song_row("d2a", Some(2)),
+            song_row("d2b", Some(2)),
+        ]);
+        page.select(1);
+        assert_eq!(page.list.cursor, 1, "cursor stays a data index");
+        assert_eq!(
+            page.display_cursor(),
+            3,
+            "display index accounts for headers"
+        );
+        assert_eq!(page.rows[page.list.cursor].title, "d2a");
+    }
+
+    #[test]
+    fn direct_rows_assignment_falls_back_to_identity_projection() {
+        let mut page = PageState::new(PageDescriptor::new(PageKind::Album, "a"));
+        page.rows = vec![song_row("a", Some(1)), song_row("b", Some(2))];
+        assert_eq!(page.display_len(), 2);
+        assert_eq!(page.display_row(1), Some(PageDisplayRow::Item(1)));
+        assert_eq!(page.display_index_for_row(1), 1);
+        page.select(1);
+        assert_eq!(page.display_scroll_target(), 1);
+        // A subsequent payload install repairs the projection.
+        let header = page.header.clone();
+        page.install_payload(header, page.rows.clone());
+        assert_eq!(page.display_len(), 4);
+        assert_eq!(page.display_index_for_row(1), 3);
     }
 
     #[test]
@@ -648,6 +970,7 @@ mod page_kind_tests {
                 album_id: "a".into(),
             },
             track: String::new(),
+            disc_number: None,
             kind: RowKind::Song,
             subtitle: String::new(),
             meta: String::new(),

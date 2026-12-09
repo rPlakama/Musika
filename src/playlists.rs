@@ -803,6 +803,7 @@ fn playlist_segment_row(
             album_id: String::new(),
         },
         track: String::new(),
+        disc_number: None,
         kind: crate::model::RowKind::Playlist,
         subtitle: format!(
             "{origin} · {} song{}",
@@ -1428,6 +1429,7 @@ pub async fn page(
                 album_id,
             },
             track: String::new(),
+            disc_number: None,
             kind: crate::model::RowKind::Song,
             subtitle: row
                 .artist

@@ -329,6 +329,7 @@ pub async fn page(
                 album_id: row.album_id.clone().unwrap_or_default(),
             },
             track: String::new(),
+            disc_number: None,
             kind: RowKind::Song,
             subtitle: row
                 .artist
@@ -546,6 +547,7 @@ mod tests {
             album: None,
             album_id: None,
             track: None,
+            disc_number: None,
             duration: None,
             suffix: None,
             cover_art: None,

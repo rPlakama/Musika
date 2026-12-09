@@ -206,7 +206,8 @@ impl SearchIndex {
                 let sa = &songs[a as usize];
                 let sb = &songs[b as usize];
                 sa.disc_number
-                    .cmp(&sb.disc_number)
+                    .max(1)
+                    .cmp(&sb.disc_number.max(1))
                     .then_with(|| sa.track.cmp(&sb.track))
                     .then_with(|| sa.title.cmp(&sb.title))
             });
@@ -634,8 +635,9 @@ async fn rebuild_locked(pool: &SqlitePool, revision: Option<i64>) -> Result<()> 
                 track: raw.track.and_then(|v| u16::try_from(v).ok()).unwrap_or(0),
                 disc_number: raw
                     .disc_number
+                    .filter(|v| *v > 0)
                     .and_then(|v| u16::try_from(v).ok())
-                    .unwrap_or(0),
+                    .unwrap_or(1),
             }));
         }
     }

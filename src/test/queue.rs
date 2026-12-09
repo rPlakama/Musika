@@ -10,6 +10,7 @@ fn song_row(id: &str) -> crate::library::SongRow {
         album: Some("Kid A".to_string()),
         album_id: Some("al1".to_string()),
         track: Some(1),
+        disc_number: None,
         duration: Some(200),
         suffix: Some("flac".to_string()),
         cover_art: None,

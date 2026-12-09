@@ -173,6 +173,7 @@ mod tests {
                 album_id: "a".into(),
             },
             track: String::new(),
+            disc_number: None,
             kind,
             subtitle: String::new(),
             meta: String::new(),

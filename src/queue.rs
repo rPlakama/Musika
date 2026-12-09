@@ -170,6 +170,7 @@ pub async fn playlist_tracks(
                 album: row.album.clone(),
                 album_id: None,
                 track: Some(row.position as i32 + 1),
+                disc_number: None,
                 duration: row.duration.map(|value| value as i32),
                 suffix: None,
                 cover_art: row.cover_art.clone(),
@@ -207,7 +208,12 @@ pub(crate) async fn songs_of_albums(
         let mut builder =
             sqlx::QueryBuilder::new("SELECT id, album_id FROM songs WHERE album_id IN (");
         crate::cache::push_in_list(&mut builder, chunk);
-        builder.push(" ORDER BY album_id, disc_number, track, title");
+        builder.push(
+            " ORDER BY album_id,
+                       CASE WHEN disc_number IS NULL OR disc_number <= 0 THEN 1
+                            ELSE disc_number END,
+                       track, title",
+        );
         let rows: Vec<(String, Option<String>)> = builder.build_query_as().fetch_all(pool).await?;
         for (song_id, album_id) in rows {
             let Some(album_id) = album_id else {

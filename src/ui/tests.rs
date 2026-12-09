@@ -196,6 +196,7 @@ mod contextual_bar_tests {
             subtitle: String::new(),
             meta: String::new(),
             track: String::new(),
+            disc_number: None,
             song_id: id.to_string(),
             starred: false,
             rating: 0,

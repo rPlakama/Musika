@@ -1819,6 +1819,7 @@ mod clipboard_tests {
             subtitle: String::new(),
             meta: String::new(),
             track: String::new(),
+            disc_number: None,
             song_id: song_id.to_string(),
             starred: false,
             rating: 0,

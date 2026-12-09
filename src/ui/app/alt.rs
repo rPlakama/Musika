@@ -542,7 +542,11 @@ impl AppRoot {
             if let Some(hit) = self.alt_selection_target(
                 rows,
                 page.list.cursor.saturating_sub(lo),
-                self.alt_scroll_anchor(&self.page_scroll_modal, page.list.cursor, page.rows.len()),
+                self.alt_scroll_anchor(
+                    &self.page_scroll_modal,
+                    page.display_cursor(),
+                    page.display_len(),
+                ),
             ) {
                 return Some(hit);
             }
@@ -552,7 +556,11 @@ impl AppRoot {
             return Some((
                 self.alt_menu_for_row(row),
                 self.alt_target_for_row(row),
-                self.alt_scroll_anchor(&self.page_scroll_modal, page.list.cursor, page.rows.len()),
+                self.alt_scroll_anchor(
+                    &self.page_scroll_modal,
+                    page.display_cursor(),
+                    page.display_len(),
+                ),
             ));
         }
         if self.view.list.selection.active() {

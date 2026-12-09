@@ -569,6 +569,8 @@ pub struct SongRow {
     pub album: Option<String>,
     pub album_id: Option<String>,
     pub track: Option<i32>,
+    /// Provider disc number; `None`/`0` mean the untagged first disc.
+    pub disc_number: Option<i32>,
     pub duration: Option<i32>,
     /// Provider file suffix (`flac`, `mp3`, …); feeds the album page's
     /// format label.
@@ -866,16 +868,28 @@ fn album_order(order: &str, by_artist: bool) -> &'static str {
 }
 
 const SONG_SELECT: &str =
-    "SELECT s.id, s.title, s.artist, s.album, s.album_id, s.track, s.duration, s.suffix,
-            s.starred, COALESCE(al.cover_art, s.cover_art) AS cover_art
+    "SELECT s.id, s.title, s.artist, s.album, s.album_id, s.track, s.disc_number,
+            s.duration, s.suffix, s.starred,
+            COALESCE(al.cover_art, s.cover_art) AS cover_art
      FROM songs s LEFT JOIN albums al ON al.id = s.album_id";
+
+/// Effective disc for ordering: an untagged song belongs to Disc 1, exactly
+/// like the UI projection treats `NULL`/`0`. Keeping SQL and the page
+/// projection on the same normalization preserves page/queue index parity.
+const EFFECTIVE_DISC: &str =
+    "CASE WHEN s.disc_number IS NULL OR s.disc_number <= 0 THEN 1 ELSE s.disc_number END";
 
 fn song_order(order: &str) -> &'static str {
     match order {
         "Name" => " ORDER BY s.title, s.artist, s.album",
         "Year" => " ORDER BY s.year DESC, s.title, s.artist",
         "Recent" => " ORDER BY s.created DESC, s.title, s.artist",
-        _ => " ORDER BY s.artist, s.album, s.disc_number, s.track, s.title",
+        _ => {
+            " ORDER BY s.artist, s.album,
+                      CASE WHEN s.disc_number IS NULL OR s.disc_number <= 0 THEN 1
+                           ELSE s.disc_number END,
+                      s.track, s.title"
+        }
     }
 }
 
@@ -1029,7 +1043,7 @@ pub async fn songs_by_ids_refs(pool: &SqlitePool, ids: &[&str]) -> Result<Vec<So
 /// Songs of one album, in disc/track order. Covers come from the album.
 pub async fn album_songs(pool: &SqlitePool, album_id: &str) -> Result<Vec<SongRow>> {
     let sql =
-        format!("{SONG_SELECT} WHERE s.album_id = ?1 ORDER BY s.disc_number, s.track, s.title");
+        format!("{SONG_SELECT} WHERE s.album_id = ?1 ORDER BY {EFFECTIVE_DISC}, s.track, s.title");
     let rows = sqlx::query_as::<_, SongRow>(sqlx::AssertSqlSafe(sql))
         .bind(album_id)
         .fetch_all(pool)
@@ -1041,7 +1055,8 @@ pub async fn album_songs(pool: &SqlitePool, album_id: &str) -> Result<Vec<SongRo
 /// album-major then disc/track order.
 pub async fn artist_songs(pool: &SqlitePool, artist_id: &str) -> Result<Vec<SongRow>> {
     let sql = format!(
-        "{SONG_SELECT} WHERE al.artist_id = ?1 ORDER BY al.name, s.disc_number, s.track, s.title"
+        "{SONG_SELECT} WHERE al.artist_id = ?1
+         ORDER BY al.name, {EFFECTIVE_DISC}, s.track, s.title"
     );
     let rows = sqlx::query_as::<_, SongRow>(sqlx::AssertSqlSafe(sql))
         .bind(artist_id)

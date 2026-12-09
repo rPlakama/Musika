@@ -49,6 +49,7 @@ pub(crate) async fn library_rows(
                         album_id: album.id,
                     },
                     track: String::new(),
+                    disc_number: None,
                     kind: RowKind::Album,
                     subtitle: format!(
                         "{}{}",
@@ -117,6 +118,7 @@ pub(crate) async fn library_rows(
                             album_id: String::new(),
                         },
                         track: String::new(),
+                        disc_number: None,
                         kind: RowKind::Artist,
                         subtitle: albums_label(artist.album_count),
                         meta: String::new(),
@@ -151,6 +153,7 @@ pub(crate) async fn library_rows(
                         album_id: song.album_id.unwrap_or_default(),
                     },
                     track: String::new(),
+                    disc_number: None,
                     kind: RowKind::Song,
                     subtitle: song.artist.unwrap_or_default(),
                     meta: song.album.clone().unwrap_or_default(),
@@ -251,6 +254,7 @@ pub(crate) async fn page_data(
                         .track
                         .map(|track| track.to_string())
                         .unwrap_or_default(),
+                    disc_number: song.disc_number,
                     kind: RowKind::Song,
                     subtitle: song.artist.unwrap_or_default(),
                     meta: song
@@ -345,6 +349,7 @@ pub(crate) async fn page_data(
                         album_id: album.id,
                     },
                     track: String::new(),
+                    disc_number: None,
                     kind: RowKind::Album,
                     subtitle: album.artist.unwrap_or_default(),
                     meta: format!(
@@ -389,6 +394,7 @@ pub(crate) async fn search_rows(
                 album_id: String::new(),
             },
             track: String::new(),
+            disc_number: None,
             kind: RowKind::Artist,
             subtitle: artist.meta(),
             meta: String::new(),
@@ -412,6 +418,7 @@ pub(crate) async fn search_rows(
                 album_id: album.id.clone(),
             },
             track: String::new(),
+            disc_number: None,
             kind: RowKind::Album,
             subtitle: album.artist.clone(),
             meta,
@@ -433,6 +440,7 @@ pub(crate) async fn search_rows(
                 .track
                 .map(|track| track.to_string())
                 .unwrap_or_default(),
+            disc_number: None,
             kind: RowKind::Song,
             subtitle: song.subtitle(),
             meta: if most_played {
@@ -459,6 +467,7 @@ pub(crate) async fn search_rows(
                 album_id: String::new(),
             },
             track: String::new(),
+            disc_number: None,
             kind: RowKind::Playlist,
             subtitle: playlist.subtitle.clone(),
             meta: playlist.meta.clone(),

@@ -706,6 +706,46 @@ async fn downloaded_owners_count_only_the_selected_ids() {
 /// The album page's format label reads the provider suffix; the shared
 /// row select must carry it.
 #[tokio::test]
+async fn album_songs_normalize_untagged_discs_and_keep_disc_number() {
+    let pool = library_pool().await;
+    // NULL / 0 are the untagged first disc; 1 is tagged Disc 1. Both must
+    // share a contiguous run before Disc 2, matching the page projection.
+    for (id, disc, track, title) in [
+        ("null", None, 1, "Null"),
+        ("zero", Some(0), 2, "Zero"),
+        ("one-a", Some(1), 1, "One A"),
+        ("one-b", Some(1), 2, "One B"),
+        ("two", Some(2), 1, "Two"),
+        ("negative", Some(-1), 3, "Negative"),
+    ] {
+        sqlx::query(
+            "INSERT INTO songs (id, album_id, disc_number, track, title)
+             VALUES (?1, 'al-mixed', ?2, ?3, ?4)",
+        )
+        .bind(id)
+        .bind(disc)
+        .bind(track)
+        .bind(title)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let songs = album_songs(&pool, "al-mixed").await.unwrap();
+    let ids: Vec<&str> = songs.iter().map(|song| song.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec!["null", "one-a", "one-b", "zero", "negative", "two"]
+    );
+    assert_eq!(
+        songs
+            .iter()
+            .map(|song| song.disc_number)
+            .collect::<Vec<_>>(),
+        vec![None, Some(1), Some(1), Some(0), Some(-1), Some(2)]
+    );
+}
+
+#[tokio::test]
 async fn album_songs_carry_the_file_suffix() {
     let pool = library_pool().await;
     sqlx::query(

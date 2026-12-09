@@ -218,6 +218,7 @@ impl AppRoot {
                         items
                     }),
                 )
+                .with_decoration(empty_space_ellipsis())
                 .pt(px(8.0))
                 .pb(px(8.0))
                 .h_full()

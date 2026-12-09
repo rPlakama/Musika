@@ -56,6 +56,7 @@ mod widgets;
 
 use self::text_modal::TextModal;
 use self::widgets::cover_image::CoverImage;
+use self::widgets::empty_space_ellipsis;
 use self::widgets::marquee::{MarqueeText, line_width, marquee_offset};
 use self::widgets::media::{
     CoverRole, CoverSource, RowMarks, collage_art_from_sources, cover_source_with_remote,

@@ -10,17 +10,14 @@ use gpui::{UniformListScrollHandle, point, px};
 
 use crate::ui::metrics;
 
-/// How many nominal rows a *single-row* list may grow into when it fills the
-/// free space below its last row. Without the cap a one-track page/list
-/// stretched its lone row (and the 0.78× cover drawn inside it) to the whole
-/// viewport height.
-const SINGLE_ROW_MAX_NOMINAL_ROWS: f32 = 4.0;
-
 #[derive(Debug, Clone, Copy)]
 pub struct ScrollProfile {
     pub row_ratio: f32,
     pub nominal_row_h: f32,
     pub min_row_h: f32,
+    /// Absolute ceiling for the adaptively/space-filled row height. Once the
+    /// rows hit this, the rest of the viewport is decorative empty space.
+    pub max_row_h: f32,
     pub follow_ms: f32,
     /// Whether the row height adapts to the measured viewport. Fixed-height
     /// surfaces (search) keep the nominal stride.
@@ -31,6 +28,7 @@ pub const LIBRARY: ScrollProfile = ScrollProfile {
     row_ratio: 0.105,
     nominal_row_h: 58.0,
     min_row_h: metrics::MIN_ROW_HEIGHT,
+    max_row_h: 96.0,
     follow_ms: 300.0,
     adaptive: true,
 };
@@ -38,6 +36,7 @@ pub const ALBUM: ScrollProfile = ScrollProfile {
     row_ratio: 0.06,
     nominal_row_h: 36.0,
     min_row_h: metrics::MIN_ROW_HEIGHT,
+    max_row_h: 64.0,
     follow_ms: 300.0,
     adaptive: true,
 };
@@ -48,6 +47,7 @@ pub const SEARCH: ScrollProfile = ScrollProfile {
     row_ratio: 0.12,
     nominal_row_h: 56.0,
     min_row_h: metrics::MIN_ROW_HEIGHT,
+    max_row_h: 56.0,
     follow_ms: 300.0,
     adaptive: false,
 };
@@ -55,6 +55,7 @@ pub const QUEUE: ScrollProfile = ScrollProfile {
     row_ratio: 0.10,
     nominal_row_h: 56.0,
     min_row_h: metrics::MIN_ROW_HEIGHT,
+    max_row_h: 96.0,
     follow_ms: 300.0,
     adaptive: true,
 };
@@ -235,34 +236,29 @@ impl ScrollModal {
         self.ensure_metrics_ref(viewport)
     }
 
-    /// Like [`Self::ensure_metrics_ref`], but also lets a short list grow into
-    /// the free space below its last row: the rows share the full measured
-    /// viewport, so a short list leaves no dead space under its last row.
+    /// Like [`Self::ensure_metrics_ref`], but lets a short list grow toward
+    /// the free space below its last row. Growth stops at the profile ceiling
+    /// (`max_row_h`); remaining viewport space is for the decorative
+    /// empty-space ellipsis instead of giant rows/covers.
     pub fn ensure_metrics_for_rows(&mut self, reference: f32, count: usize) -> bool {
         if reference <= 0.0 || !self.profile.adaptive {
             return false;
         }
         self.row_ref.get_or_insert(reference);
+        let max_row_h = self.profile.max_row_h.max(self.profile.min_row_h);
         let base = metrics::adaptive_row(
             reference,
             self.profile.row_ratio,
             self.profile.nominal_row_h,
         )
         .round()
-        .max(self.profile.min_row_h);
+        .max(self.profile.min_row_h)
+        .min(max_row_h);
         let next = if count > 0 {
             // Reserve a little vertical padding so a filled list does not
             // immediately overflow its own scroll surface.
             let usable = (self.viewport_height() - 24.0).max(1.0);
-            let filled = base.max(usable / count as f32).ceil();
-            if count == 1 {
-                // One row must not become a full-window cover: cap the fill at
-                // four nominal rows, but never below the adaptive base (which
-                // already accounts for very tall windows).
-                filled.min((self.profile.nominal_row_h * SINGLE_ROW_MAX_NOMINAL_ROWS).max(base))
-            } else {
-                filled
-            }
+            base.max(usable / count as f32).ceil().min(max_row_h)
         } else {
             base
         };
@@ -360,6 +356,8 @@ mod tests {
         assert_eq!(LIBRARY.follow_ms, 300.0);
         for profile in [LIBRARY, ALBUM, SEARCH, QUEUE] {
             assert_eq!(profile.min_row_h, metrics::MIN_ROW_HEIGHT);
+            assert!(profile.max_row_h >= profile.nominal_row_h);
+            assert!(profile.max_row_h >= profile.min_row_h);
         }
     }
 
@@ -371,6 +369,7 @@ mod tests {
             row_ratio: 0.001,
             nominal_row_h: 1.0,
             min_row_h: metrics::MIN_ROW_HEIGHT,
+            max_row_h: 64.0,
             follow_ms: 0.0,
             adaptive: true,
         };
@@ -381,12 +380,13 @@ mod tests {
     }
 
     #[test]
-    fn short_lists_fill_the_free_space_below_the_last_row() {
-        // Five page rows share the whole viewport instead of leaving a gap.
+    fn short_lists_fill_only_up_to_the_row_height_cap() {
+        // Five page rows grow from 30 px to the 64 px page ceiling, then stop:
+        // the remaining viewport is left for the empty-space ellipsis.
         let mut page = ScrollModal::new(ALBUM);
         assert!(page.ensure_metrics_for_rows(400.0, 5));
-        assert_eq!(page.row_h, ((600.0_f32 - 24.0) / 5.0).ceil());
-        assert!(page.row_h * 5.0 >= 600.0 - 24.0);
+        assert_eq!(page.row_h, ALBUM.max_row_h);
+        assert!(page.row_h * 5.0 < 600.0 - 24.0);
 
         // Many rows keep the adaptive base.
         let mut crowded = ScrollModal::new(ALBUM);
@@ -394,16 +394,29 @@ mod tests {
         // The 82% baseline floor still wins over the tiny per-row share.
         assert_eq!(crowded.row_h, (ALBUM.nominal_row_h * 0.82).round());
 
-        // Library and queue use the same fill rule.
+        // Library and queue have their own ceilings; a short list never
+        // exceeds them just to fill the viewport.
         let mut library = ScrollModal::new(LIBRARY);
         library.ensure_metrics_for_rows(800.0, 3);
-        assert_eq!(library.row_h, ((600.0_f32 - 24.0) / 3.0).ceil());
+        assert_eq!(library.row_h, LIBRARY.max_row_h);
 
-        // A one-row list is capped at four nominal rows instead of growing
-        // into a full-viewport cover.
         let mut queue = ScrollModal::new(QUEUE);
         queue.ensure_metrics_for_rows(800.0, 1);
-        assert_eq!(queue.row_h, QUEUE.nominal_row_h * 4.0);
+        assert_eq!(
+            queue.row_h,
+            (QUEUE.nominal_row_h * 4.0).min(QUEUE.max_row_h)
+        );
+    }
+
+    #[test]
+    fn tall_viewports_do_not_scale_rows_past_their_ceiling() {
+        let mut page = ScrollModal::new(ALBUM);
+        page.ensure_metrics_for_rows(2400.0, 100);
+        assert_eq!(page.row_h, ALBUM.max_row_h);
+
+        let mut library = ScrollModal::new(LIBRARY);
+        library.ensure_metrics_for_rows(2400.0, 100);
+        assert_eq!(library.row_h, LIBRARY.max_row_h);
     }
 
     #[test]
@@ -412,7 +425,7 @@ mod tests {
         let changed = modal.ensure_metrics(1000.0);
         assert!(changed);
         assert_eq!(modal.row_ref, Some(1000.0));
-        assert!((modal.row_h - 105.0).abs() < 20.0);
+        assert_eq!(modal.row_h, LIBRARY.max_row_h);
     }
 }
 

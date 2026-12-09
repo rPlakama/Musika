@@ -233,6 +233,10 @@ pub struct Row {
     pub meta: String,
     /// Album track number/module text, searchable by `/` but not painted.
     pub track: String,
+    /// Album disc number; only album-page song rows populate it. Omitted
+    /// from the wire when absent so non-album payloads keep their old size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disc_number: Option<i32>,
     /// Source song id (empty for containers); the row's Go-to jumps use it.
     pub song_id: String,
     pub starred: bool,
@@ -376,6 +380,7 @@ mod serde_tests {
             subtitle: "Artist".into(),
             meta: "Album".into(),
             track: "1".into(),
+            disc_number: None,
             song_id: "s1".into(),
             starred: true,
             rating: 3,

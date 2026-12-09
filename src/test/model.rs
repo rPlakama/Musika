@@ -184,6 +184,7 @@ fn row_flattens_the_shared_identity_on_the_wire() {
         subtitle: "Artist · 2026".to_string(),
         meta: "10 tracks".to_string(),
         track: String::new(),
+        disc_number: None,
         song_id: String::new(),
         starred: true,
         rating: 3,
@@ -201,4 +202,52 @@ fn row_flattens_the_shared_identity_on_the_wire() {
     let back: crate::model::Row = serde_json::from_value(json).unwrap();
     assert_eq!(back.item, row.item);
     assert_eq!(back.kind, row.kind);
+}
+
+#[test]
+fn row_disc_number_is_optional_on_the_wire() {
+    let mut row = crate::model::Row {
+        item: crate::model::ItemMeta {
+            id: "s1".to_string(),
+            title: "Track".to_string(),
+            album_id: "al1".to_string(),
+            cover_url: String::new(),
+            cover_remote: String::new(),
+        },
+        kind: RowKind::Song,
+        subtitle: String::new(),
+        meta: String::new(),
+        track: "1".to_string(),
+        disc_number: None,
+        song_id: "s1".to_string(),
+        starred: false,
+        rating: 0,
+    };
+    let json = serde_json::to_value(&row).unwrap();
+    assert!(
+        json.get("disc_number").is_none(),
+        "None must not add wire weight"
+    );
+
+    // Payloads serialized before disc_number existed still parse.
+    let legacy = serde_json::json!({
+        "id": "s2",
+        "title": "Old",
+        "album_id": "al1",
+        "cover_url": "",
+        "cover_remote": "",
+        "kind": "Song",
+        "subtitle": "",
+        "meta": "",
+        "track": "2",
+        "song_id": "s2",
+        "starred": false,
+        "rating": 0,
+    });
+    let parsed: crate::model::Row = serde_json::from_value(legacy).unwrap();
+    assert_eq!(parsed.disc_number, None);
+
+    row.disc_number = Some(2);
+    let json = serde_json::to_value(&row).unwrap();
+    assert_eq!(json["disc_number"], 2);
 }

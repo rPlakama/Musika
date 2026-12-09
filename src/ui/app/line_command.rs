@@ -255,13 +255,18 @@ impl AppRoot {
         surfaces.push(LineSurface::Status);
 
         if let Some(page) = self.page.as_ref() {
-            let range = self.page_scroll_modal.visible_range(page.rows.len());
+            let range = self.page_scroll_modal.visible_range(page.display_len());
             let artist = matches!(page.descriptor.kind, state::PageKind::Artist);
+            // Data-indexed so `LineHit.row` stays a cursor/track coordinate.
             let mut lines = vec![None; page.rows.len()];
-            for (index, row) in page.rows.iter().enumerate() {
-                if !range.contains(&index) {
+            for display_index in range {
+                let Some(state::PageDisplayRow::Item(index)) = page.display_row(display_index)
+                else {
                     continue;
-                }
+                };
+                let Some(row) = page.rows.get(index) else {
+                    continue;
+                };
                 let line = if artist {
                     LineRow::new(row.title.clone(), row.subtitle.clone(), row.meta.clone())
                 } else {

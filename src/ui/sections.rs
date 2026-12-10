@@ -418,20 +418,6 @@ impl SectionIndex {
             .is_some_and(|entry| entry.folded)
     }
 
-    /// Whether any section is folded.
-    pub fn any_folded(&self) -> bool {
-        self.entries.iter().any(|entry| entry.folded)
-    }
-
-    /// Whether any foldable section is still unfolded, i.e. whether a
-    /// "Fold All" action would change anything. The queue's pinned active
-    /// section is not foldable, so it never counts.
-    pub fn any_unfolded(&self) -> bool {
-        self.entries
-            .iter()
-            .any(|entry| entry.foldable && !entry.folded)
-    }
-
     /// Whether one section's header may toggle its fold.
     pub fn is_foldable(&self, section_idx: usize) -> bool {
         self.entries
@@ -494,24 +480,6 @@ impl SectionIndex {
         entry.folded = false;
         self.recompute_offsets();
         true
-    }
-
-    /// Fold/unfold every section at once. Returns true when anything changed.
-    pub fn set_all_folded(&mut self, folded: bool) -> bool {
-        let mut changed = false;
-        for entry in &mut self.entries {
-            if !entry.foldable {
-                continue;
-            }
-            if entry.folded != folded {
-                entry.folded = folded;
-                changed = true;
-            }
-        }
-        if changed {
-            self.recompute_offsets();
-        }
-        changed
     }
 
     /// Apply a persisted label set (session fold memory). Returns true when a
@@ -809,14 +777,15 @@ mod tests {
     }
 
     #[test]
-    fn folding_all_sections_leaves_only_headers() {
+    fn folding_every_section_leaves_only_headers() {
         let mut index = SectionIndex::new(
             9,
             vec![section("A", 0, 3), section("B", 3, 3), section("C", 6, 3)],
         );
-        assert!(index.set_all_folded(true));
+        for section_idx in 0..3 {
+            assert!(index.set_folded(section_idx, true));
+        }
         assert_eq!(index.display_len(), 3);
-        assert!(index.any_folded());
         for display in 0..3 {
             assert!(matches!(
                 index.display_to_slot(display),
@@ -824,7 +793,9 @@ mod tests {
             ));
         }
         assert_eq!(index.data_range_for_display(0, 2), None);
-        assert!(index.set_all_folded(false));
+        for section_idx in 0..3 {
+            assert!(index.set_folded(section_idx, false));
+        }
         assert_eq!(index.display_len(), 12);
     }
 
@@ -839,7 +810,7 @@ mod tests {
         assert!(!index.unfold_containing_data(3));
         assert!(!index.unfold_containing_data(99));
         assert!(index.unfold_containing_data(1));
-        assert!(!index.any_folded());
+        assert!(!index.is_folded(0) && !index.is_folded(1));
     }
 
     #[test]
@@ -856,34 +827,6 @@ mod tests {
         assert!(fresh.apply_folded_labels(&labels));
         assert!(fresh.is_folded(1));
         assert!(!fresh.apply_folded_labels(&labels));
-    }
-
-    #[test]
-    fn any_unfolded_tracks_foldable_work_only() {
-        let mut index = SectionIndex::new(6, vec![section("A", 0, 2), section("B", 2, 4)]);
-        assert!(index.any_unfolded());
-        assert!(!index.any_folded());
-        index.set_folded(0, true);
-        assert!(index.any_unfolded(), "B is still unfolded");
-        assert!(index.any_folded());
-        index.set_folded(1, true);
-        assert!(!index.any_unfolded(), "every foldable section is folded");
-        assert!(index.set_all_folded(false));
-        assert!(index.any_unfolded());
-
-        // The queue's pinned active section is not foldable, so it never
-        // counts as work for "Fold All".
-        let mut queue = SectionIndex::queue(2, 1);
-        assert_eq!(labels(&queue), vec!["Played", "Now Playing"]);
-        assert!(queue.any_unfolded());
-        assert!(queue.set_folded(0, true));
-        assert!(!queue.any_unfolded());
-        assert!(queue.any_folded());
-
-        // Empty projections have nothing to fold or unfold.
-        let empty = SectionIndex::default();
-        assert!(!empty.any_unfolded());
-        assert!(!empty.any_folded());
     }
 
     #[test]
@@ -1091,13 +1034,14 @@ mod tests {
             index.folded_labels(),
             HashSet::from(["Up Next".to_string()])
         );
-        assert!(index.set_all_folded(true));
-        assert!(
-            !index.is_folded(1),
-            "fold-all must never hide the active track"
-        );
-        assert!(index.is_folded(0) && index.is_folded(2));
-        assert!(index.set_all_folded(false));
+        // The per-section toggle can fold the neighbours but never the
+        // active track.
+        assert!(!index.is_folded(1));
+        assert!(index.is_folded(2), "Up Next was folded above");
+        assert!(index.set_folded(0, true), "Played can fold");
+        assert!(!index.set_folded(1, true), "Now Playing never folds");
+        assert!(index.set_folded(0, false));
+        assert!(index.set_folded(2, false));
         assert_eq!(index.folded_labels(), HashSet::new());
     }
 }

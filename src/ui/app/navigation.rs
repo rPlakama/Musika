@@ -2,6 +2,8 @@
 
 use super::super::*;
 
+use crate::bridge::BulkQuickVerb;
+
 impl AppRoot {
     /// Upper bound for one library window fetch. A viewport can span a folded
     /// 5,000-row section between two unfolded sections; fetching the whole raw
@@ -294,6 +296,7 @@ impl AppRoot {
         if !section_target_current(&sections, target) {
             // The surface reloaded while Alt was held: the captured span no
             // longer describes this section.
+            self.push_toast("The section changed; try again".to_string(), None);
             return;
         }
         match target.surface {
@@ -301,6 +304,192 @@ impl AppRoot {
             FoldSurface::Page => self.toggle_page_fold(target.section_idx, true),
             FoldSurface::Queue => self.toggle_queue_fold(target.section_idx, true),
         }
+    }
+
+    /// Apply one bulk quick action to a whole section header target
+    /// (`South` adds the section to the queue, `West` downloads it).
+    ///
+    /// Library sections with a windowed reader go through the core's whole-range
+    /// request, so a section larger than the loaded row window still covers
+    /// every row; page and queue sections are fully in RAM and are applied row
+    /// by row. Artists-scope downloads keep their per-row download policy, so
+    /// that direction applies to the loaded rows and reports the shortfall.
+    pub(in crate::ui) fn section_bulk_action(
+        &mut self,
+        target: AltSectionTarget,
+        verb: SectionBulkVerb,
+    ) {
+        let Some(sections) = self.surface_sections(target.surface) else {
+            return;
+        };
+        if !section_target_current(&sections, target) {
+            // A reload during the Alt hold: never act on a shifted span.
+            self.push_toast("The section changed; try again".to_string(), None);
+            return;
+        }
+        let Some(section) = sections.section(target.section_idx) else {
+            return;
+        };
+        let (data_start, count, label) = (section.data_start, section.count, section.label.clone());
+        match target.surface {
+            FoldSurface::Library => self.section_bulk_library(data_start, count, &label, verb),
+            FoldSurface::Page => self.section_bulk_page(data_start, count, &label, verb),
+            FoldSurface::Queue => self.section_bulk_queue(data_start, count, &label, verb),
+        }
+    }
+
+    /// Library half of [`Self::section_bulk_action`]: prefer the core's
+    /// whole-range request (the one a whole-section visual selection uses) and
+    /// fall back to the loaded row window only where the scope has no range
+    /// verb (Playlists, Artists downloads).
+    fn section_bulk_library(
+        &mut self,
+        data_start: usize,
+        count: usize,
+        label: &str,
+        verb: SectionBulkVerb,
+    ) {
+        // Playlist rows have no downloadable container. The board disables the
+        // tile, and this guard keeps a staged target from fanning out one
+        // failing quick-download request per playlist.
+        if matches!(verb, SectionBulkVerb::Download) && self.view.scope == Scope::Playlists {
+            self.push_toast("Playlists can't be downloaded".to_string(), None);
+            return;
+        }
+        if let Some(bulk) = library_section_bulk_verb(self.view.scope, verb) {
+            self.bridge.quick_selection_range(
+                self.view.scope,
+                self.view.order,
+                data_start,
+                count,
+                bulk,
+            );
+            self.push_toast(section_bulk_toast(label, count, 0, verb), None);
+            return;
+        }
+        let end = data_start.saturating_add(count);
+        let rows: Vec<(RowKind, String)> = (data_start..end)
+            .filter_map(|index| {
+                self.view
+                    .rows
+                    .get(index)
+                    .map(|row| (row.kind, row.id.clone()))
+            })
+            .collect();
+        let applied = self.apply_section_rows(&rows, verb);
+        self.announce_section_bulk(label, applied, count.saturating_sub(applied), verb);
+    }
+
+    /// Page half of [`Self::section_bulk_action`]: page rows are fully in RAM.
+    fn section_bulk_page(
+        &mut self,
+        data_start: usize,
+        count: usize,
+        label: &str,
+        verb: SectionBulkVerb,
+    ) {
+        let Some(page) = self.page.as_ref() else {
+            return;
+        };
+        let end = data_start.saturating_add(count).min(page.rows.len());
+        let start = data_start.min(end);
+        let rows: Vec<(RowKind, String)> = page.rows[start..end]
+            .iter()
+            .map(|row| (row.kind, row.id.clone()))
+            .collect();
+        let applied = self.apply_section_rows(&rows, verb);
+        self.announce_section_bulk(label, applied, count.saturating_sub(applied), verb);
+    }
+
+    /// Queue-drawer half of [`Self::section_bulk_action`]: every queue row is a
+    /// song, so both verbs map directly.
+    fn section_bulk_queue(
+        &mut self,
+        data_start: usize,
+        count: usize,
+        label: &str,
+        verb: SectionBulkVerb,
+    ) {
+        let queue = self.player.queue_snapshot();
+        let end = data_start.saturating_add(count).min(queue.len());
+        let start = data_start.min(end);
+        let rows: Vec<(RowKind, String)> = queue[start..end]
+            .iter()
+            .map(|track| (RowKind::Song, track.id.clone()))
+            .collect();
+        let applied = self.apply_section_rows(&rows, verb);
+        self.announce_section_bulk(label, applied, count.saturating_sub(applied), verb);
+    }
+
+    /// Dispatch one bulk verb over explicit rows and return how many rows were
+    /// actually handed to the core (empty ids are skipped).
+    ///
+    /// A section shares one row kind on every surface, so "add to queue"
+    /// batches into a single paste request at the queue end; downloads still go
+    /// one id per request (the per-item body is what applies the container
+    /// policy for an album or artist row), matching the visual-selection path.
+    fn apply_section_rows(&self, rows: &[(RowKind, String)], verb: SectionBulkVerb) -> usize {
+        let rows: Vec<&(RowKind, String)> = rows.iter().filter(|(_, id)| !id.is_empty()).collect();
+        if rows.is_empty() {
+            return 0;
+        }
+        match verb {
+            SectionBulkVerb::AddToQueue => {
+                let kind = rows[0].0;
+                if rows.iter().all(|(row_kind, _)| *row_kind == kind) {
+                    let ids: Vec<String> = rows.iter().map(|(_, id)| id.clone()).collect();
+                    _ = self.bridge.paste_queue(
+                        kind.api_kind().to_string(),
+                        ids,
+                        self.player.len(),
+                    );
+                } else {
+                    for (kind, id) in &rows {
+                        _ = self
+                            .bridge
+                            .quick_queue_add(kind.api_kind().to_string(), id.clone());
+                    }
+                }
+            }
+            SectionBulkVerb::Download => {
+                for (kind, id) in &rows {
+                    // Artist downloads run the container policy, exactly like
+                    // the per-row quick action.
+                    if *kind == RowKind::Artist {
+                        _ = self.bridge.download_artist(id.clone(), true);
+                    } else {
+                        _ = self.bridge.quick_download(
+                            kind.api_kind().to_string(),
+                            id.clone(),
+                            true,
+                        );
+                    }
+                }
+            }
+        }
+        rows.len()
+    }
+
+    /// Announce a section bulk action, or explain why the loaded window had
+    /// nothing to act on.
+    fn announce_section_bulk(
+        &mut self,
+        label: &str,
+        applied: usize,
+        missing: usize,
+        verb: SectionBulkVerb,
+    ) {
+        if applied == 0 && missing > 0 {
+            self.push_toast(
+                format!("No rows loaded for “{label}” — Select Section first"),
+                None,
+            );
+            return;
+        }
+        if applied == 0 {
+            return;
+        }
+        self.push_toast(section_bulk_toast(label, applied, missing, verb), None);
     }
 
     /// Visual-select a whole section from its Alt target (plan §2.1).
@@ -398,97 +587,6 @@ impl AppRoot {
                 count,
                 Self::rows_word(count),
                 label
-            ),
-            None,
-        );
-    }
-
-    /// Fold or unfold every foldable section of one surface in a single step
-    /// (plan §2.3). Folding all sections through the per-section toggles would
-    /// replay one stagger animation each; the surface's fold-motion store is
-    /// re-seeded settled instead and the viewport snaps once.
-    pub(in crate::ui) fn fold_all_surface(&mut self, surface: FoldSurface, folded: bool) {
-        // Nothing to do when the surface is already in the requested state.
-        let Some(sections) = self.surface_sections(surface) else {
-            return;
-        };
-        let changed = if folded {
-            sections.any_unfolded()
-        } else {
-            sections.any_folded()
-        };
-        if !changed {
-            return;
-        }
-        match surface {
-            FoldSurface::Library => {
-                // Capture the logical focus and range start before indices move,
-                // then re-project them onto the folded layout.
-                let focus = self.view.focused_slot();
-                let selection_anchor = self.view.selection_anchor_data();
-                self.view.sections.set_all_folded(folded);
-                if let Some(slot) = focus {
-                    self.view.restore_focused_slot(&slot);
-                }
-                self.view.restore_selection_anchor(selection_anchor);
-                self.view.select_display(self.view.list.cursor);
-                self.hovered_section = None;
-                self.remember_library_folds();
-                self.library_fold_motion.clear();
-                self.reconcile_library_fold_motion();
-                self.pending_fold_follow = None;
-                self.follow_library(false);
-                self.ensure_library_window();
-            }
-            FoldSurface::Page => {
-                let Some(page) = self.page.as_ref() else {
-                    return;
-                };
-                let focus = page.focused_slot();
-                let selection_anchor = page.selection_anchor_data();
-                {
-                    let Some(page) = self.page.as_mut() else {
-                        return;
-                    };
-                    page.sections.set_all_folded(folded);
-                    if let Some(slot) = focus {
-                        page.restore_focused_slot(&slot);
-                    }
-                    page.restore_selection_anchor(selection_anchor);
-                    page.select_display(page.list.cursor);
-                }
-                self.hovered_section = None;
-                self.remember_page_folds();
-                self.page_fold_motion.clear();
-                self.reconcile_page_fold_motion();
-                self.pending_fold_follow = None;
-                self.follow_page(false);
-                self.ensure_page_metrics();
-            }
-            FoldSurface::Queue => {
-                let selection_anchor = self.queue_selection_anchor_data();
-                let mut sections = self.queue_sections();
-                // `set_all_folded` never touches the pinned active section.
-                sections.set_all_folded(folded);
-                let labels = sections.folded_labels();
-                if labels.is_empty() {
-                    self.queue_folds.clear();
-                } else {
-                    self.queue_folds = labels;
-                }
-                self.hovered_section = None;
-                self.queue_fold_motion.clear();
-                self.pending_fold_follow = None;
-                self.sync_queue_cursor();
-                self.restore_queue_selection_anchor(selection_anchor);
-                self.follow_queue(false);
-                self.ensure_queue_metrics();
-            }
-        }
-        self.push_toast(
-            format!(
-                "{} all foldable sections",
-                if folded { "Folded" } else { "Unfolded" }
             ),
             None,
         );
@@ -1573,6 +1671,45 @@ fn window_requests(
     requests
 }
 
+/// The core range verb for one whole-library-section bulk action, or `None`
+/// when the scope has no matching range path.
+///
+/// The row kind comes from [`crate::bridge::scope_row_kind`], the same mapping
+/// the range request resolves with: Playlists have no windowed reader (and no
+/// downloadable container), and an Artists download runs the
+/// whole-discography container policy rather than the per-item download body,
+/// so both keep the per-row loop.
+fn library_section_bulk_verb(scope: Scope, verb: SectionBulkVerb) -> Option<BulkQuickVerb> {
+    let kind = crate::bridge::scope_row_kind(scope)?;
+    match verb {
+        SectionBulkVerb::AddToQueue => Some(BulkQuickVerb::AddToQueue),
+        SectionBulkVerb::Download if kind == RowKind::Artist => None,
+        SectionBulkVerb::Download => Some(BulkQuickVerb::Download { on: true }),
+    }
+}
+
+/// The toast a whole-section bulk action pushes. `missing` is non-zero only on
+/// the loaded-window fallback (Playlists / Artists downloads).
+fn section_bulk_toast(
+    label: &str,
+    applied: usize,
+    missing: usize,
+    verb: SectionBulkVerb,
+) -> String {
+    let rows = AppRoot::rows_word(applied);
+    let suffix = if missing > 0 {
+        format!(" ({missing} not loaded)")
+    } else {
+        String::new()
+    };
+    match verb {
+        SectionBulkVerb::AddToQueue => {
+            format!("Added {applied} {rows} from “{label}” to the queue{suffix}")
+        }
+        SectionBulkVerb::Download => format!("Downloading {applied} {rows} from “{label}”{suffix}"),
+    }
+}
+
 /// Whether a library scope is served by the windowed row reader. Albums,
 /// Songs and Artists paint through `crate::rows::window`; Playlists are loaded
 /// whole into the UI window, so neither the modest prefetch nor the backend
@@ -1675,10 +1812,11 @@ fn section_target_current(sections: &SectionIndex, target: AltSectionTarget) -> 
 #[cfg(test)]
 mod tests {
     use super::{
-        AppRoot, cap_window, library_fold_key, marks_signature, modest_section_prefetch_range,
+        AppRoot, BulkQuickVerb, SectionBulkVerb, cap_window, library_fold_key,
+        library_section_bulk_verb, marks_signature, modest_section_prefetch_range,
         needs_page_prune, open_page_reuses_current, page_fold_key, page_motion_key,
-        prune_page_emphases, remap_selection_anchor, remember_artist_view, section_target_current,
-        selection_section_range, window_requests,
+        prune_page_emphases, remap_selection_anchor, remember_artist_view, section_bulk_toast,
+        section_target_current, selection_section_range, window_requests,
     };
     use crate::model::{Section, SectionKind};
     use crate::ui::sections::SectionIndex;
@@ -2358,6 +2496,57 @@ mod tests {
         assert_eq!(
             selection_section_range(&sections, 6, Scope::Playlists, 0, 2, 1),
             None
+        );
+    }
+    #[test]
+    fn library_section_bulk_verbs_follow_the_scope_range_paths() {
+        for scope in [Scope::Albums, Scope::Songs] {
+            assert_eq!(
+                library_section_bulk_verb(scope, SectionBulkVerb::AddToQueue),
+                Some(BulkQuickVerb::AddToQueue)
+            );
+            assert_eq!(
+                library_section_bulk_verb(scope, SectionBulkVerb::Download),
+                Some(BulkQuickVerb::Download { on: true })
+            );
+        }
+        // Artists can queue a whole section, but downloads keep the per-row
+        // container policy (the core range path rejects artist downloads).
+        assert_eq!(
+            library_section_bulk_verb(Scope::Artists, SectionBulkVerb::AddToQueue),
+            Some(BulkQuickVerb::AddToQueue)
+        );
+        assert_eq!(
+            library_section_bulk_verb(Scope::Artists, SectionBulkVerb::Download),
+            None
+        );
+        // Playlists are fully loaded in the UI and have no range reader.
+        for verb in [SectionBulkVerb::AddToQueue, SectionBulkVerb::Download] {
+            assert_eq!(
+                library_section_bulk_verb(Scope::Playlists, verb),
+                None,
+                "{verb:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn section_bulk_toasts_name_the_action_and_the_loaded_rows() {
+        assert_eq!(
+            section_bulk_toast("A", 12, 0, SectionBulkVerb::AddToQueue),
+            "Added 12 rows from “A” to the queue"
+        );
+        assert_eq!(
+            section_bulk_toast("Disc 2", 1, 0, SectionBulkVerb::AddToQueue),
+            "Added 1 row from “Disc 2” to the queue"
+        );
+        assert_eq!(
+            section_bulk_toast("A", 12, 3, SectionBulkVerb::Download),
+            "Downloading 12 rows from “A” (3 not loaded)"
+        );
+        assert_eq!(
+            section_bulk_toast("A", 1, 0, SectionBulkVerb::Download),
+            "Downloading 1 row from “A”"
         );
     }
 }

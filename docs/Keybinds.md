@@ -228,19 +228,22 @@ arms the section board instead:
 | Keys | Action |
 | --- | --- |
 | `k` / `North` | **Select Section**: unfold it if folded, then visual-select every item of the section |
-| `j` / `South` | **Fold** / **Unfold Section** (disabled on the queue's `Now Playing`) |
-| `h` / `West` | **Fold All**: fold every foldable section of the surface |
-| `l` / `East` | **Unfold All**: unfold every foldable section of the surface |
+| `j` / `South` | **Add to Queue**: add every item of the section to the queue |
+| `h` / `West` | **Download**: download every item of the section (disabled on a library playlist section) |
+| `l` / `East` | **Expand** / **Collapse** this section (disabled on the queue's `Now Playing`) |
 
-Select Section anchors the range on the section's last item and parks the
-cursor on its first, so a long section stays under its header instead of
-jumping the viewport. Hold `Alt` again on the resulting selection for the bulk
-verbs: **Add to Queue**, **Favorite** and **Download** apply to the whole
-section. When a library section is larger than the loaded row window, the core
-resolves the section's full `(scope, order, start, count)` span itself, so every
-row of the section is covered rather than only the rows the list had painted.
-Artist rows keep their per-row download policy: a Download over an Artists
-section still reports the rows it could not reach.
+The bulk verbs act on the whole section. Add to Queue appends the section in
+one queue edit; Download applies the same per-item container action a row does
+(so an album or artist expands to its tracks). Select Section anchors the range
+on the section's last item and parks the cursor on its first, so a long section
+stays under its header instead of jumping the viewport; hold `Alt` again on the
+resulting selection for the range verbs (**Add to Queue**, **Favorite**,
+**Download**). When a library album/song section is larger than the loaded row
+window, the core resolves the section's full `(scope, order, start, count)`
+span itself, so every row of the section is covered rather than only the rows
+the list had painted. Artist rows keep their per-row download policy, and
+playlist rows are not downloadable, so those directions report the rows they
+could not reach instead.
 
 Automation: the IPC socket drives the same gesture — `quick_hold on`,
 `quick_aim north`, `quick_cycle next`, `quick_hold off` — for scripted checks.

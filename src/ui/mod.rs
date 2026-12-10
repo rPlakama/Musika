@@ -350,6 +350,14 @@ struct AltSectionTarget {
     count: usize,
 }
 
+/// Which bulk quick action a section header's board dispatches: `South` adds
+/// the whole section to the queue, `West` downloads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::ui) enum SectionBulkVerb {
+    AddToQueue,
+    Download,
+}
+
 /// The exact section data span in the live library order that a whole-section
 /// visual selection covers. Carried on the Alt target so a bulk action over a
 /// virtualized section can be resolved in the core instead of acting on only

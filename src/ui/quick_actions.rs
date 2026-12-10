@@ -82,10 +82,6 @@ pub enum QuickVerb {
     ToggleSectionFold {
         folded: bool,
     },
-    /// Fold every foldable section of the focused surface.
-    FoldAllSections,
-    /// Unfold every foldable section of the focused surface.
-    UnfoldAllSections,
 }
 
 impl QuickVerb {
@@ -113,10 +109,8 @@ impl QuickVerb {
             QuickVerb::WipeIndexes => "Wipe Search Index",
             QuickVerb::WipeCovers => "Wipe Covers",
             QuickVerb::SelectSection => "Select Section",
-            QuickVerb::ToggleSectionFold { folded: true } => "Unfold Section",
-            QuickVerb::ToggleSectionFold { folded: false } => "Fold Section",
-            QuickVerb::FoldAllSections => "Fold All",
-            QuickVerb::UnfoldAllSections => "Unfold All",
+            QuickVerb::ToggleSectionFold { folded: true } => "Expand Section",
+            QuickVerb::ToggleSectionFold { folded: false } => "Collapse Section",
         }
     }
 
@@ -147,8 +141,6 @@ impl QuickVerb {
             // `unfold_more` is the expand (unfold) action.
             QuickVerb::ToggleSectionFold { folded: true } => "unfold-more.svg",
             QuickVerb::ToggleSectionFold { folded: false } => "unfold-less.svg",
-            QuickVerb::FoldAllSections => "unfold-less.svg",
-            QuickVerb::UnfoldAllSections => "unfold-more.svg",
         }
     }
 
@@ -178,9 +170,7 @@ impl QuickVerb {
             | QuickVerb::WipeIndexes
             | QuickVerb::WipeCovers
             | QuickVerb::SelectSection
-            | QuickVerb::ToggleSectionFold { .. }
-            | QuickVerb::FoldAllSections
-            | QuickVerb::UnfoldAllSections => None,
+            | QuickVerb::ToggleSectionFold { .. } => None,
         }
     }
 }
@@ -482,24 +472,23 @@ impl QuickMenu {
         }
     }
 
-    /// Section header (tagging row). North selects every item of the section;
-    /// South folds/unfolds just that header; West/East fold or unfold every
-    /// foldable section of the same surface.
+    /// Section header (tagging row). `North` selects every item of the
+    /// section, `South` adds the whole section to the queue, `West` downloads
+    /// it, and `East` toggles its fold (expand when folded, collapse when
+    /// unfolded).
     ///
     /// `foldable` is false for the queue's pinned "Now Playing" header, which
-    /// disables the South toggle while North keeps working. `any_folded` /
-    /// `any_unfolded` describe the whole surface, so the bulk verbs are
-    /// disabled exactly when they would be no-ops.
-    pub fn section(foldable: bool, folded: bool, any_folded: bool, any_unfolded: bool) -> Self {
-        let mut south = single_slot(QuickVerb::ToggleSectionFold { folded });
-        south.disabled = !foldable;
-        let mut west = single_slot(QuickVerb::FoldAllSections);
-        west.disabled = !any_unfolded;
-        let mut east = single_slot(QuickVerb::UnfoldAllSections);
-        east.disabled = !any_folded;
+    /// disables the fold toggle while the section's bulk verbs keep working.
+    /// `downloadable` is false for a library playlist section: playlist rows
+    /// have no downloadable container.
+    pub fn section(foldable: bool, folded: bool, downloadable: bool) -> Self {
+        let mut west = single_slot(QuickVerb::Download { on: true });
+        west.disabled = !downloadable;
+        let mut east = single_slot(QuickVerb::ToggleSectionFold { folded });
+        east.disabled = !foldable;
         Self {
             north: Some(single_slot(QuickVerb::SelectSection)),
-            south: Some(south),
+            south: Some(single_slot(QuickVerb::AddToQueue)),
             west: Some(west),
             east: Some(east),
         }

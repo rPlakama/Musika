@@ -3,6 +3,18 @@
 All notable changes to Musika, newest first. `TASKLISTMAJOR.md` tracks the
 open work; this file is the release history.
 
+## Unreleased
+
+- **Section header Alt board:** the board's quadrants are now `North` Select
+  Section, `South` Add to Queue (the whole section), `West` Download (the whole
+  section) and `East` Expand/Collapse (the focused section). Add to Queue
+  appends the section in one queue edit; Download runs the per-row container
+  action, with the West tile disabled on library playlist sections. Library
+  album/song sections resolve their complete span in the core, so a section
+  larger than the loaded row window is covered in full; artist downloads and
+  playlist sections keep their row policy. Fold All / Unfold All left the
+  board (and their now-unused section-index API was removed).
+
 ## 0.8.5 - _Smooth section folds, artist entry orders & Alt section actions_
 
 - **Section fold animation:** folding and unfolding a section now animates.

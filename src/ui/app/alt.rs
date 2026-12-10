@@ -534,7 +534,7 @@ impl AppRoot {
             if let Some(DisplaySlot::Header { section_idx, .. }) =
                 sections.display_to_slot(self.queue_list.cursor)
                 && let Some((menu, target)) =
-                    section_alt_hit(FoldSurface::Queue, &sections, section_idx)
+                    section_alt_hit(FoldSurface::Queue, &sections, section_idx, true)
             {
                 return Some((menu, target, self.queue_alt_anchor()));
             }
@@ -588,7 +588,7 @@ impl AppRoot {
         if let Some(page) = self.page.as_ref() {
             if let Some(DisplaySlot::Header { section_idx, .. }) = page.cursor_slot()
                 && let Some((menu, target)) =
-                    section_alt_hit(FoldSurface::Page, &page.sections, section_idx)
+                    section_alt_hit(FoldSurface::Page, &page.sections, section_idx, true)
             {
                 return Some((
                     menu,
@@ -652,8 +652,12 @@ impl AppRoot {
             // A range covering only headers falls through to the header board.
         }
         if let Some(DisplaySlot::Header { section_idx, .. }) = self.view.cursor_slot()
-            && let Some((menu, target)) =
-                section_alt_hit(FoldSurface::Library, &self.view.sections, section_idx)
+            && let Some((menu, target)) = section_alt_hit(
+                FoldSurface::Library,
+                &self.view.sections,
+                section_idx,
+                self.view.scope != Scope::Playlists,
+            )
         {
             return Some((
                 menu,
@@ -742,6 +746,21 @@ impl AppRoot {
     }
 
     pub(in crate::ui) fn dispatch_quick(&mut self, verb: QuickVerb) {
+        // Section-scoped verbs carry their target on the Alt target captured at
+        // arm time. They run before the radio/selection/row branches, which
+        // would otherwise resolve them against the header's placeholder
+        // identity. A header's board is Select Section (North), Add to Queue
+        // (South), Download (West) and Expand/Collapse (East).
+        if let Some(section) = self.alt_target.as_ref().and_then(|target| target.section)
+            && let Some(action) = section_action(verb)
+        {
+            match action {
+                SectionAction::Select => self.select_section_visual(section),
+                SectionAction::ToggleFold => self.toggle_section_target(section),
+                SectionAction::Bulk(verb) => self.section_bulk_action(section, verb),
+            }
+            return;
+        }
         match verb {
             QuickVerb::WipeLibrary => {
                 self.bridge.wipe("library".to_string());
@@ -755,31 +774,9 @@ impl AppRoot {
                 self.bridge.wipe("covers".to_string());
                 return;
             }
-            // Section-scoped verbs carry their target on the Alt target captured
-            // at arm time. They run before the radio/selection/row branches,
-            // which would otherwise resolve them against the header's
-            // placeholder identity.
-            QuickVerb::SelectSection => {
-                if let Some(target) = self.alt_target.as_ref().and_then(|target| target.section) {
-                    self.select_section_visual(target);
-                }
-                return;
-            }
-            QuickVerb::ToggleSectionFold { .. } => {
-                if let Some(target) = self.alt_target.as_ref().and_then(|target| target.section) {
-                    self.toggle_section_target(target);
-                }
-                return;
-            }
-            QuickVerb::FoldAllSections | QuickVerb::UnfoldAllSections => {
-                if let Some(target) = self.alt_target.as_ref().and_then(|target| target.section) {
-                    self.fold_all_surface(
-                        target.surface,
-                        matches!(verb, QuickVerb::FoldAllSections),
-                    );
-                }
-                return;
-            }
+            // The section verbs have no row/selection meaning: without a
+            // header target they are no-ops.
+            QuickVerb::SelectSection | QuickVerb::ToggleSectionFold { .. } => return,
             QuickVerb::AddToQueue
             | QuickVerb::StartRadio
             | QuickVerb::Favorite { .. }
@@ -835,14 +832,20 @@ impl AppRoot {
                 | QuickVerb::WipeLibrary
                 | QuickVerb::WipeIndexes
                 | QuickVerb::WipeCovers
+                // The section verbs were already routed before this branch.
                 | QuickVerb::SelectSection
-                | QuickVerb::ToggleSectionFold { .. }
-                | QuickVerb::FoldAllSections
-                | QuickVerb::UnfoldAllSections => {}
+                | QuickVerb::ToggleSectionFold { .. } => {}
             }
             return;
         }
         if target.selection {
+            // Playlist rows have no downloadable container: the board never
+            // offers it for those rows, and a stale/staged target must not
+            // spam one failed quick-download request per playlist.
+            if target.kind == RowKind::Playlist && matches!(verb, QuickVerb::Download { .. }) {
+                self.push_toast("Playlists can't be downloaded".to_string(), None);
+                return;
+            }
             // Only these verbs dispatch once per selected id; the rest are
             // no-ops on a range.
             let applied = matches!(
@@ -920,10 +923,9 @@ impl AppRoot {
                 | QuickVerb::WipeLibrary
                 | QuickVerb::WipeIndexes
                 | QuickVerb::WipeCovers
+                // The section verbs were already routed before this branch.
                 | QuickVerb::SelectSection
-                | QuickVerb::ToggleSectionFold { .. }
-                | QuickVerb::FoldAllSections
-                | QuickVerb::UnfoldAllSections => {}
+                | QuickVerb::ToggleSectionFold { .. } => {}
             }
             if applied {
                 // A virtualized selection can only reach its loaded rows; say
@@ -996,10 +998,9 @@ impl AppRoot {
             | QuickVerb::WipeLibrary
             | QuickVerb::WipeIndexes
             | QuickVerb::WipeCovers
+            // Routed before the branch above.
             | QuickVerb::SelectSection
-            | QuickVerb::ToggleSectionFold { .. }
-            | QuickVerb::FoldAllSections
-            | QuickVerb::UnfoldAllSections => {}
+            | QuickVerb::ToggleSectionFold { .. } => {}
         }
     }
 
@@ -1205,6 +1206,43 @@ fn unloaded_section_target(
     ))
 }
 
+/// What one quick verb does when the board was armed on a section header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::ui) enum SectionAction {
+    Select,
+    ToggleFold,
+    Bulk(SectionBulkVerb),
+}
+
+/// The section action a verb performs, or `None` when the verb is row- or
+/// selection-scoped. Kept pure so the dispatch seam is testable without an
+/// `AppRoot`: a header target + a `Some` action is the only route into the
+/// section handlers, so row/selection verbs can never double-fire.
+pub(in crate::ui) fn section_action(verb: QuickVerb) -> Option<SectionAction> {
+    match verb {
+        QuickVerb::SelectSection => Some(SectionAction::Select),
+        QuickVerb::ToggleSectionFold { .. } => Some(SectionAction::ToggleFold),
+        QuickVerb::AddToQueue => Some(SectionAction::Bulk(SectionBulkVerb::AddToQueue)),
+        QuickVerb::Download { .. } => Some(SectionAction::Bulk(SectionBulkVerb::Download)),
+        QuickVerb::StartRadio
+        | QuickVerb::Favorite { .. }
+        | QuickVerb::RateAlbum { .. }
+        | QuickVerb::RateArtist { .. }
+        | QuickVerb::GoToArtist
+        | QuickVerb::GoToAlbum
+        | QuickVerb::PlayPlaylist
+        | QuickVerb::DeletePlaylist
+        | QuickVerb::ShuffleArtist
+        | QuickVerb::ShuffleAlbum
+        | QuickVerb::SaveRadio
+        | QuickVerb::ShuffleRadio
+        | QuickVerb::DownloadRadio
+        | QuickVerb::WipeLibrary
+        | QuickVerb::WipeIndexes
+        | QuickVerb::WipeCovers => None,
+    }
+}
+
 /// The range-dispatched form of a bulk quick verb, or `None` when the verb has
 /// no backend range path. Add to Queue and Favorite resolve every row kind the
 /// same way; Download keeps artist rows on the per-id path because their
@@ -1215,7 +1253,7 @@ fn bulk_quick_verb(verb: QuickVerb, kind: RowKind) -> Option<BulkQuickVerb> {
     match verb {
         QuickVerb::AddToQueue => Some(BulkQuickVerb::AddToQueue),
         QuickVerb::Favorite { on } => Some(BulkQuickVerb::Favorite { on }),
-        QuickVerb::Download { on } if kind != RowKind::Artist => {
+        QuickVerb::Download { on } if !matches!(kind, RowKind::Artist | RowKind::Playlist) => {
             Some(BulkQuickVerb::Download { on })
         }
         QuickVerb::StartRadio
@@ -1233,30 +1271,29 @@ fn bulk_quick_verb(verb: QuickVerb, kind: RowKind) -> Option<BulkQuickVerb> {
         | QuickVerb::WipeLibrary
         | QuickVerb::WipeIndexes
         | QuickVerb::WipeCovers
+        | QuickVerb::Download { .. }
         | QuickVerb::SelectSection
-        | QuickVerb::ToggleSectionFold { .. }
-        | QuickVerb::FoldAllSections
-        | QuickVerb::UnfoldAllSections
-        | QuickVerb::Download { .. } => None,
+        | QuickVerb::ToggleSectionFold { .. } => None,
     }
 }
 
 /// The Alt board for a focused section header. The live projection supplies the
 /// fold state (so a header whose section reloaded still shows its real state)
-/// and the surface-wide fold availability, which decides whether Fold All /
-/// Unfold All are live.
+/// and whether the section may fold at all (the queue's pinned active track
+/// cannot). `downloadable` is false for a library playlist section, whose rows
+/// have no downloadable container.
 fn section_alt_hit(
     surface: FoldSurface,
     sections: &SectionIndex,
     section_idx: usize,
+    downloadable: bool,
 ) -> Option<(QuickMenu, AltTarget)> {
     let section = sections.section(section_idx)?;
     Some((
         QuickMenu::section(
             sections.is_foldable(section_idx),
             sections.is_folded(section_idx),
-            sections.any_folded(),
-            sections.any_unfolded(),
+            downloadable,
         ),
         AltTarget::for_section(surface, section_idx, section),
     ))
@@ -1338,16 +1375,23 @@ mod tests {
     #[test]
     fn section_alt_hit_reads_the_surface_fold_state() {
         let mut sections = SectionIndex::new(6, vec![section("A", 0, 2), section("B", 2, 4)]);
-        let (menu, target) =
-            section_alt_hit(FoldSurface::Library, &sections, 0).expect("section A has a board");
+        let (menu, target) = section_alt_hit(FoldSurface::Library, &sections, 0, true)
+            .expect("section A has a board");
         assert_eq!(
             slot(&menu, Direction::North).actions,
             vec![QuickVerb::SelectSection]
         );
-        assert!(!menu.is_disabled(Direction::South), "A is foldable");
-        assert_eq!(slot(&menu, Direction::South).label, "Fold Section");
-        assert!(!menu.is_disabled(Direction::West), "everything is unfolded");
-        assert!(menu.is_disabled(Direction::East), "nothing is folded");
+        // The bulk verbs never depend on fold state; only East changes.
+        assert_eq!(
+            slot(&menu, Direction::South).actions,
+            vec![QuickVerb::AddToQueue]
+        );
+        assert_eq!(
+            slot(&menu, Direction::West).actions,
+            vec![QuickVerb::Download { on: true }]
+        );
+        assert!(!menu.is_disabled(Direction::East), "A is foldable");
+        assert_eq!(slot(&menu, Direction::East).label, "Collapse Section");
         assert_eq!(
             target
                 .section
@@ -1355,46 +1399,102 @@ mod tests {
             Some((FoldSurface::Library, 0, 0, 2))
         );
 
-        // Folding B flips the bulk verbs and the South label of B, while A is
-        // still unfolded so Fold All stays live.
+        // A folded header offers to expand again; its bulk neighbours do not
+        // change.
         sections.set_folded(1, true);
-        let (menu, _) =
-            section_alt_hit(FoldSurface::Library, &sections, 0).expect("section A has a board");
-        assert!(!menu.is_disabled(Direction::West), "A is still unfolded");
-        assert!(!menu.is_disabled(Direction::East), "B is folded");
-        let (menu, _) =
-            section_alt_hit(FoldSurface::Library, &sections, 1).expect("section B has a board");
-        assert_eq!(slot(&menu, Direction::South).label, "Unfold Section");
-        assert!(!menu.is_disabled(Direction::West), "A is still unfolded");
+        let (menu, _) = section_alt_hit(FoldSurface::Library, &sections, 1, true)
+            .expect("section B has a board");
+        assert_eq!(slot(&menu, Direction::East).label, "Expand Section");
+        assert_eq!(slot(&menu, Direction::East).icon, "unfold-more.svg");
+        assert_eq!(
+            slot(&menu, Direction::South).actions,
+            vec![QuickVerb::AddToQueue]
+        );
+        assert_eq!(
+            slot(&menu, Direction::West).actions,
+            vec![QuickVerb::Download { on: true }]
+        );
 
-        // Every foldable section folded: only Unfold All has work left.
-        sections.set_folded(0, true);
-        let (menu, _) =
-            section_alt_hit(FoldSurface::Library, &sections, 1).expect("section B has a board");
+        assert!(section_alt_hit(FoldSurface::Library, &sections, 9, true).is_none());
+    }
+
+    #[test]
+    fn playlist_section_board_disables_download_but_keeps_the_bulk_queue() {
+        let sections = SectionIndex::new(2, vec![section("A", 0, 2)]);
+        let (menu, _) = section_alt_hit(FoldSurface::Library, &sections, 0, false)
+            .expect("the playlist letter has a board");
         assert!(
             menu.is_disabled(Direction::West),
-            "every foldable section is folded"
+            "playlist rows have no downloadable container"
         );
+        assert!(!menu.is_disabled(Direction::South));
+        assert!(!menu.is_disabled(Direction::North));
         assert!(!menu.is_disabled(Direction::East));
+    }
 
-        assert!(section_alt_hit(FoldSurface::Library, &sections, 9).is_none());
+    #[test]
+    fn only_section_verbs_map_to_a_section_action() {
+        assert_eq!(
+            section_action(QuickVerb::SelectSection),
+            Some(SectionAction::Select)
+        );
+        assert_eq!(
+            section_action(QuickVerb::ToggleSectionFold { folded: false }),
+            Some(SectionAction::ToggleFold)
+        );
+        assert_eq!(
+            section_action(QuickVerb::AddToQueue),
+            Some(SectionAction::Bulk(SectionBulkVerb::AddToQueue))
+        );
+        assert_eq!(
+            section_action(QuickVerb::Download { on: true }),
+            Some(SectionAction::Bulk(SectionBulkVerb::Download))
+        );
+        // Row/selection verbs never take the section path, so a header target
+        // cannot double-fire them.
+        for verb in [
+            QuickVerb::StartRadio,
+            QuickVerb::Favorite { on: true },
+            QuickVerb::RateAlbum { level: 3 },
+            QuickVerb::RateArtist { level: 3 },
+            QuickVerb::GoToArtist,
+            QuickVerb::GoToAlbum,
+            QuickVerb::PlayPlaylist,
+            QuickVerb::DeletePlaylist,
+            QuickVerb::ShuffleArtist,
+            QuickVerb::ShuffleAlbum,
+            QuickVerb::SaveRadio,
+            QuickVerb::ShuffleRadio,
+            QuickVerb::DownloadRadio,
+            QuickVerb::WipeLibrary,
+            QuickVerb::WipeIndexes,
+            QuickVerb::WipeCovers,
+        ] {
+            assert_eq!(section_action(verb), None, "{verb:?}");
+        }
     }
 
     #[test]
     fn queue_now_playing_board_only_disables_the_fold_verb() {
         let queue = SectionIndex::queue(4, 1);
-        let (menu, target) = section_alt_hit(FoldSurface::Queue, &queue, 1)
+        let (menu, target) = section_alt_hit(FoldSurface::Queue, &queue, 1, true)
             .expect("the active track section has a board");
         assert_eq!(
             slot(&menu, Direction::North).actions,
             vec![QuickVerb::SelectSection]
         );
+        assert_eq!(
+            slot(&menu, Direction::South).actions,
+            vec![QuickVerb::AddToQueue]
+        );
+        assert_eq!(
+            slot(&menu, Direction::West).actions,
+            vec![QuickVerb::Download { on: true }]
+        );
         assert!(
-            menu.is_disabled(Direction::South),
+            menu.is_disabled(Direction::East),
             "Now Playing must never fold"
         );
-        assert!(!menu.is_disabled(Direction::West), "Up Next is unfolded");
-        assert!(menu.is_disabled(Direction::East), "nothing is folded");
         assert_eq!(
             target.section.map(|hit| (hit.surface, hit.section_idx)),
             Some((FoldSurface::Queue, 1))
@@ -1538,8 +1638,6 @@ mod tests {
             QuickVerb::WipeCovers,
             QuickVerb::SelectSection,
             QuickVerb::ToggleSectionFold { folded: false },
-            QuickVerb::FoldAllSections,
-            QuickVerb::UnfoldAllSections,
         ] {
             assert_eq!(bulk_quick_verb(verb, RowKind::Song), None, "{verb:?}");
         }

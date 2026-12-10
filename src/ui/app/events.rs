@@ -138,7 +138,7 @@ impl AppRoot {
                 order,
                 start,
                 rows,
-                extra,
+                band,
             } => {
                 if generation < self.generation
                     || scope != self.view.scope
@@ -146,10 +146,10 @@ impl AppRoot {
                 {
                     return;
                 }
-                if extra {
-                    self.view.rows.install_extra_window(start, rows);
-                } else {
-                    self.view.rows.install_window(start, rows);
+                if !self.view.rows.install_band(band, start, rows) {
+                    // A late reply for an evicted/replaced band: the visible
+                    // ranges are re-requested from the current markers.
+                    return;
                 }
                 self.view.rebuild_covers();
                 self.view.loading = false;

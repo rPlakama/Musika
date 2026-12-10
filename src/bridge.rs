@@ -135,10 +135,11 @@ pub enum Event {
         order: usize,
         start: usize,
         rows: Vec<crate::model::Row>,
-        /// The second disjoint live band for a viewport split by a folded
-        /// section; old peers always send the primary band.
+        /// Band slot id echoed from `request_library_window`. A viewport split
+        /// by folded sections paints several data clusters, and each band reply
+        /// fills its own slot. Old peers always send the primary band (0).
         #[serde(default)]
-        extra: bool,
+        band: u64,
     },
     Library {
         generation: u64,

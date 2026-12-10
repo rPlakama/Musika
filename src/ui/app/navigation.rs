@@ -428,66 +428,20 @@ impl AppRoot {
         let cursor_item = self.view.cursor_item();
         let display_first = top.saturating_sub(overscan);
         let display_last = (top + visible + overscan).min(display_len.saturating_sub(1));
-        let mut clusters = self
+        let clusters = self
             .view
             .data_clusters_for_display(display_first, display_last);
-        // While a keyboard follow animation is in flight the cursor can sit
-        // just outside the current painted band; keep its rows warm too. A
-        // plain wheel scroll leaves the cursor where it was, so it must not
-        // drag the fetch away from the rows the user is actually looking at.
-        if self.library_scroll.follow.active
-            && let Some(cursor) = cursor_item
-            && !clusters
-                .iter()
-                .any(|(lo, hi)| cursor >= *lo && cursor <= *hi)
-        {
-            clusters.push((cursor, cursor));
-        }
-        if clusters.is_empty() {
-            return;
-        }
-        // Cap each visible data cluster. A folded section can split the
-        // viewport into two disjoint clusters; requesting both keeps the rows
-        // below the fold from staying holes, while a single raw span could
-        // cover thousands of hidden rows.
-        let mut bands: Vec<(usize, usize)> = clusters
-            .into_iter()
-            .map(|(lo, hi)| {
-                let anchor = cursor_item
-                    .filter(|cursor| *cursor >= lo && *cursor <= hi)
-                    .unwrap_or((lo + hi) / 2);
-                cap_window(
-                    lo.saturating_sub(20),
-                    (hi + 20).min(count - 1),
-                    anchor,
-                    Self::MAX_WINDOW_FETCH,
-                )
-            })
-            .collect();
-        bands.sort_unstable();
-        bands.dedup();
-        let mut merged: Vec<(usize, usize)> = Vec::with_capacity(2);
-        for (lo, hi) in bands {
-            match merged.last_mut() {
-                Some((_, end)) if lo <= end.saturating_add(1) => *end = (*end).max(hi),
-                _ => merged.push((lo, hi)),
-            }
-        }
-        for (index, (start, end)) in merged.iter().copied().take(2).enumerate() {
+        for (start, end) in window_requests(&clusters, count, cursor_item) {
             if self.view.rows.covers(start, end) {
                 continue;
             }
-            if index == 0 {
-                self.view.rows.set_requested(start, end);
-            } else {
-                self.view.rows.set_extra_requested(start, end);
-            }
+            let band = self.view.rows.claim_band(start, end);
             if self.trace {
                 crate::debug_log!(
-                    "GPUI trace: row window {}..{} extra={} cursor {} count {} row_h {:.1}",
+                    "GPUI trace: row window {}..{} band={} cursor {} count {} row_h {:.1}",
                     start,
                     end,
-                    index > 0,
+                    band,
                     self.view.list.cursor,
                     count,
                     row_h
@@ -499,7 +453,7 @@ impl AppRoot {
                 self.view.order,
                 start,
                 end - start + 1,
-                index > 0,
+                band,
             );
         }
     }
@@ -611,8 +565,7 @@ impl AppRoot {
                 player,
                 self.view
                     .rows
-                    .live
-                    .iter()
+                    .iter_live()
                     .map(|row| (row.song_id.as_str(), row.album_id.as_str())),
             )
         }
@@ -1028,9 +981,96 @@ fn cap_window(start: usize, end: usize, anchor: usize, limit: usize) -> (usize, 
     (first, last)
 }
 
+/// Turn the painted data clusters into bounded row-window requests. Each
+/// cluster is padded by 20 rows so wheel scrolling does not refetch every row;
+/// adjacent padded ranges merge; a merged span longer than
+/// `AppRoot::MAX_WINDOW_FETCH` is split so a single reply never carries an
+/// unbounded row count. The cursor's row always seeds a request and anchors the
+/// cap when it lies inside a cluster.
+fn window_requests(
+    clusters: &[(usize, usize)],
+    count: usize,
+    cursor: Option<usize>,
+) -> Vec<(usize, usize)> {
+    const PAD: usize = 20;
+    if count == 0 || clusters.is_empty() {
+        return Vec::new();
+    }
+    let mut contexts = clusters.to_vec();
+    // The cursor row stays warm even after a plain wheel scroll leaves it
+    // off-screen: Enter/Alt/yank act on that row, so it must never be evicted
+    // from the live window.
+    if let Some(cursor) = cursor
+        && cursor < count
+        && !contexts
+            .iter()
+            .any(|(lo, hi)| cursor >= *lo && cursor <= *hi)
+    {
+        contexts.push((cursor, cursor));
+    }
+    let mut bands: Vec<(usize, usize)> = contexts
+        .iter()
+        .map(|(lo, hi)| {
+            let lo = (*lo).min(count - 1);
+            let hi = (*hi).min(count - 1);
+            let anchor = cursor
+                .filter(|cursor| *cursor >= lo && *cursor <= hi)
+                .unwrap_or_else(|| (lo + hi) / 2);
+            cap_window(
+                lo.saturating_sub(PAD),
+                hi.saturating_add(PAD).min(count - 1),
+                anchor,
+                AppRoot::MAX_WINDOW_FETCH,
+            )
+        })
+        .collect();
+    bands.sort_unstable();
+    bands.dedup();
+    let mut merged: Vec<(usize, usize)> = Vec::new();
+    for (lo, hi) in bands {
+        match merged.last_mut() {
+            Some((_, end)) if lo <= end.saturating_add(1) => *end = (*end).max(hi),
+            _ => merged.push((lo, hi)),
+        }
+    }
+    let mut requests: Vec<(usize, usize)> = Vec::new();
+    for (lo, hi) in merged {
+        let mut start = lo;
+        loop {
+            let end = hi.min(start.saturating_add(AppRoot::MAX_WINDOW_FETCH - 1));
+            requests.push((start, end));
+            if end == hi {
+                break;
+            }
+            start = end.saturating_add(1);
+        }
+    }
+    // A pathological layout (many folded sections across a wide data span) can
+    // ask for more replies than the window retains; merge the smallest gaps
+    // until it fits. Real layouts stay well under the cap.
+    while requests.len() > state::MAX_ROW_BANDS {
+        let Some((gap_index, _)) = requests
+            .windows(2)
+            .enumerate()
+            .min_by_key(|(_, pair)| pair[1].0.saturating_sub(pair[0].1))
+        else {
+            break;
+        };
+        let (_, end) = requests.remove(gap_index + 1);
+        if let Some(previous) = requests.get_mut(gap_index) {
+            previous.1 = previous.1.max(end);
+        }
+    }
+    requests
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{cap_window, marks_signature, needs_page_prune, prune_page_emphases};
+    use super::{
+        AppRoot, cap_window, marks_signature, needs_page_prune, prune_page_emphases,
+        window_requests,
+    };
+    use crate::ui::state::MAX_ROW_BANDS;
     use crate::ui::{LineSurface, RowEmphasis};
     use std::collections::HashMap;
 
@@ -1056,6 +1096,80 @@ mod tests {
         assert_eq!(cap_window(0, 999, 0, 400), (0, 399));
         assert_eq!(cap_window(0, 999, 999, 400), (600, 999));
         assert_eq!(cap_window(10, 20, 12, 5), (10, 14));
+    }
+
+    #[test]
+    fn window_requests_cover_every_visible_cluster() {
+        // A folded section can split the viewport into several data clusters;
+        // every one of them must be requested, capped per reply.
+        let clusters = [(10, 20), (120, 130), (230, 240)];
+        let requests = window_requests(&clusters, 400, Some(125));
+        assert_eq!(requests.len(), 3, "one request per visible cluster");
+        for (lo, hi) in clusters {
+            assert!(
+                requests
+                    .iter()
+                    .any(|(start, end)| *start <= lo && hi <= *end),
+                "cluster {lo}..={hi} must be covered"
+            );
+        }
+        for (start, end) in &requests {
+            assert!(end - start < AppRoot::MAX_WINDOW_FETCH);
+        }
+    }
+
+    #[test]
+    fn window_requests_merge_close_clusters_and_keep_the_cursor_warm() {
+        let merged = window_requests(&[(10, 20), (55, 70)], 400, None);
+        assert_eq!(merged, vec![(0, 90)], "padded clusters merge");
+
+        let cursor = window_requests(&[(10, 20), (55, 70)], 400, Some(300));
+        assert_eq!(
+            cursor,
+            vec![(0, 90), (280, 320)],
+            "an off-screen cursor row gets its own band"
+        );
+
+        let clamped = window_requests(&[(90, 99)], 100, Some(99));
+        assert_eq!(clamped, vec![(70, 99)]);
+    }
+
+    #[test]
+    fn window_requests_split_oversized_spans_under_the_cap() {
+        // §41-spaced one-row clusters merge into one long padded chain; the
+        // chain must be split so no reply exceeds MAX_WINDOW_FETCH.
+        let clusters: Vec<(usize, usize)> = (0..12).map(|index| (index * 41, index * 41)).collect();
+        let requests = window_requests(&clusters, 12 * 41 + 1000, Some(0));
+        assert!(requests.len() > 1, "a long span is split");
+        for (start, end) in &requests {
+            assert!(end - start < AppRoot::MAX_WINDOW_FETCH);
+        }
+        let last = *clusters.last().unwrap();
+        assert!(
+            requests
+                .iter()
+                .any(|(start, end)| *start <= last.0 && last.0 <= *end),
+            "the final cluster stays covered"
+        );
+    }
+
+    #[test]
+    fn window_requests_stay_within_the_retained_band_budget() {
+        // Pathological: 20 far-apart clusters would exceed the retained bands.
+        // The fallback merges the closest gaps instead of dropping clusters.
+        let clusters: Vec<(usize, usize)> = (0..20)
+            .map(|index| (index * 500, index * 500 + 5))
+            .collect();
+        let requests = window_requests(&clusters, 20 * 500 + 10, None);
+        assert!(requests.len() <= MAX_ROW_BANDS);
+        for (lo, hi) in clusters {
+            assert!(
+                requests
+                    .iter()
+                    .any(|(start, end)| *start <= lo && hi <= *end),
+                "fallback must not drop a cluster"
+            );
+        }
     }
 
     #[test]

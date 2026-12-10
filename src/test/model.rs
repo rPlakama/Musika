@@ -277,6 +277,45 @@ fn section_wire_shape_round_trips() {
 }
 
 #[test]
+fn library_window_bands_are_optional_on_the_wire() {
+    use crate::bridge::Event;
+    use crate::model::Scope;
+
+    // An older peer serializes the primary band without a band id.
+    let old = serde_json::json!({
+        "LibraryWindow": {
+            "generation": 1,
+            "scope": "Albums",
+            "order": 0,
+            "start": 5,
+            "rows": []
+        }
+    });
+    let event = serde_json::from_value::<Event>(old).unwrap();
+    let Event::LibraryWindow { band, start, .. } = event else {
+        panic!("expected LibraryWindow");
+    };
+    assert_eq!((band, start), (0, 5), "old peers fill the primary band");
+
+    for band in [0u64, 7] {
+        let event = Event::LibraryWindow {
+            generation: 2,
+            scope: Scope::Songs,
+            order: 1,
+            start: 40,
+            rows: Vec::new(),
+            band,
+        };
+        let json = serde_json::to_value(&event).unwrap();
+        let restored: Event = serde_json::from_value(json).unwrap();
+        let Event::LibraryWindow { band: back, .. } = restored else {
+            panic!("expected LibraryWindow");
+        };
+        assert_eq!(back, band);
+    }
+}
+
+#[test]
 fn library_events_default_missing_sections_to_empty() {
     use crate::bridge::Event;
     use crate::model::{Scope, Section, SectionKind};

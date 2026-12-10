@@ -115,6 +115,16 @@ impl AppRoot {
                                                                 &section.label,
                                                                 &this.clock,
                                                             ),
+                                                        // A fold retracts the
+                                                        // headers painted below
+                                                        // it like the data rows.
+                                                        settle: this
+                                                            .queue_fold_motion
+                                                            .settle_state(
+                                                                display_index,
+                                                                row_h,
+                                                                &this.clock,
+                                                            ),
                                                         foldable: sections.is_foldable(section_idx),
                                                         selected,
                                                         hovered,

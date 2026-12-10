@@ -545,6 +545,60 @@ mod fold_motion_wiring_tests {
     }
 
     #[test]
+    fn a_fold_settles_the_headers_below_it_and_expires_with_the_beat() {
+        let mut clock = anim::Clock::new();
+        let sections = sections();
+        let mut fold_motion = motion();
+        fold_motion.seed((), &sections);
+        let mut folded = sections.clone();
+        assert!(folded.toggle_fold(0));
+        assert!(fold_motion.on_toggle(0, &folded, &clock));
+
+        let folded_header = folded
+            .header_display_for_label("A")
+            .expect("the folded section keeps its header");
+        let below_header = folded
+            .header_display_for_label("B")
+            .expect("B's header is painted below the collapsed section");
+        assert!(below_header > folded_header);
+
+        // A settled projection paints every header unwrapped: no settle entry
+        // exists, so the view passes `None` into `SectionHeaderPaint`.
+        let mut settled = motion();
+        settled.seed((), &folded);
+        assert_eq!(settled.settle_state(below_header, 50.0, &clock), None);
+        assert_eq!(settled.settle_state(folded_header, 50.0, &clock), None);
+
+        // At the toggle instant the header below the folded section starts
+        // lower and faded (same channel as the data rows).
+        let (opacity, offset) = fold_motion
+            .settle_state(below_header, 50.0, &clock)
+            .expect("the header below the just-folded section settles");
+        assert!(opacity < 1.0, "it fades in: {opacity}");
+        assert!(offset > 0.0, "it starts below its resting slot: {offset}");
+        // The folded header itself, and every header at/above it, never move.
+        assert_eq!(fold_motion.settle_state(folded_header, 50.0, &clock), None);
+
+        // It eases toward rest over the fold beat ...
+        clock.now = 0.08;
+        let (mid_opacity, mid_offset) = fold_motion
+            .settle_state(below_header, 50.0, &clock)
+            .expect("still settling mid-beat");
+        assert!(
+            mid_opacity > opacity && mid_opacity < 1.0,
+            "the opacity eases toward one: {mid_opacity}"
+        );
+        assert!(
+            mid_offset > 0.0 && mid_offset < offset,
+            "the offset eases toward zero: {mid_offset}"
+        );
+        // ... and the one-shot expires with the fold beat, so the header paints
+        // its unwrapped tree again.
+        clock.now = 1.0;
+        assert_eq!(fold_motion.settle_state(below_header, 50.0, &clock), None);
+    }
+
+    #[test]
     fn an_unfold_reveals_its_children_in_staggered_order() {
         let mut clock = anim::Clock::new();
         let mut folded = sections();

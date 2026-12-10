@@ -88,6 +88,11 @@ pub(crate) struct SectionHeaderPaint<'a> {
     /// `1.0` folded, in between while the disclosure animates. The header's
     /// rotation/pill/pulse are derived from it, never from the bool target.
     pub fold_progress: f32,
+    /// Post-fold settle for a header painted below a section that just folded:
+    /// it starts `y_offset_px` lower and faded, then eases into place. Headers
+    /// receive only this retraction channel; the staggered reveal belongs to
+    /// the unfolded section's items. `None` = settled, painted unwrapped.
+    pub settle: Option<(f32, f32)>,
     /// Whether this header may toggle its fold (the queue's active-track
     /// section is permanent and never shows the disclosure affordance).
     pub foldable: bool,
@@ -155,6 +160,60 @@ pub(crate) fn section_header_row(paint: SectionHeaderPaint<'_>) -> Stateful<Div>
         },
         pulse,
     );
+    let content = div()
+        .w_full()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(
+            div()
+                .w(px(10.0))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(paint.foldable, |slot| {
+                    slot.child(icon_rotated(
+                        "down-fill.svg",
+                        10.0,
+                        chevron_color,
+                        fold_chevron_angle(fold_progress),
+                    ))
+                }),
+        )
+        .when(paint.section.kind == SectionKind::Disc, |row| {
+            row.child(icon("album.svg", 14.0, label_color))
+        })
+        .child(
+            div()
+                .text_size(px(paint.fonts.section_label))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(rgb(label_color))
+                .child(paint.section.label.clone()),
+        )
+        .when_some(
+            fold_pill_opacity(paint.foldable, fold_progress),
+            |row, opacity| {
+                row.child(
+                    div()
+                        .px(px(6.0))
+                        .py(px(2.0))
+                        .rounded_sm()
+                        .bg(rgb(palette::surface_container_high()))
+                        .text_size(px(paint.fonts.section_count))
+                        .text_color(rgb(palette::on_surface_variant()))
+                        .opacity(opacity)
+                        .child("Folded"),
+                )
+            },
+        )
+        .child(div().flex_1().h(px(1.0)).bg(rgb(hairline_color)))
+        .child(
+            div()
+                .text_size(px(paint.fonts.section_count))
+                .text_color(rgb(label_color))
+                .child(paint.section.count.to_string()),
+        );
     let mut row = div()
         .id(gpui::ElementId::named_usize(
             paint.surface.id_name(),
@@ -174,62 +233,21 @@ pub(crate) fn section_header_row(paint: SectionHeaderPaint<'_>) -> Stateful<Div>
         .when(paint.hovered && !paint.selected, |row| {
             row.bg(row_bg_color(false, paint.hover_fill))
         })
-        .child(
+        // Only a retracting header clips: the settle shifts its content down
+        // inside the fixed outer box, so the row must not bleed into its
+        // neighbour. Settled headers keep the exact tree they painted before.
+        .when(paint.settle.is_some(), |row| row.overflow_hidden());
+    row = match paint.settle {
+        None => row.child(content),
+        Some((opacity, offset)) => row.child(
             div()
+                .relative()
+                .top(px(offset))
+                .opacity(opacity)
                 .w_full()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .w(px(10.0))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .when(paint.foldable, |slot| {
-                            slot.child(icon_rotated(
-                                "down-fill.svg",
-                                10.0,
-                                chevron_color,
-                                fold_chevron_angle(fold_progress),
-                            ))
-                        }),
-                )
-                .when(paint.section.kind == SectionKind::Disc, |row| {
-                    row.child(icon("album.svg", 14.0, label_color))
-                })
-                .child(
-                    div()
-                        .text_size(px(paint.fonts.section_label))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(rgb(label_color))
-                        .child(paint.section.label.clone()),
-                )
-                .when_some(
-                    fold_pill_opacity(paint.foldable, fold_progress),
-                    |row, opacity| {
-                        row.child(
-                            div()
-                                .px(px(6.0))
-                                .py(px(2.0))
-                                .rounded_sm()
-                                .bg(rgb(palette::surface_container_high()))
-                                .text_size(px(paint.fonts.section_count))
-                                .text_color(rgb(palette::on_surface_variant()))
-                                .opacity(opacity)
-                                .child("Folded"),
-                        )
-                    },
-                )
-                .child(div().flex_1().h(px(1.0)).bg(rgb(hairline_color)))
-                .child(
-                    div()
-                        .text_size(px(paint.fonts.section_count))
-                        .text_color(rgb(label_color))
-                        .child(paint.section.count.to_string()),
-                ),
-        );
+                .child(content),
+        ),
+    };
     if geometry.margin_top > 0.0 {
         row = row.mt(px(geometry.margin_top));
     }

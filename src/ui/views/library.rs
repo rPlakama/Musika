@@ -145,6 +145,13 @@ impl AppRoot {
                                         fold_progress: this
                                             .library_fold_motion
                                             .fold_progress(&section.label, &this.clock),
+                                        // A fold retracts the headers painted
+                                        // below it exactly like the data rows.
+                                        settle: this.library_fold_motion.settle_state(
+                                            display_index,
+                                            row_h,
+                                            &this.clock,
+                                        ),
                                         foldable: true,
                                         selected,
                                         hovered,

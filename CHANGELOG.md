@@ -3,6 +3,43 @@
 All notable changes to Musika, newest first. `TASKLISTMAJOR.md` tracks the
 open work; this file is the release history.
 
+## 0.8.4 - _Foldable section headers & categorized settings_
+
+- **Library section headers:** every library scope and ordering (alphabetical,
+  year, recent, album-count tiers, playlists) paints grouped section headers
+  between rows. The header labels, counts and row order come from the same
+  bucket expressions in SQL and in memory, so sections cannot drift from the
+  rows they cover, including downloaded-only and offline lists. Multi-disc
+  album pages get `Disc N` separators, and short lists now fill their trailing
+  gaps with the list ellipsis.
+- **Foldable, focusable headers:** headers are real cursor targets with a
+  chevron, a `Folded` badge and selection/hover paint. Library headers fold per
+  scope/order, album page `Disc N` headers fold per page, and the queue drawer
+  folds `Played`/`Up Next` while `Now Playing` always stays visible. Cursor,
+  visual selection, yank/playlist-add/paste/delete/reorder, the Alt quick
+  menu, `/` search hits and scroll memory all translate between painted and
+  data coordinates; fold state is remembered per scope/order, page identity
+  and queue session for the session's lifetime.
+- **Virtualized windowing:** the library window reader fetches exactly the data
+  clusters the viewport paints — several disjoint bands when folded sections
+  split the viewport, each reply capped at 400 rows — keeps the cursor row
+  warm across wheel scrolling, retries failed or silently dropped queries with
+  a backoff, and stores covers per live band so window churn cannot misalign
+  artwork.
+- **Categorized settings overlay:** `Ctrl-,` groups the same actions under
+  Playback, Audio & Output, Appearance, Streaming & Downloads and Sleep
+  headings; keyboard movement keeps the selected row scrolled into view.
+- **Hardening and polish:** IPC protocol v8 carries the library window band id
+  and rejects skewed peers at the handshake; cursor and visual selections are
+  re-projected across fold toggles, reloads and queue track advances; queue
+  drawer position is formatted once; the selection badge counts data rows only;
+  Alt anchors on the nearest selected row; and shared effective-disc and
+  row-box helpers replace the duplicated copies.
+- **Verification:** 896 default lib tests (909 total, 13 ignored) and 543
+  headless tests (555 total, 12 ignored) pass,
+  `cargo clippy --all-targets -- -D warnings` is clean in both feature sets,
+  `cargo fmt --check` is clean, and the Nix release build succeeds.
+
 ## 0.8.3 - _Fullscreen redesign & lean MPV runtime_
 
 - **Fullscreen player redesign (Design A, static cover):** the fullscreen

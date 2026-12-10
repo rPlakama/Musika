@@ -95,7 +95,7 @@ with `SO_PEERCRED` (same uid only).
 | Socket | Env override | Direction | Purpose |
 | --- | --- | --- | --- |
 | `ipc.sock` | `MUSIKA_IPC_SOCKET` | external clients → core | line-based command registry (`play_pause`, `show`, `quit`, `status`, ...) |
-| `daemon.sock` | `MUSIKA_DAEMON_SOCKET` | UI ↔ core | framed core/UI protocol v2: handshake, player requests, state, queue deltas, bridge requests/events, heartbeat |
+| `daemon.sock` | `MUSIKA_DAEMON_SOCKET` | UI ↔ core | framed core/UI protocol v9: handshake, player requests, state, queue deltas, bridge requests/events, heartbeat |
 
 `ipc.sock` keeps the historical text contract: existing commands stay
 fire-and-forget, and the read-only `status`/`queue` commands answer with one

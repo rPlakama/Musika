@@ -918,3 +918,164 @@ mod shift_routing_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod artist_filter_strip_tests {
+    use crate::ui::page_profile;
+    use crate::ui::state::{ArtistScope, ArtistView};
+
+    /// Both scopes × every order vocabulary: the strip's title/hint/order pill
+    /// come from the same `ArtistView` the Shift keys and payload use.
+    #[test]
+    fn filter_strip_labels_cover_every_scope_and_order() {
+        for (scope, orders) in [
+            (
+                ArtistScope::Albums,
+                &crate::library::ARTIST_ALBUM_ORDERS[..],
+            ),
+            (ArtistScope::Songs, &crate::library::ARTIST_SONG_ORDERS[..]),
+        ] {
+            for (index, expected) in orders.iter().enumerate() {
+                let view = ArtistView::new(scope, index);
+                let labels = page_profile::artist_filter_labels(view);
+                assert_eq!(
+                    labels.scope,
+                    scope.label(),
+                    "{scope:?}/{expected}: scope title"
+                );
+                assert_eq!(
+                    labels.scope_hint, "(Shift-J/K) cycle filter",
+                    "{scope:?}/{expected}: cycle hint"
+                );
+                assert_eq!(
+                    labels.order,
+                    format!("Shift-H / Shift-L  /  {expected}"),
+                    "{scope:?}/{expected}: order pill"
+                );
+            }
+        }
+    }
+
+    /// Both scopes × filtered/unfiltered: the empty state must name the active
+    /// sub-scope and, when the downloaded filter is on, the filter itself.
+    #[test]
+    fn empty_copy_names_the_scope_and_the_downloaded_filter() {
+        for (scope, plain, filtered) in [
+            (
+                ArtistScope::Albums,
+                "No albums by this artist",
+                "No downloaded albums by this artist",
+            ),
+            (
+                ArtistScope::Songs,
+                "No songs by this artist",
+                "No downloaded songs by this artist",
+            ),
+        ] {
+            for order in 0..crate::library::orders_for_artist_scope(scope).len() {
+                let view = ArtistView::new(scope, order);
+                assert_eq!(
+                    page_profile::artist_empty_text(view, false),
+                    plain,
+                    "{scope:?} order {order}: unfiltered copy"
+                );
+                assert_eq!(
+                    page_profile::artist_empty_text(view, true),
+                    filtered,
+                    "{scope:?} order {order}: downloaded copy"
+                );
+            }
+        }
+    }
+
+    /// The strip's offline badge/copy and the backend payload share one filter
+    /// predicate: offline filters every order, `Downloaded` filters online too.
+    #[test]
+    fn downloaded_filter_predicate_mirrors_the_payload() {
+        let year = ArtistView::new(ArtistScope::Albums, 0);
+        assert_eq!(year.order_label(), "Year");
+        assert!(!page_profile::artist_downloaded_only(false, year));
+        assert!(
+            page_profile::artist_downloaded_only(true, year),
+            "offline filters every order"
+        );
+
+        let downloaded_index = crate::library::ARTIST_ALBUM_ORDERS
+            .iter()
+            .position(|order| *order == crate::library::DOWNLOADED_ORDER)
+            .expect("the album scope offers Downloaded");
+        let downloaded = ArtistView::new(ArtistScope::Albums, downloaded_index);
+        assert!(
+            page_profile::artist_downloaded_only(false, downloaded),
+            "the Downloaded order filters while online"
+        );
+
+        let songs_downloaded = ArtistView::new(
+            ArtistScope::Songs,
+            crate::library::ARTIST_SONG_ORDERS.len() - 1,
+        );
+        assert_eq!(
+            songs_downloaded.order_label(),
+            crate::library::DOWNLOADED_ORDER
+        );
+        assert!(page_profile::artist_downloaded_only(
+            false,
+            songs_downloaded
+        ));
+    }
+}
+
+#[cfg(test)]
+mod artist_page_install_tests {
+    use super::*;
+
+    use crate::ui::state::{ArtistView, PageState};
+
+    fn headers(page: &PageState) -> Vec<String> {
+        page.sections
+            .iter()
+            .map(|section| section.label.clone())
+            .collect()
+    }
+
+    /// Full-DB version of the state-level rebuild test (S5 keeps the synthetic
+    /// one): the bridge ships the same single album row for a 1-album artist
+    /// under `Year` and `Name` but different backend sections, and
+    /// `install_payload` must rebuild the projection. The old early-return
+    /// guard on equal rows left the `Year` header over a `Name` ordering.
+    #[tokio::test]
+    async fn one_album_year_to_name_rebuilds_the_payload_projection() {
+        let dbs = crate::test::artist_page::one_album_artist_dbs().await;
+        let descriptor = PageDescriptor::new(PageKind::Artist, "ar1");
+        let year_view: ArtistView = crate::test::artist_page::album_view("Year");
+        let name_view: ArtistView = crate::test::artist_page::album_view("Name");
+        let year = crate::bridge::artist_page_data(&dbs, &descriptor, year_view, false)
+            .await
+            .expect("Year payload");
+        let name = crate::bridge::artist_page_data(&dbs, &descriptor, name_view, false)
+            .await
+            .expect("Name payload");
+        assert_eq!(
+            year.rows, name.rows,
+            "the 1-album artist ships the same row under both orders"
+        );
+        assert_ne!(
+            year.sections, name.sections,
+            "the payload identity that triggers the rebuild is the section spans"
+        );
+
+        let mut page = PageState::new_with_view(descriptor, Some(year_view));
+        page.install_payload(year.header, year.rows, year.artist_view, year.sections);
+        assert_eq!(headers(&page), ["2000"]);
+        assert_eq!(page.display_len(), 2, "one row plus the Year header");
+
+        page.install_payload(name.header, name.rows, name.artist_view, name.sections);
+        assert_eq!(
+            page.artist_view,
+            Some(name_view),
+            "the page adopts the new artist view"
+        );
+        assert_eq!(headers(&page), ["K"], "the projection rebuilt");
+        assert_eq!(page.display_len(), 2, "one row plus the Name header");
+    }
+}

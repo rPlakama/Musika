@@ -28,57 +28,24 @@ impl AppRoot {
         };
 
         if page.loading && page.rows.is_empty() {
-            return div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .child(
-                    div()
-                        .flex()
-                        .flex_1()
-                        .items_center()
-                        .justify_center()
-                        .text_size(px(15.0))
-                        .text_color(rgb(palette::on_surface_variant()))
-                        .child("Loading…"),
-                )
-                .into_any_element();
+            return self.page_state_view(page, "Loading…".into(), 15.0);
         }
         if let Some(error) = &page.error {
-            return div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .child(
-                    div()
-                        .flex()
-                        .flex_1()
-                        .items_center()
-                        .justify_center()
-                        .text_size(px(13.0))
-                        .text_color(rgb(palette::on_surface_variant()))
-                        .child(error.clone()),
-                )
-                .into_any_element();
+            return self.page_state_view(page, error.clone().into(), 13.0);
         }
 
         let count = page.rows.len();
         if count == 0 {
-            return div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .child(
-                    div()
-                        .flex()
-                        .flex_1()
-                        .items_center()
-                        .justify_center()
-                        .text_size(px(15.0))
-                        .text_color(rgb(palette::on_surface_variant()))
-                        .child(profile.empty_text),
-                )
-                .into_any_element();
+            // Artist pages name the active sub-scope and downloaded filter; every
+            // other page kind keeps its static profile copy.
+            let message = match page.artist_view {
+                Some(view) => page_profile::artist_empty_text(
+                    view,
+                    page_profile::artist_downloaded_only(self.connection_offline, view),
+                ),
+                None => profile.empty_text,
+            };
+            return self.page_state_view(page, message.into(), 15.0);
         }
 
         let render_cover = |side: f32| -> gpui::AnyElement {
@@ -190,6 +157,101 @@ impl AppRoot {
         }
     }
 
+    /// A page's centered status block (`loading`, `error`, empty rows). Artist
+    /// pages keep the filter strip visible above it so a failed or
+    /// downloaded-empty view still shows the `Shift-J/K` sub-scope and
+    /// `Shift-H/L` order hints; every other page kind paints exactly the same
+    /// element it did before the strip existed.
+    fn page_state_view(
+        &self,
+        page: &PageState,
+        message: gpui::SharedString,
+        text_size: f32,
+    ) -> gpui::AnyElement {
+        let is_artist = page.descriptor.kind == PageKind::Artist;
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .when(is_artist, |this| this.child(self.artist_filter_bar(page)))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(text_size))
+                    .text_color(rgb(palette::on_surface_variant()))
+                    .child(message),
+            )
+            .into_any_element()
+    }
+
+    /// The artist page's filter/order strip, mirroring the main library strip
+    /// (`views/library.rs::list`): the active sub-scope (`Shift-J/K`), the
+    /// offline badge, the selection count and the order pill (`Shift-H/L`).
+    fn artist_filter_bar(&self, page: &PageState) -> impl IntoElement {
+        let labels = page_profile::artist_filter_labels(page.artist_view.unwrap_or_default());
+        let selection_count = self.page_selection_data(false).len();
+        let offline = self.connection_offline;
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_3()
+            .w_full()
+            .h(px(72.0))
+            .px_2()
+            .child(
+                div()
+                    .text_size(px(26.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(labels.scope),
+            )
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(rgb(palette::on_surface_variant()))
+                    .child(labels.scope_hint),
+            )
+            .when(offline, |this| {
+                this.child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .rounded_full()
+                        .bg(rgb(palette::tertiary_container()))
+                        .text_size(px(11.0))
+                        .text_color(rgb(palette::on_tertiary_container()))
+                        .child("Offline · downloads only"),
+                )
+            })
+            .child(div().flex_1())
+            .child(icon(
+                "outline-shuffle.svg",
+                14.0,
+                palette::on_surface_variant(),
+            ))
+            .child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(rgb(palette::on_surface_variant()))
+                    .child(labels.order),
+            )
+            .when(selection_count > 0, |this| {
+                this.child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .rounded_full()
+                        .bg(rgb(palette::primary()))
+                        .text_size(px(11.0))
+                        .text_color(rgb(palette::on_primary()))
+                        .child(selection_count.to_string()),
+                )
+            })
+    }
+
     /// The one page row list. Stacked and split modes only change its parent;
     /// the uniform list id, scroll handle and row builder stay identical.
     fn page_rows(
@@ -200,7 +262,7 @@ impl AppRoot {
     ) -> impl IntoElement {
         let count = self.page.as_ref().map_or(0, state::PageState::display_len);
         let scroll = self.page_scroll_modal.handle.clone();
-        uniform_list(
+        let list = uniform_list(
             "page-rows",
             count,
             cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
@@ -382,6 +444,25 @@ impl AppRoot {
         .on_scroll_wheel(cx.listener(|this, _, _, _| {
             this.page_scroll_modal.on_wheel();
         }))
-        .track_scroll(scroll)
+        .track_scroll(scroll);
+
+        let Some(page) = self.page.as_ref() else {
+            return list.into_any_element();
+        };
+        if page.descriptor.kind != PageKind::Artist {
+            return list.into_any_element();
+        }
+        // Artist pages paint the filter strip above the row list. The list keeps
+        // `.flex_1().min_h_0()` inside a full-height column, so the scroll
+        // handle measures exactly the list viewport: the strip height is not
+        // part of it.
+        div()
+            .flex()
+            .flex_col()
+            .h_full()
+            .w_full()
+            .child(self.artist_filter_bar(page))
+            .child(list.flex_1().min_h_0())
+            .into_any_element()
     }
 }

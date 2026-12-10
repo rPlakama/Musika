@@ -58,8 +58,8 @@ server resolves the account name through `tokenInfo`.
 | `Ctrl-V` | Paste text into the focused search field |
 | `Enter` | Open/play the row, confirm, or use the focused control |
 | `Tab` / `Shift-Tab` | Walk panes, header stops and status-bar actions |
-| `Shift-J` / `Shift-K` | Next / previous library scope (Albums, Songs, Artists, Playlists) |
-| `Shift-L` / `Shift-H` | Next / previous list ordering |
+| `Shift-J` / `Shift-K` | Next / previous library scope (Albums, Songs, Artists, Playlists); on an artist page, cycle the sub-scope Albums ↔ Songs |
+| `Shift-L` / `Shift-H` | Next / previous list ordering; on an artist page, the active sub-scope's ordering |
 | `Ctrl-E` | Cycle Equalizer APO-style EQ profiles from `~/.config/musika/eqs` through OFF |
 | `Ctrl-,` | Open/close the playback settings overlay (`j/k`, Enter, Esc) |
 | `/` | In-surface line search |
@@ -71,10 +71,14 @@ server resolves the account name through `tokenInfo`.
 The **Downloaded** order is a filter as well as an order: Albums and Songs
 cycle Artist → Name → Year → Recent → Downloaded, Artists cycle Name → Albums
 → Downloaded, and Playlists cycle Name → Downloaded. It lists only local
-downloads. When the core's 5 s server ping fails, every scope serves that
-downloaded catalog (the top bar reads **Offline**) and an undownloaded remote
-row stops playback with “Unable to play track, server unavailable”; the first
-successful ping restores the full library, without a toast.
+downloads. The artist page offers it in both sub-scopes (Albums: Year → Name →
+Recent → Downloaded; Songs: Album → Name → Year → Recent → Downloaded). When
+the core's 5 s server ping fails, every scope serves that downloaded catalog
+(the top bar reads **Offline**) and an undownloaded remote row stops playback
+with “Unable to play track, server unavailable”; the first successful ping
+restores the full library, without a toast. The artist page takes the same
+path: offline it filters both sub-scopes to downloads and its filter strip
+shows the **Offline · downloads only** badge.
 
 Visual selections are also addressable from the command line and the IPC
 socket: `: playlist add selected; "Rated R Mix"` appends every selected row to
@@ -96,8 +100,16 @@ On album and artist pages, `Tab` cycles the page header stops. `?`, or Enter/cli
 on the inline description, opens the shared full-window description reader:
 `j`/`k` scroll it a line at a time, `Ctrl-D`/`Ctrl-U` and `PageDown`/`PageUp`
 page it, `g g`/`G` jump to the start/end, and `Esc`/`q` closes it. The wheel
-scrolls it too. On an artist page, `Shift-J`/`Shift-K` switches between the
-album wall and the artist's full track list.
+scrolls it too.
+
+On an artist page, the filter strip above the list names the active sub-scope
+and order. `Shift-J`/`Shift-K` cycle the sub-scope: **Albums** (the discography
+wall) and **Songs** (the artist's full track list). `Shift-H`/`Shift-L` cycle
+the order of the active sub-scope — **Albums**: Year → Name → Recent →
+Downloaded; **Songs**: Album → Name → Year → Recent → Downloaded. The strip
+keeps the **Downloaded** filter and the **Offline** state visible even when the
+filtered list is empty, so `Shift-H`/`Shift-L` (order) or `Shift-J`/`Shift-K`
+(sub-scope) can always move you back out of an empty view.
 
 ## Queue drawer
 

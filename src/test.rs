@@ -27,6 +27,10 @@
 
 mod common;
 
+/// Full-DB artist page payload tests; the fixture is shared with the GPUI
+/// `PageState` install test, so the module is crate-visible under `cfg(test)`.
+pub(crate) mod artist_page;
+
 use sqlx::sqlite::SqlitePool;
 
 async fn memory_pool(migrations: impl Into<Option<sqlx::migrate::Migrator>>) -> SqlitePool {

@@ -1,6 +1,51 @@
 //! One PageEntry scheme: kind differences are profile variables, not copies.
 
+use crate::model::{ArtistScope, ArtistView};
 use crate::ui::state::{PageDescriptor, PageKind, Row, RowKind};
+
+/// The muted cycle hint the filter strips paint next to their scope title.
+const FILTER_CYCLE_HINT: &str = "(Shift-J/K) cycle filter";
+
+/// Whether an artist page view paints only the downloaded catalog: offline mode
+/// filters every ordering, while the `Downloaded` ordering filters by itself
+/// even while online (the same predicate the backend payload applies).
+pub fn artist_downloaded_only(offline: bool, view: ArtistView) -> bool {
+    offline || crate::library::is_downloaded_order(view.order_label())
+}
+
+/// The empty-list copy for an artist page. Naming the filter keeps an empty
+/// downloaded/offline view from reading like an artist with no releases, so the
+/// user can tell that `Shift-H/L` or `Shift-J/K` can bring rows back.
+pub fn artist_empty_text(view: ArtistView, downloaded_only: bool) -> &'static str {
+    match (view.scope, downloaded_only) {
+        (ArtistScope::Albums, false) => "No albums by this artist",
+        (ArtistScope::Albums, true) => "No downloaded albums by this artist",
+        (ArtistScope::Songs, false) => "No songs by this artist",
+        (ArtistScope::Songs, true) => "No downloaded songs by this artist",
+    }
+}
+
+/// The text of an artist page's filter strip (`views/page.rs`), kept pure so the
+/// sub-scope titles and order vocabularies live in one place instead of string
+/// literals inside the render shell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtistFilterLabels {
+    /// The active sub-scope title (`Albums` / `Songs`).
+    pub scope: &'static str,
+    /// The muted cycle hint under the title.
+    pub scope_hint: &'static str,
+    /// The order pill text (`Shift-H / Shift-L  /  {order}`).
+    pub order: String,
+}
+
+/// The labels the artist filter strip paints for `view`.
+pub fn artist_filter_labels(view: ArtistView) -> ArtistFilterLabels {
+    ArtistFilterLabels {
+        scope: view.scope.label(),
+        scope_hint: FILTER_CYCLE_HINT,
+        order: format!("Shift-H / Shift-L  /  {}", view.order_label()),
+    }
+}
 
 /// Shape knobs shared by every list row. A surface/model supplies the data;
 /// flags decide which cells are materialized.
@@ -95,7 +140,7 @@ impl PageProfile {
                     show_length: true,
                     compact: true,
                 },
-                empty_text: "No albums by this artist",
+                empty_text: artist_empty_text(ArtistView::default(), false),
             },
             PageKind::Playlist => Self {
                 kind: PageKind::Playlist,

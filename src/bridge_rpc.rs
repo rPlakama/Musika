@@ -105,6 +105,13 @@ macro_rules! for_each_bridge_rpc {
             quick_favorite(kind: String, id: String, on: bool),
             quick_rate(kind: String, id: String, level: u8),
             quick_download(kind: String, id: String, on: bool),
+            quick_selection_range(
+                scope: $crate::model::Scope,
+                order: usize,
+                start: usize,
+                count: usize,
+                verb: $crate::bridge::BulkQuickVerb
+            ),
             quick_go_album(song_id: String),
             quick_go_artist(album_id: String),
             quick_play_playlist(id: String, start: usize),

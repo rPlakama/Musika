@@ -2,7 +2,9 @@
 
 use super::*;
 
-use crate::model::RowKind;
+use anyhow::Context as _;
+
+use crate::model::{Row, RowKind};
 
 impl Bridge {
     pub fn quick_favorite(&self, kind: String, id: String, on: bool) {
@@ -17,51 +19,7 @@ impl Bridge {
                 )));
                 return;
             };
-            let result = async {
-                let client = crate::session::client(&dbs).await?;
-                if on {
-                    match row_kind {
-                        RowKind::Song => client.star(&[id.as_str()], &[], &[]).await,
-                        RowKind::Album => client.star(&[], &[id.as_str()], &[]).await,
-                        RowKind::Artist | RowKind::Playlist => {
-                            client.star(&[], &[], &[id.as_str()]).await
-                        }
-                    }
-                } else {
-                    match row_kind {
-                        RowKind::Song => client.unstar(&[id.as_str()], &[], &[]).await,
-                        RowKind::Album => client.unstar(&[], &[id.as_str()], &[]).await,
-                        RowKind::Artist | RowKind::Playlist => {
-                            client.unstar(&[], &[], &[id.as_str()]).await
-                        }
-                    }
-                }
-            };
-            if let Err(err) = result.await {
-                _ = tx.send(Event::Error(format!(
-                    "Could not update the favourite: {err:#}"
-                )));
-                return;
-            }
-            let local = match row_kind {
-                RowKind::Song => crate::library::set_song_starred(&dbs.library, &id, on).await,
-                RowKind::Album => crate::library::set_album_starred(&dbs.library, &id, on).await,
-                RowKind::Artist | RowKind::Playlist => {
-                    crate::artist_user::set_starred(&dbs.artist_user, &id, on).await
-                }
-            };
-            if let Err(err) = local {
-                _ = tx.send(Event::Error(format!(
-                    "Could not save the favourite: {err:#}"
-                )));
-                return;
-            }
-            _ = tx.send(Event::RowsPatched {
-                kind: row_kind,
-                id,
-                starred: Some(on),
-                rating: None,
-            });
+            quick_favorite_ids(&dbs, &tx, row_kind, std::slice::from_ref(&id), on).await;
         });
     }
 
@@ -109,114 +67,11 @@ impl Bridge {
         let tx = self.tx.clone();
         crate::app::runtime().spawn(async move {
             let Some(dbs) = crate::app::dbs() else { return };
-            _ = tx.send(Event::DownloadStarted {
-                kind: kind.clone(),
-                id: id.clone(),
-                on,
-            });
+            // One settle for this row: the shared item body only emits the
+            // optimistic start and the media/ledger work.
             let _settled = DownloadSettledGuard::new(tx.clone());
-            let row_kind = RowKind::from_api_kind(&kind);
-            if !on {
-                let result = if row_kind == Some(RowKind::Album) {
-                    crate::media_actions::album_container_off(&dbs, &id).await;
-                    let songs = crate::library::album_song_ids(&dbs.library, &id)
-                        .await
-                        .unwrap_or_default();
-                    let mut first_err = None;
-                    for song in &songs {
-                        if let Err(err) = crate::download::unmark(&dbs.download, song).await
-                            && first_err.is_none()
-                        {
-                            first_err = Some(err);
-                        }
-                    }
-                    if !songs.is_empty()
-                        && let Err(err) = crate::media::remove_songs_media(&dbs.media, &songs).await
-                        && first_err.is_none()
-                    {
-                        first_err = Some(err);
-                    }
-                    match first_err {
-                        Some(err) => Err(err),
-                        None => Ok(()),
-                    }
-                } else if row_kind == Some(RowKind::Song) {
-                    let unmark = crate::download::unmark(&dbs.download, &id).await;
-                    let media =
-                        crate::media::remove_songs_media(&dbs.media, std::slice::from_ref(&id))
-                            .await;
-                    match (unmark, media) {
-                        (Err(err), _) | (_, Err(err)) => Err(err),
-                        _ => Ok(()),
-                    }
-                } else {
-                    Ok(())
-                };
-                if let Err(err) = result {
-                    _ = tx.send(Event::Error(format!("Could not remove download: {err:#}")));
-                }
-                return;
-            }
-            let songs = if row_kind == Some(RowKind::Song) {
-                vec![id.clone()]
-            } else if row_kind == Some(RowKind::Album) {
-                crate::library::album_song_ids_of(&dbs.library, std::slice::from_ref(&id))
-                    .await
-                    .ok()
-                    .and_then(|mut map| map.remove(&id))
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
-            if songs.is_empty() {
-                _ = tx.send(Event::Error(
-                    "No songs to download for this item".to_string(),
-                ));
-                return;
-            }
-            if row_kind == Some(RowKind::Song) {
-                if let Err(err) = crate::media_actions::download_one(&dbs, &id).await {
-                    _ = tx.send(Event::Error(format!("Download failed: {err:#}")));
-                }
-                return;
-            }
-            let rule_id = if row_kind == Some(RowKind::Album) {
-                crate::media::set_rule(&dbs.media, "album", &id).await.ok()
-            } else {
-                None
-            };
-            let worker = dbs.clone();
-            let rule = rule_id.clone();
-            let mut failed = 0usize;
-            let mut first_err: Option<String> = None;
-            crate::fanout::for_each_windowed(
-                &songs,
-                crate::playback_settings::current().download_window(),
-                move |song| {
-                    let dbs = worker.clone();
-                    let rule = rule.clone();
-                    async move {
-                        if let Some(rule_id) = rule.as_deref() {
-                            _ = crate::download::mark_queued(&dbs.download, &song, Some(rule_id))
-                                .await;
-                        }
-                        crate::media_actions::download_one(&dbs, &song).await
-                    }
-                },
-                |_song, result| {
-                    if let Err(err) = result {
-                        failed += 1;
-                        if first_err.is_none() {
-                            first_err = Some(format!("{err:#}"));
-                        }
-                    }
-                },
-            )
-            .await;
-            if let Some(first_err) = first_err {
-                _ = tx.send(Event::Error(format!(
-                    "{failed} track download(s) failed: {first_err}"
-                )));
+            if let Err(err) = quick_download_item(&dbs, &tx, &kind, &id, on).await {
+                _ = tx.send(Event::Error(format!("{err:#}")));
             }
         });
     }
@@ -366,5 +221,590 @@ impl Bridge {
             .await;
             emit_queue(&tx, result, 0, "Could not shuffle the artist");
         });
+    }
+}
+
+// ---------------------------------------------------------------------------
+// AltArm Segment 4: whole-section bulk actions (`quick_selection_range`).
+//
+// The UI can paint a library section larger than its live row window. A bulk
+// quick action over such a section cannot resolve every id UI-side, so the
+// exact `(scope, order, start, count)` span of the section travels to the core:
+// the same window reader that paints the library resolves the rows here and the
+// verb is applied to all of them (still one batched request per verb).
+// ---------------------------------------------------------------------------
+
+/// The item kind a library scope paints. Playlists are always loaded whole into
+/// the UI window (and their order comes from the playlist database, not the row
+/// window reader), so they never reach the range reader.
+///
+/// The mapping names the canonical [`crate::model::ItemKind`] and reuses
+/// [`RowKind::from_item_kind`] so the row vocabulary stays single-sourced.
+fn scope_row_kind(scope: crate::model::Scope) -> Option<RowKind> {
+    use crate::model::{ItemKind, Scope};
+    let item_kind = match scope {
+        Scope::Albums => ItemKind::Album,
+        Scope::Songs => ItemKind::Song,
+        Scope::Artists => ItemKind::Artist,
+        Scope::Playlists => return None,
+    };
+    RowKind::from_item_kind(item_kind)
+}
+
+/// Resolve the exact rows a windowed library surface paints for
+/// `start..start+count` in `order`, with the same ORDER BY and
+/// offline/downloaded filter as [`crate::rows::window`] uses for the painted
+/// library.
+///
+/// Exposed to the unit tests so the window/order matching can be asserted
+/// against a migrated fixture without a live session.
+pub(crate) async fn resolve_selection_rows(
+    dbs: &crate::db::Dbs,
+    scope: crate::model::Scope,
+    order: usize,
+    start: usize,
+    count: usize,
+    offline: bool,
+) -> anyhow::Result<Vec<Row>> {
+    if scope_row_kind(scope).is_none() {
+        anyhow::bail!(
+            "a bulk quick action cannot target the playlist scope: playlists are fully loaded in the UI"
+        );
+    }
+    if count == 0 {
+        anyhow::bail!("a bulk quick action needs at least one row");
+    }
+    crate::rows::window(
+        dbs,
+        scope.key(),
+        "",
+        &order_name(scope, order),
+        start,
+        count,
+        offline,
+    )
+    .await
+}
+
+/// Star/unstar a batch of rows: one server call per [`crate::cache::IN_BATCH`]
+/// chunk, then one local setter and one [`Event::RowsPatched`] per id. Shared
+/// by the single-row quick action and the whole-section range dispatch so both
+/// paths write the server, the local row cache and the UI overlay identically.
+pub(crate) async fn quick_favorite_ids(
+    dbs: &crate::db::Dbs,
+    tx: &UnboundedSender<Event>,
+    kind: RowKind,
+    ids: &[String],
+    on: bool,
+) {
+    let server = async {
+        let client = crate::session::client(dbs).await?;
+        for chunk in ids.chunks(crate::cache::IN_BATCH) {
+            let chunk: Vec<&str> = chunk.iter().map(String::as_str).collect();
+            let result = match (kind, on) {
+                (RowKind::Song, true) => client.star(&chunk, &[], &[]).await,
+                (RowKind::Album, true) => client.star(&[], &chunk, &[]).await,
+                (RowKind::Artist, true) => client.star(&[], &[], &chunk).await,
+                (RowKind::Song, false) => client.unstar(&chunk, &[], &[]).await,
+                (RowKind::Album, false) => client.unstar(&[], &chunk, &[]).await,
+                (RowKind::Artist, false) => client.unstar(&[], &[], &chunk).await,
+                (RowKind::Playlist, _) => Err(anyhow::anyhow!("playlists cannot be favourited")),
+            };
+            result?;
+        }
+        anyhow::Ok(())
+    }
+    .await;
+    if let Err(err) = server {
+        _ = tx.send(Event::Error(format!(
+            "Could not update the favourite: {err:#}"
+        )));
+        return;
+    }
+    let mut first_err = None;
+    for id in ids {
+        let local = match kind {
+            RowKind::Song => crate::library::set_song_starred(&dbs.library, id, on).await,
+            RowKind::Album => crate::library::set_album_starred(&dbs.library, id, on).await,
+            RowKind::Artist => crate::artist_user::set_starred(&dbs.artist_user, id, on).await,
+            // Rejected by the server phase above; the arm stays explicit so the
+            // local and server halves can never disagree about the kinds.
+            RowKind::Playlist => Ok(()),
+        };
+        match local {
+            Ok(()) => {
+                _ = tx.send(Event::RowsPatched {
+                    kind,
+                    id: id.clone(),
+                    starred: Some(on),
+                    rating: None,
+                });
+            }
+            Err(err) => {
+                first_err.get_or_insert(err);
+            }
+        }
+    }
+    if let Some(err) = first_err {
+        _ = tx.send(Event::Error(format!(
+            "Could not save the favourite: {err:#}"
+        )));
+    }
+}
+
+/// One row's download/removal work, shared by the single-row quick action and
+/// the whole-section range dispatch: emits the optimistic `DownloadStarted`
+/// marker and performs the media/ledger work, returning the first error.
+///
+/// The caller owns the [`DownloadSettledGuard`]: a range wraps its whole
+/// fan-out in one guard, so a large section settles once instead of once per
+/// row.
+pub(crate) async fn quick_download_item(
+    dbs: &crate::db::Dbs,
+    tx: &UnboundedSender<Event>,
+    kind: &str,
+    id: &str,
+    on: bool,
+) -> anyhow::Result<()> {
+    _ = tx.send(Event::DownloadStarted {
+        kind: kind.to_string(),
+        id: id.to_string(),
+        on,
+    });
+    let row_kind = RowKind::from_api_kind(kind);
+    if !on {
+        let result = if row_kind == Some(RowKind::Album) {
+            crate::media_actions::album_container_off(dbs, id).await;
+            let songs = crate::library::album_song_ids(&dbs.library, id)
+                .await
+                .unwrap_or_default();
+            let mut first_err = None;
+            for song in &songs {
+                if let Err(err) = crate::download::unmark(&dbs.download, song).await
+                    && first_err.is_none()
+                {
+                    first_err = Some(err);
+                }
+            }
+            if !songs.is_empty()
+                && let Err(err) = crate::media::remove_songs_media(&dbs.media, &songs).await
+                && first_err.is_none()
+            {
+                first_err = Some(err);
+            }
+            match first_err {
+                Some(err) => Err(err),
+                None => Ok(()),
+            }
+        } else if row_kind == Some(RowKind::Song) {
+            let unmark = crate::download::unmark(&dbs.download, id).await;
+            let media =
+                crate::media::remove_songs_media(&dbs.media, std::slice::from_ref(&id.to_string()))
+                    .await;
+            match (unmark, media) {
+                (Err(err), _) | (_, Err(err)) => Err(err),
+                _ => Ok(()),
+            }
+        } else {
+            Ok(())
+        };
+        return result.context("Could not remove download");
+    }
+    let songs = if row_kind == Some(RowKind::Song) {
+        vec![id.to_string()]
+    } else if row_kind == Some(RowKind::Album) {
+        crate::library::album_song_ids_of(&dbs.library, std::slice::from_ref(&id.to_string()))
+            .await
+            .ok()
+            .and_then(|mut map| map.remove(id))
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    if songs.is_empty() {
+        return Err(anyhow::anyhow!("No songs to download for this item"));
+    }
+    if row_kind == Some(RowKind::Song) {
+        crate::media_actions::download_one(dbs, id)
+            .await
+            .context("Download failed")?;
+        return Ok(());
+    }
+    let rule_id = if row_kind == Some(RowKind::Album) {
+        crate::media::set_rule(&dbs.media, "album", id).await.ok()
+    } else {
+        None
+    };
+    let worker = dbs.clone();
+    let rule = rule_id.clone();
+    let mut failed = 0usize;
+    let mut first_err: Option<String> = None;
+    crate::fanout::for_each_windowed(
+        &songs,
+        crate::playback_settings::current().download_window(),
+        move |song| {
+            let dbs = worker.clone();
+            let rule = rule.clone();
+            async move {
+                if let Some(rule_id) = rule.as_deref() {
+                    _ = crate::download::mark_queued(&dbs.download, &song, Some(rule_id)).await;
+                }
+                crate::media_actions::download_one(&dbs, &song).await
+            }
+        },
+        |_song, result| {
+            if let Err(err) = result {
+                failed += 1;
+                if first_err.is_none() {
+                    first_err = Some(format!("{err:#}"));
+                }
+            }
+        },
+    )
+    .await;
+    match first_err {
+        Some(first_err) => Err(anyhow::anyhow!(
+            "{failed} track download(s) failed: {first_err}"
+        )),
+        None => Ok(()),
+    }
+}
+
+/// Download half of a whole-section range action: the shared per-row body,
+/// fanned out with the configured download window so a huge section never
+/// spawns unbounded work, and one aggregate error summary at most.
+async fn quick_download_range(
+    dbs: &crate::db::Dbs,
+    tx: &UnboundedSender<Event>,
+    kind: RowKind,
+    ids: &[String],
+    on: bool,
+) {
+    let _settled = DownloadSettledGuard::new(tx.clone());
+    let kind_label = kind.api_kind();
+    let worker = dbs.clone();
+    let sender = tx.clone();
+    let mut failed = 0usize;
+    let mut first_err: Option<String> = None;
+    crate::fanout::for_each_windowed(
+        ids,
+        crate::playback_settings::current().download_window(),
+        move |id| {
+            let dbs = worker.clone();
+            let tx = sender.clone();
+            async move { quick_download_item(&dbs, &tx, kind_label, &id, on).await }
+        },
+        |_id, result| {
+            if let Err(err) = result {
+                failed += 1;
+                if first_err.is_none() {
+                    first_err = Some(format!("{err:#}"));
+                }
+            }
+        },
+    )
+    .await;
+    if let Some(first_err) = first_err {
+        _ = tx.send(Event::Error(format!(
+            "{failed} item download(s) failed: {first_err}"
+        )));
+    }
+}
+
+/// Core half of a whole-section bulk quick action: the rows were resolved from
+/// the live paint order, now apply the verb to every one of them.
+async fn dispatch_selection_range(
+    dbs: &crate::db::Dbs,
+    tx: &UnboundedSender<Event>,
+    kind: RowKind,
+    rows: &[Row],
+    verb: BulkQuickVerb,
+    offline: bool,
+) {
+    let ids: Vec<String> = rows.iter().map(|row| row.item.id.clone()).collect();
+    if ids.is_empty() {
+        return;
+    }
+    match verb {
+        BulkQuickVerb::AddToQueue => {
+            let queued = crate::queue::quick_tracks_many(dbs, kind.api_kind(), &ids, offline).await;
+            match queued {
+                Ok(tracks) => {
+                    // A single append reply must never carry an unbounded queue
+                    // body: reuse the bounded queue chunk size, first chunk
+                    // through the shared emit helper.
+                    for chunk in tracks.chunks(crate::ipc_protocol::QUEUE_CHUNK_ROWS) {
+                        emit_append(tx, Ok(chunk.to_vec()), "Could not add to queue");
+                    }
+                }
+                Err(err) => {
+                    _ = tx.send(Event::Error(format!("Could not add to queue: {err:#}")));
+                }
+            }
+        }
+        BulkQuickVerb::Favorite { on } => quick_favorite_ids(dbs, tx, kind, &ids, on).await,
+        BulkQuickVerb::Download { on } => match kind {
+            // Artist downloads run through the single-row `download_artist`
+            // container policy, which this segment's write scope cannot share
+            // as a free helper; the UI keeps artist ranges on its per-id path
+            // (see its bulk-verb conversion), so reject defensively instead of
+            // silently expanding a discography with the wrong policy.
+            RowKind::Artist => {
+                _ = tx.send(Event::Error(
+                    "Could not download the selection: download artists individually".to_string(),
+                ));
+            }
+            RowKind::Song | RowKind::Album => {
+                quick_download_range(dbs, tx, kind, &ids, on).await;
+            }
+            // Rejected when the rows were resolved; the arm stays explicit so
+            // every row kind states whether it has a download path.
+            RowKind::Playlist => {}
+        },
+    }
+}
+
+impl Bridge {
+    /// Apply one quick action to every row of a whole library section
+    /// (`start..start+count` in `order`). The core resolves the exact ids from
+    /// the same order/filter the library paints, so a virtualized section the
+    /// UI never loaded completely still gets every row (AltArm Segment 4).
+    pub fn quick_selection_range(
+        &self,
+        scope: crate::model::Scope,
+        order: usize,
+        start: usize,
+        count: usize,
+        verb: BulkQuickVerb,
+    ) {
+        let tx = self.tx.clone();
+        let offline = self.offline();
+        crate::app::runtime().spawn(async move {
+            let Some(dbs) = crate::app::dbs() else { return };
+            let rows = match resolve_selection_rows(&dbs, scope, order, start, count, offline).await
+            {
+                Ok(rows) => rows,
+                Err(err) => {
+                    _ = tx.send(Event::Error(format!(
+                        "Could not resolve the selected section: {err:#}"
+                    )));
+                    return;
+                }
+            };
+            let Some(kind) = scope_row_kind(scope) else {
+                return;
+            };
+            dispatch_selection_range(&dbs, &tx, kind, &rows, verb, offline).await;
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::str::FromStr as _;
+
+    use super::*;
+
+    /// A migrated in-memory `library.db` (the artists/albums/songs the window
+    /// readers paint). Mirrors the fixture style of `src/bridge/page.rs`.
+    async fn library_pool() -> sqlx::SqlitePool {
+        let options = sqlx::sqlite::SqliteConnectOptions::from_str("sqlite::memory:")
+            .expect("memory database url");
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect_with(options)
+            .await
+            .expect("memory pool");
+        sqlx::migrate!("./migrations_library")
+            .run(&pool)
+            .await
+            .expect("library migrations");
+        pool
+    }
+
+    /// Every [`crate::db::Dbs`] surface on one migrated library pool. The
+    /// fixtures carry no cover ids, so the cover maps stay empty and never
+    /// touch the media schema.
+    fn dbs_on(pool: &sqlx::SqlitePool) -> crate::db::Dbs {
+        crate::db::Dbs {
+            credentials: pool.clone(),
+            library: pool.clone(),
+            sync: pool.clone(),
+            search: pool.clone(),
+            covers: pool.clone(),
+            media: pool.clone(),
+            lyrics: pool.clone(),
+            colors: pool.clone(),
+            status: pool.clone(),
+            artist_user: pool.clone(),
+            download: pool.clone(),
+            playlist: pool.clone(),
+        }
+    }
+
+    /// Four artists, albums and songs whose names sort the same way (Alpha,
+    /// Aurora, Bravo, Charlie), so the painted order of every scope is
+    /// predictable. Every artist owns an album so the artist list (which only
+    /// lists artists that have albums) shows all four.
+    async fn seed(pool: &sqlx::SqlitePool) {
+        for (id, name, album_id) in [
+            ("ar1", "Alpha", "al1"),
+            ("ar2", "Aurora", "al2"),
+            ("ar3", "Bravo", "al3"),
+            ("ar4", "Charlie", "al4"),
+        ] {
+            sqlx::query("INSERT INTO artists (id, name, album_count) VALUES (?1, ?2, 1)")
+                .bind(id)
+                .bind(name)
+                .execute(pool)
+                .await
+                .expect("insert artist");
+            sqlx::query(
+                "INSERT INTO albums (id, artist_id, name, artist, song_count)
+                 VALUES (?1, ?2, ?3, ?4, 1)",
+            )
+            .bind(album_id)
+            .bind(id)
+            .bind(format!("{name} Album"))
+            .bind(name)
+            .execute(pool)
+            .await
+            .expect("insert album");
+        }
+        for (id, title, track) in [
+            ("s1", "Alpha Song", 1),
+            ("s2", "Aurora Song", 2),
+            ("s3", "Bravo Song", 3),
+            ("s4", "Charlie Song", 4),
+        ] {
+            sqlx::query(
+                "INSERT INTO songs (id, album_id, artist_id, title, album, artist, track, duration)
+                 VALUES (?1, 'al1', 'ar1', ?2, 'Alpha Album', 'Alpha', ?3, 180)",
+            )
+            .bind(id)
+            .bind(title)
+            .bind(track)
+            .execute(pool)
+            .await
+            .expect("insert song");
+        }
+    }
+
+    fn row_ids(rows: &[Row]) -> Vec<&str> {
+        rows.iter().map(|row| row.id.as_str()).collect()
+    }
+
+    fn row_kinds(rows: &[Row]) -> Vec<RowKind> {
+        rows.iter().map(|row| row.kind).collect()
+    }
+
+    /// The range reader resolves exactly the painted window for every windowed
+    /// library scope (same ORDER BY as the row window).
+    #[tokio::test]
+    async fn resolve_selection_rows_reads_the_painted_window_for_each_scope() {
+        let pool = library_pool().await;
+        seed(&pool).await;
+        let dbs = dbs_on(&pool);
+
+        // Albums → Name (order index 1) is alphabetical by title.
+        let albums = resolve_selection_rows(&dbs, crate::model::Scope::Albums, 1, 1, 2, false)
+            .await
+            .expect("album window");
+        assert_eq!(row_ids(&albums), vec!["al2", "al3"]);
+        assert_eq!(row_kinds(&albums), vec![RowKind::Album; 2]);
+
+        // Songs → Name (order index 1) is alphabetical by title.
+        let songs = resolve_selection_rows(&dbs, crate::model::Scope::Songs, 1, 2, 2, false)
+            .await
+            .expect("song window");
+        assert_eq!(row_ids(&songs), vec!["s3", "s4"]);
+        assert_eq!(row_kinds(&songs), vec![RowKind::Song; 2]);
+
+        // Artists → Name (order index 0) is alphabetical by name.
+        let artists = resolve_selection_rows(&dbs, crate::model::Scope::Artists, 0, 1, 2, false)
+            .await
+            .expect("artist window");
+        assert_eq!(row_ids(&artists), vec!["ar2", "ar3"]);
+        assert_eq!(row_kinds(&artists), vec![RowKind::Artist; 2]);
+    }
+
+    /// A whole-section request resolves every row of its painted section span,
+    /// which is what lets the range path cover rows the UI never loaded.
+    #[tokio::test]
+    async fn resolve_selection_rows_covers_a_whole_painted_section() {
+        let pool = library_pool().await;
+        seed(&pool).await;
+        let dbs = dbs_on(&pool);
+        let order = 1; // Name
+        let painted =
+            resolve_selection_rows(&dbs, crate::model::Scope::Albums, order, 0, 16, false)
+                .await
+                .expect("full album window");
+        let surface = crate::rows::count_and_sections(&dbs, "albums", "", "Name", false)
+            .await
+            .expect("album sections");
+        assert_eq!(surface.total, painted.len());
+        assert_eq!(
+            surface
+                .sections
+                .iter()
+                .map(|section| (section.label.as_str(), section.count))
+                .collect::<Vec<_>>(),
+            vec![("A", 2), ("B", 1), ("C", 1)],
+        );
+        let mut start = 0usize;
+        for section in &surface.sections {
+            let rows = resolve_selection_rows(
+                &dbs,
+                crate::model::Scope::Albums,
+                order,
+                section.data_start,
+                section.count,
+                false,
+            )
+            .await
+            .expect("section window");
+            assert_eq!(
+                row_ids(&rows),
+                row_ids(&painted[start..start + section.count]),
+                "section {:?} must resolve its own painted span",
+                section.label
+            );
+            start += section.count;
+        }
+        assert_eq!(start, painted.len());
+    }
+
+    /// Playlists are fully loaded in the UI, so a server-side range would be a
+    /// second, divergent reader for them; the resolver rejects the scope
+    /// instead. An empty range is rejected before the reader runs.
+    #[tokio::test]
+    async fn resolve_selection_rows_rejects_playlists_and_empty_ranges() {
+        let pool = library_pool().await;
+        seed(&pool).await;
+        let dbs = dbs_on(&pool);
+
+        let playlists =
+            resolve_selection_rows(&dbs, crate::model::Scope::Playlists, 0, 0, 4, false)
+                .await
+                .expect_err("playlists must never be range-resolved");
+        assert!(
+            format!("{playlists:#}").contains("playlist"),
+            "unexpected rejection: {playlists:#}"
+        );
+
+        assert!(
+            resolve_selection_rows(&dbs, crate::model::Scope::Albums, 1, 0, 0, false)
+                .await
+                .is_err(),
+            "an empty range is invalid"
+        );
+
+        // A window past the catalog end is empty, not an error: the library may
+        // have shrunk between the Alt hold and its release.
+        let empty = resolve_selection_rows(&dbs, crate::model::Scope::Albums, 1, 10, 4, false)
+            .await
+            .expect("past-the-end window");
+        assert!(empty.is_empty());
     }
 }

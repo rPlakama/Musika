@@ -1580,13 +1580,70 @@ fn modest_section_prefetch_range(
     (!rows.covers(data_start, end)).then_some((data_start, end))
 }
 
+/// The whole-section range a live library visual selection covers, or `None`
+/// when the selection is not exactly one section's data span.
+///
+/// The backend range path (`quick_selection_range`) trusts this span, so it is
+/// proven from the live projection instead of inferred: both selection ends
+/// are item rows, the section owning the first one paints exactly that display
+/// span, and its data span matches the selected data span. A partial range, a
+/// folded section (its items collapse onto the header), leading/trailing rows
+/// outside every section, a gap between sections, or a projection that no
+/// longer matches the live row count all reject. Playlists are loaded whole in
+/// the UI, so they keep the per-id path.
+pub(in crate::ui) fn selection_section_range(
+    sections: &SectionIndex,
+    rows_count: usize,
+    scope: Scope,
+    order: usize,
+    selection_anchor: usize,
+    cursor: usize,
+) -> Option<SelectionRange> {
+    if !matches!(scope, Scope::Albums | Scope::Songs | Scope::Artists) {
+        return None;
+    }
+    // A projection that disagrees with the live row count cannot address the
+    // painted rows; never translate a stale one into a backend span.
+    if sections.data_len() != rows_count {
+        return None;
+    }
+    let first_disp = selection_anchor.min(cursor);
+    let last_disp = selection_anchor.max(cursor);
+    // Both ends of a whole-section selection are item rows: a folded section
+    // collapses its span onto the header, and every other range includes a
+    // header or a row outside the section.
+    let Some(DisplaySlot::Item(first_data)) = sections.display_to_slot(first_disp) else {
+        return None;
+    };
+    let Some(DisplaySlot::Item(last_data)) = sections.display_to_slot(last_disp) else {
+        return None;
+    };
+    let (section_idx, section) = sections.section_for_data(first_data)?;
+    if sections.section_display_endpoints(section_idx) != Some((first_disp, last_disp)) {
+        return None;
+    }
+    if section.data_start != first_data
+        || section.data_start.saturating_add(section.count) != last_data.saturating_add(1)
+    {
+        return None;
+    }
+    Some(SelectionRange {
+        scope,
+        order,
+        start: section.data_start,
+        count: section.count,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         AppRoot, cap_window, library_fold_key, marks_signature, modest_section_prefetch_range,
         needs_page_prune, open_page_reuses_current, page_fold_key, page_motion_key,
-        prune_page_emphases, remap_selection_anchor, remember_artist_view, window_requests,
+        prune_page_emphases, remap_selection_anchor, remember_artist_view, selection_section_range,
+        window_requests,
     };
+    use crate::model::{Section, SectionKind};
     use crate::ui::sections::SectionIndex;
     use crate::ui::state::{ArtistScope, ArtistView, Row, RowKind, RowWindow};
     use crate::ui::{LineSurface, PageDescriptor, PageKind, PageState, RowEmphasis, Scope, Travel};
@@ -2037,6 +2094,181 @@ mod tests {
         assert_eq!(
             modest_section_prefetch_range(&requested, Scope::Albums, 2, 5),
             Some((2, 6))
+        );
+    }
+
+    fn range_section(label: &str, data_start: usize, count: usize) -> Section {
+        Section {
+            label: label.to_string(),
+            kind: SectionKind::Letter,
+            data_start,
+            count,
+        }
+    }
+
+    /// A three-letter library, two data rows per section: the painted slots are
+    /// `header A, A1, A2, header B, B1, B2, header C, C1, C2`.
+    fn range_index() -> SectionIndex {
+        SectionIndex::new(
+            6,
+            vec![
+                range_section("A", 0, 2),
+                range_section("B", 2, 2),
+                range_section("C", 4, 2),
+            ],
+        )
+    }
+
+    #[test]
+    fn a_whole_section_selection_maps_to_its_exact_library_range() {
+        let sections = range_index();
+        // `SelectSection` anchors on the section's last painted item and parks
+        // the cursor on its first item; either order must resolve.
+        assert_eq!(
+            selection_section_range(&sections, 6, Scope::Albums, 1, 2, 1),
+            Some(crate::ui::SelectionRange {
+                scope: Scope::Albums,
+                order: 1,
+                start: 0,
+                count: 2,
+            })
+        );
+        assert_eq!(
+            selection_section_range(&sections, 6, Scope::Songs, 3, 1, 2),
+            Some(crate::ui::SelectionRange {
+                scope: Scope::Songs,
+                order: 3,
+                start: 0,
+                count: 2,
+            })
+        );
+        assert_eq!(
+            selection_section_range(&sections, 6, Scope::Artists, 0, 8, 7),
+            Some(crate::ui::SelectionRange {
+                scope: Scope::Artists,
+                order: 0,
+                start: 4,
+                count: 2,
+            })
+        );
+    }
+
+    #[test]
+    fn a_single_row_section_is_a_whole_section_range() {
+        let sections =
+            SectionIndex::new(2, vec![range_section("A", 0, 1), range_section("B", 1, 1)]);
+        assert_eq!(
+            selection_section_range(&sections, 2, Scope::Albums, 0, 3, 3),
+            Some(crate::ui::SelectionRange {
+                scope: Scope::Albums,
+                order: 0,
+                start: 1,
+                count: 1,
+            })
+        );
+    }
+
+    #[test]
+    fn a_partial_or_header_anchored_selection_is_not_a_section_range() {
+        let sections = range_index();
+        // One row shorter/longer than the section: the loaded per-row path and
+        // its honest "not loaded" toast stay in charge.
+        assert_eq!(
+            selection_section_range(&sections, 6, Scope::Albums, 0, 2, 2),
+            None
+        );
+        assert_eq!(
+            selection_section_range(&sections, 6, Scope::Albums, 0, 4, 1),
+            None
+        );
+        // A range that ends on a header is not a data span either.
+        assert_eq!(
+            selection_section_range(&sections, 6, Scope::Albums, 0, 3, 1),
+            None
+        );
+    }
+
+    #[test]
+    fn a_folded_section_is_not_a_section_range() {
+        let mut sections = range_index();
+        assert!(sections.set_folded(0, true));
+        // The folded section's items collapse onto its header, so its painted
+        // span has no item endpoints to range-resolve.
+        assert_eq!(
+            selection_section_range(&sections, 6, Scope::Albums, 0, 0, 0),
+            None
+        );
+        // Unfolding restores the exact span.
+        assert!(sections.set_folded(0, false));
+        assert_eq!(
+            selection_section_range(&sections, 6, Scope::Albums, 0, 2, 1),
+            Some(crate::ui::SelectionRange {
+                scope: Scope::Albums,
+                order: 0,
+                start: 0,
+                count: 2,
+            })
+        );
+    }
+
+    #[test]
+    fn rows_outside_a_section_or_inside_a_gap_are_not_a_section_range() {
+        // Leading/trailing unsectioned rows: only the section's own span
+        // qualifies, a range that also covers a loose row does not.
+        let trailing = SectionIndex::new(5, vec![range_section("B", 2, 2)]);
+        assert_eq!(
+            selection_section_range(&trailing, 5, Scope::Albums, 0, 3, 4),
+            Some(crate::ui::SelectionRange {
+                scope: Scope::Albums,
+                order: 0,
+                start: 2,
+                count: 2,
+            })
+        );
+        assert_eq!(
+            selection_section_range(&trailing, 5, Scope::Albums, 0, 1, 4),
+            None
+        );
+        assert_eq!(
+            selection_section_range(&trailing, 5, Scope::Albums, 0, 3, 5),
+            None
+        );
+
+        // A gap between two sections: neither the loose gap rows nor a range
+        // spanning two sections is one whole section.
+        let gapped = SectionIndex::new(8, vec![range_section("A", 0, 2), range_section("B", 4, 2)]);
+        assert_eq!(
+            selection_section_range(&gapped, 8, Scope::Albums, 0, 3, 4),
+            None
+        );
+        assert_eq!(
+            selection_section_range(&gapped, 8, Scope::Albums, 0, 1, 7),
+            None
+        );
+        assert_eq!(
+            selection_section_range(&gapped, 8, Scope::Albums, 0, 6, 7),
+            Some(crate::ui::SelectionRange {
+                scope: Scope::Albums,
+                order: 0,
+                start: 4,
+                count: 2,
+            })
+        );
+    }
+
+    #[test]
+    fn a_stale_projection_or_the_playlist_scope_is_never_range_resolved() {
+        let sections = range_index();
+        // `rows_count` disagrees with the projection: it cannot address the
+        // painted rows, so no backend span.
+        assert_eq!(
+            selection_section_range(&sections, 7, Scope::Albums, 0, 2, 1),
+            None
+        );
+        // Playlists are loaded whole in the UI and keep the per-id path.
+        assert_eq!(
+            selection_section_range(&sections, 6, Scope::Playlists, 0, 2, 1),
+            None
         );
     }
 }

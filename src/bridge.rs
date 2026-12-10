@@ -40,6 +40,22 @@ pub enum SyncMode {
     Repair,
 }
 
+/// One quick action applied to a whole library section (`quick_selection_range`).
+///
+/// The UI derives the section's `(scope, order, start, count)` span from the
+/// live projection and only forwards the verb: the core resolves the exact row
+/// ids from the same ORDER BY/offline filter the library paints, so a
+/// virtualized section never has to be loaded into the UI window first.
+///
+/// `on` follows the UI's quick verbs: it is the state the action leaves behind
+/// (`Favorite { on: true }` stars, `false` unstars).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum BulkQuickVerb {
+    AddToQueue,
+    Favorite { on: bool },
+    Download { on: bool },
+}
+
 /// Source file facts for the fullscreen/status top bars. `bit_rate` is the
 /// provider's kbps value; `size` lets the UI derive a rate when it is absent.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -509,6 +525,24 @@ mod serde_tests {
             let json = serde_json::to_string(&event).unwrap();
             let back: Event = serde_json::from_str(&json).unwrap();
             assert_eq!(serde_json::to_string(&back).unwrap(), json);
+        }
+    }
+
+    /// The range request's verb is a wire type: the macro-generated client and
+    /// dispatcher serialize it as a JSON argument, so every `on` state must
+    /// round-trip.
+    #[test]
+    fn bulk_quick_verbs_round_trip_json() {
+        for verb in [
+            BulkQuickVerb::AddToQueue,
+            BulkQuickVerb::Favorite { on: true },
+            BulkQuickVerb::Favorite { on: false },
+            BulkQuickVerb::Download { on: true },
+            BulkQuickVerb::Download { on: false },
+        ] {
+            let json = serde_json::to_string(&verb).unwrap();
+            let back: BulkQuickVerb = serde_json::from_str(&json).unwrap();
+            assert_eq!(back, verb);
         }
     }
 

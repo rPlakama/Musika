@@ -350,6 +350,18 @@ struct AltSectionTarget {
     count: usize,
 }
 
+/// The exact library window a whole-section visual selection covers. Carried on
+/// the Alt target so a bulk action over a virtualized section can be resolved
+/// in the core instead of acting on only the loaded row window (AltArm Segment
+/// 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct SelectionRange {
+    scope: Scope,
+    order: usize,
+    start: usize,
+    count: usize,
+}
+
 #[derive(Clone)]
 struct AltTarget {
     kind: RowKind,
@@ -363,6 +375,9 @@ struct AltTarget {
     selection: bool,
     /// Set when the board was armed on a section header instead of a row.
     section: Option<AltSectionTarget>,
+    /// Set when a visual selection covers exactly one whole library section:
+    /// the span a bulk quick action can resolve server-side.
+    range: Option<SelectionRange>,
     /// Rows a selection could not resolve because the virtual window has not
     /// loaded them. A bulk quick action reports them instead of silently
     /// truncating; Section verbs never read it.
@@ -393,6 +408,7 @@ impl AltTarget {
                 data_start: section.data_start,
                 count: section.count,
             }),
+            range: None,
             missing_rows: 0,
         }
     }

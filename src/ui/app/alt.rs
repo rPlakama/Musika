@@ -2,6 +2,9 @@
 
 use super::super::*;
 
+use super::navigation::selection_section_range;
+use crate::bridge::BulkQuickVerb;
+
 impl AppRoot {
     pub(in crate::ui) fn page_alt_menu(
         &self,
@@ -45,6 +48,7 @@ impl AppRoot {
                 ids: vec![page.id.to_string()],
                 selection: false,
                 section: None,
+                range: None,
                 missing_rows: 0,
             },
         ))
@@ -245,6 +249,7 @@ impl AppRoot {
         rows: Vec<Row>,
         cursor: usize,
         missing_rows: usize,
+        range: Option<SelectionRange>,
         anchor: (f32, f32),
     ) -> Option<(QuickMenu, AltTarget, (f32, f32))> {
         if rows.is_empty() {
@@ -264,6 +269,7 @@ impl AppRoot {
             ids,
             selection: true,
             section: None,
+            range,
             missing_rows,
         };
         Some((
@@ -390,6 +396,7 @@ impl AppRoot {
                     ids: vec![album_id],
                     selection: false,
                     section: None,
+                    range: None,
                     missing_rows: 0,
                 };
                 return Some((menu, target, self.fullscreen_anchor(FullscreenFocus::Cover)));
@@ -406,6 +413,7 @@ impl AppRoot {
                 ids: vec![track.id.clone()],
                 selection: false,
                 section: None,
+                range: None,
                 missing_rows: 0,
             };
             return Some((menu, target, self.fullscreen_anchor(FullscreenFocus::Title)));
@@ -430,6 +438,7 @@ impl AppRoot {
                         ids: Vec::new(),
                         selection: false,
                         section: None,
+                        range: None,
                         missing_rows: 0,
                     },
                     self.status_anchor(focus),
@@ -457,7 +466,7 @@ impl AppRoot {
                     .map(|row| (*row).clone())
                     .collect::<Vec<_>>();
                 if let Some(hit) =
-                    self.alt_selection_target(rows, cursor.saturating_sub(lo), 0, anchor)
+                    self.alt_selection_target(rows, cursor.saturating_sub(lo), 0, None, anchor)
                 {
                     return Some(hit);
                 }
@@ -491,6 +500,7 @@ impl AppRoot {
                         ids,
                         selection: true,
                         section: None,
+                        range: None,
                         missing_rows: 0,
                     };
                     return Some((
@@ -524,6 +534,7 @@ impl AppRoot {
                 ids: vec![track.id.clone()],
                 selection: false,
                 section: None,
+                range: None,
                 missing_rows: 0,
             };
             return Some((menu, target, self.queue_alt_anchor()));
@@ -543,6 +554,7 @@ impl AppRoot {
                     rows,
                     cursor,
                     0,
+                    None,
                     self.alt_scroll_anchor(
                         &self.page_scroll_modal,
                         page.display_cursor(),
@@ -592,12 +604,25 @@ impl AppRoot {
                     .collect();
                 // The virtual window only holds live bands: a large selection
                 // can span rows that were never fetched. Carry the shortfall so
-                // the bulk action reports it instead of silently truncating.
+                // the bulk action reports it instead of silently truncating,
+                // and prove whether the selection is exactly one live section
+                // so the core can resolve the whole span in one request.
                 let missing_rows = indices.len().saturating_sub(rows.len());
+                let range = self.view.list.selection.anchor().and_then(|anchor| {
+                    selection_section_range(
+                        &self.view.sections,
+                        self.view.rows.count,
+                        self.view.scope,
+                        self.view.order,
+                        anchor,
+                        self.view.list.cursor,
+                    )
+                });
                 if let Some(hit) = self.alt_selection_target(
                     rows,
                     cursor,
                     missing_rows,
+                    range,
                     self.alt_scroll_anchor(
                         &self.library_scroll,
                         self.view.display_cursor(),
@@ -817,6 +842,24 @@ impl AppRoot {
                 verb,
                 QuickVerb::Favorite { .. } | QuickVerb::AddToQueue | QuickVerb::Download { .. }
             );
+            // A whole-section selection whose rows the virtual window never
+            // loaded travels to the core as one range request. Returning here
+            // keeps the two paths exclusive, so no loaded row is ever applied
+            // twice (the per-id loop below is skipped entirely).
+            if target.missing_rows > 0
+                && let Some(range) = target.range
+                && let Some(bulk) = bulk_quick_verb(verb, target.kind)
+            {
+                self.bridge.quick_selection_range(
+                    range.scope,
+                    range.order,
+                    range.start,
+                    range.count,
+                    bulk,
+                );
+                self.push_toast(Self::selection_range_applied_toast(range.count), None);
+                return;
+            }
             match verb {
                 QuickVerb::Favorite { on } => {
                     for id in &target.ids {
@@ -956,6 +999,16 @@ impl AppRoot {
         )
     }
 
+    /// The whole-section bulk toast: the core resolved the section's full
+    /// range, so the loaded-window shortfall no longer applies.
+    fn selection_range_applied_toast(applied: usize) -> String {
+        format!(
+            "Applied to all {} {} (whole section)",
+            applied,
+            Self::rows_word(applied)
+        )
+    }
+
     /// Report the rows a bulk quick action could not reach. The loaded count is
     /// exactly the ids the target resolved, so only a virtualized library
     /// selection can have a shortfall; zero missing keeps the old silence.
@@ -1081,7 +1134,44 @@ pub(in crate::ui) fn alt_target_for_row(row: &Row) -> AltTarget {
         ids: vec![row.id.clone()],
         selection: false,
         section: None,
+        range: None,
         missing_rows: 0,
+    }
+}
+
+/// The range-dispatched form of a bulk quick verb, or `None` when the verb has
+/// no backend range path. Add to Queue and Favorite resolve every row kind the
+/// same way; Download keeps artist rows on the per-id path because their
+/// container action (`download_artist`) is not a per-item body the range
+/// request can reuse, so an Artists-scope selection keeps the per-id loop and
+/// its honest "not loaded" toast.
+fn bulk_quick_verb(verb: QuickVerb, kind: RowKind) -> Option<BulkQuickVerb> {
+    match verb {
+        QuickVerb::AddToQueue => Some(BulkQuickVerb::AddToQueue),
+        QuickVerb::Favorite { on } => Some(BulkQuickVerb::Favorite { on }),
+        QuickVerb::Download { on } if kind != RowKind::Artist => {
+            Some(BulkQuickVerb::Download { on })
+        }
+        QuickVerb::StartRadio
+        | QuickVerb::RateAlbum { .. }
+        | QuickVerb::RateArtist { .. }
+        | QuickVerb::GoToArtist
+        | QuickVerb::GoToAlbum
+        | QuickVerb::PlayPlaylist
+        | QuickVerb::DeletePlaylist
+        | QuickVerb::ShuffleArtist
+        | QuickVerb::ShuffleAlbum
+        | QuickVerb::SaveRadio
+        | QuickVerb::ShuffleRadio
+        | QuickVerb::DownloadRadio
+        | QuickVerb::WipeLibrary
+        | QuickVerb::WipeIndexes
+        | QuickVerb::WipeCovers
+        | QuickVerb::SelectSection
+        | QuickVerb::ToggleSectionFold { .. }
+        | QuickVerb::FoldAllSections
+        | QuickVerb::UnfoldAllSections
+        | QuickVerb::Download { .. } => None,
     }
 }
 
@@ -1175,6 +1265,7 @@ mod tests {
         assert!(!target.selection);
         assert!(target.ids.is_empty());
         assert!(target.id.is_empty() && target.song_id.is_empty());
+        assert_eq!(target.range, None);
         assert_eq!(target.missing_rows, 0);
     }
 
@@ -1267,6 +1358,79 @@ mod tests {
         assert_eq!(song.album_id, "al");
         assert_eq!(song.ids, vec!["s1".to_string()]);
         assert!(!song.selection);
+    }
+
+    #[test]
+    fn only_the_three_bulk_verbs_convert_to_a_range_request() {
+        // Add to Queue and Favorite resolve every library row kind the same
+        // way, so they always have a backend range form.
+        for kind in [RowKind::Song, RowKind::Album, RowKind::Artist] {
+            assert_eq!(
+                bulk_quick_verb(QuickVerb::AddToQueue, kind),
+                Some(BulkQuickVerb::AddToQueue)
+            );
+            assert_eq!(
+                bulk_quick_verb(QuickVerb::Favorite { on: true }, kind),
+                Some(BulkQuickVerb::Favorite { on: true })
+            );
+            assert_eq!(
+                bulk_quick_verb(QuickVerb::Favorite { on: false }, kind),
+                Some(BulkQuickVerb::Favorite { on: false })
+            );
+        }
+        // Song/album downloads share the per-item body the range path fans out.
+        for kind in [RowKind::Song, RowKind::Album] {
+            assert_eq!(
+                bulk_quick_verb(QuickVerb::Download { on: true }, kind),
+                Some(BulkQuickVerb::Download { on: true })
+            );
+            assert_eq!(
+                bulk_quick_verb(QuickVerb::Download { on: false }, kind),
+                Some(BulkQuickVerb::Download { on: false })
+            );
+        }
+        // An artist download runs the whole-discography container action, so
+        // the range path keeps that selection on the per-id loop.
+        assert_eq!(
+            bulk_quick_verb(QuickVerb::Download { on: true }, RowKind::Artist),
+            None
+        );
+        // Every non-bulk verb stays out of the range dispatch.
+        for verb in [
+            QuickVerb::StartRadio,
+            QuickVerb::RateAlbum { level: 3 },
+            QuickVerb::RateArtist { level: 3 },
+            QuickVerb::GoToArtist,
+            QuickVerb::GoToAlbum,
+            QuickVerb::PlayPlaylist,
+            QuickVerb::DeletePlaylist,
+            QuickVerb::ShuffleArtist,
+            QuickVerb::ShuffleAlbum,
+            QuickVerb::SaveRadio,
+            QuickVerb::ShuffleRadio,
+            QuickVerb::DownloadRadio,
+            QuickVerb::WipeLibrary,
+            QuickVerb::WipeIndexes,
+            QuickVerb::WipeCovers,
+            QuickVerb::SelectSection,
+            QuickVerb::ToggleSectionFold { folded: false },
+            QuickVerb::FoldAllSections,
+            QuickVerb::UnfoldAllSections,
+        ] {
+            assert_eq!(bulk_quick_verb(verb, RowKind::Song), None, "{verb:?}");
+        }
+    }
+
+    #[test]
+    fn selection_range_toast_reports_the_whole_section() {
+        assert_eq!(
+            AppRoot::selection_range_applied_toast(812),
+            "Applied to all 812 rows (whole section)"
+        );
+        assert_eq!(
+            AppRoot::selection_range_applied_toast(1),
+            "Applied to all 1 row (whole section)"
+        );
     }
 
     #[test]

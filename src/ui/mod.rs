@@ -1568,7 +1568,7 @@ impl AppRoot {
                             this.bridge.load_library(this.view.scope, this.view.order);
                             if let Some(page) = this.page.as_ref() {
                                 let descriptor = page.descriptor.clone();
-                                this.bridge.load_page(descriptor);
+                                this.bridge.load_page(descriptor, None);
                             }
                         }
                         UiUpdate::Reconnecting(reason) => {

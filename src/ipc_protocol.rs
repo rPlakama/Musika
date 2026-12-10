@@ -14,7 +14,7 @@
 // You should have received a copy of the GNU General Public License
 // along with this program; if not, see <https://www.gnu.org/licenses/>.
 
-//! Core/UI IPC protocol v8: framed messages over a Unix socket.
+//! Core/UI IPC protocol v9: framed messages over a Unix socket.
 //!
 //! The daemon (`musika`) owns playback and all state; `musika-ui` is a client.
 //! This module is the one wire contract between them:
@@ -49,7 +49,11 @@ use crate::bridge::Event;
 use crate::player::{Repeat, State, Track};
 
 /// Wire protocol version. Bumped whenever a message layout changes.
-pub const VERSION: u32 = 8;
+///
+/// v9: the bridge's `load_page` request carries the artist page's sub-scope and
+/// order, `Event::Page` carries that resolved view plus the backend section
+/// spans, and `play_artist_songs` joins the bridge request table.
+pub const VERSION: u32 = 9;
 
 /// Largest accepted frame. The queue row chunks are sized well below this.
 pub const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;

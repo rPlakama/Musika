@@ -72,6 +72,22 @@ impl Bridge {
         });
     }
 
+    /// Artist page song rows: queue the artist's current sub-scope order,
+    /// retaining only downloaded songs while offline or on the `Downloaded`
+    /// ordering, and start at the clicked row's queue index.
+    pub fn play_artist_songs(&self, artist_id: String, order: String, start_index: usize) {
+        let tx = self.tx.clone();
+        let offline = self.offline();
+        crate::app::runtime().spawn(async move {
+            let Some(dbs) = crate::app::dbs() else { return };
+            let tracks = match artist_songs_playable(&dbs, &artist_id, &order, offline).await {
+                Ok(songs) => crate::queue::tracks(&dbs, songs).await,
+                Err(err) => Err(err),
+            };
+            emit_queue(&tx, tracks, start_index, "Could not play artist");
+        });
+    }
+
     /// IPC `play_song_in_album`: load the song's album queue at that song.
     /// Tray `random`: pick a random non-empty album from `library.db` and
     /// start it in album order, opening the album page.

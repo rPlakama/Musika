@@ -83,10 +83,6 @@ impl Scope {
 /// The two sub-scopes of an Artist page (`Shift-J`/`Shift-K`): the discography
 /// grid or the artist's song list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "consumed by the artist page and its IPC payloads")
-)]
 pub enum ArtistScope {
     #[default]
     Albums,
@@ -140,10 +136,6 @@ impl ArtistScope {
 /// also serde-default individually, so older/partial payloads keep decoding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(default)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "consumed by the artist page and its IPC payloads")
-)]
 pub struct ArtistView {
     pub scope: ArtistScope,
     pub order: usize,

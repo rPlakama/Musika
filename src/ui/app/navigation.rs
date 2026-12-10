@@ -853,7 +853,7 @@ impl AppRoot {
         // delayed reply for an earlier request (same descriptor reopened
         // before the first answer landed) be rejected as stale. Resetting it
         // to 0 made every such reply look current.
-        self.bridge.load_page(descriptor);
+        self.bridge.load_page(descriptor, None);
         self.follow_page(false);
     }
 
@@ -894,7 +894,7 @@ impl AppRoot {
                 self.hovered_page = None;
                 self.page = Some(PageState::new(descriptor.clone()));
                 self.request_page_notes(&descriptor);
-                self.bridge.load_page(descriptor);
+                self.bridge.load_page(descriptor, None);
                 self.follow_page(false);
             }
             None => {
@@ -923,7 +923,7 @@ impl AppRoot {
             self.pending_fold_follow = None;
             self.page = Some(PageState::new(descriptor.clone()));
             self.request_page_notes(&descriptor);
-            self.bridge.load_page(descriptor);
+            self.bridge.load_page(descriptor, None);
             self.follow_page(false);
         }
     }

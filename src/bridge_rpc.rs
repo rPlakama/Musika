@@ -70,7 +70,10 @@ macro_rules! for_each_bridge_rpc {
                 start: usize,
                 end: usize
             ),
-            load_page(descriptor: $crate::model::PageDescriptor),
+            load_page(
+                descriptor: $crate::model::PageDescriptor,
+                artist_view: Option<$crate::model::ArtistView>
+            ),
             request_notes(album_id: String),
             request_artist_notes(artist_id: String),
             request_lyrics(song_id: String),
@@ -83,6 +86,7 @@ macro_rules! for_each_bridge_rpc {
             play_song(song_id: String, order: String),
             play_song_in_album(song_id: String),
             play_album(album_id: String, start: usize),
+            play_artist_songs(artist_id: String, order: String, start_index: usize),
             play_radio(kind: String, id: String, start_index: usize),
             play_radio_query(kind: String, query: String, start_index: usize),
             quick_radio(kind: String, id: String),

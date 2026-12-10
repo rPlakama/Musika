@@ -3,23 +3,30 @@
 use super::*;
 
 impl Bridge {
-    pub fn load_page(&self, descriptor: crate::model::PageDescriptor) {
+    pub fn load_page(
+        &self,
+        descriptor: crate::model::PageDescriptor,
+        artist_view: Option<crate::model::ArtistView>,
+    ) {
         let generation = self.page_generation.fetch_add(1, Ordering::SeqCst) + 1;
         let tx = self.tx.clone();
         let offline = self.offline();
+        let artist_view = normalize_artist_view(descriptor.kind, artist_view);
         crate::app::runtime().spawn(async move {
-            let event = match page_data(&descriptor, offline).await {
-                Ok((header, rows)) => {
+            let event = match page_data_with_view(&descriptor, artist_view, offline).await {
+                Ok(payload) => {
                     crate::debug_log!(
                         "bridge: {} page {} rows",
                         descriptor.kind.label(),
-                        rows.len()
+                        payload.rows.len()
                     );
                     Event::Page {
                         generation,
                         descriptor,
-                        header,
-                        rows,
+                        header: payload.header,
+                        rows: payload.rows,
+                        artist_view: payload.artist_view,
+                        sections: payload.sections,
                     }
                 }
                 Err(err) => Event::Error(format!("Page load failed: {err:#}")),
@@ -188,6 +195,20 @@ impl Bridge {
     }
 }
 
+/// The artist view a page request must render: a bare artist open defaults to
+/// [`crate::model::ArtistView::default`] (`Albums`/`Year`), and every other page
+/// kind drops the caller's view because its payload has no sub-scope/order.
+fn normalize_artist_view(
+    kind: crate::model::PageKind,
+    artist_view: Option<crate::model::ArtistView>,
+) -> Option<crate::model::ArtistView> {
+    if kind == crate::model::PageKind::Artist {
+        Some(artist_view.unwrap_or_default())
+    } else {
+        None
+    }
+}
+
 /// Whether a cached info row is still inside [`crate::consts::INFO_TTL_SECS`].
 ///
 /// A negative-cache marker (the provider answered, with no notes) is as fresh
@@ -217,6 +238,28 @@ mod tests {
             .await
             .expect("library migrations");
         pool
+    }
+
+    /// `load_page` normalization: a bare artist open resolves to the default
+    /// discography view, a supplied artist view is kept, and every other page
+    /// kind drops the view because its payload has no sub-scope/order.
+    #[test]
+    fn load_page_view_normalization_only_applies_to_artist_pages() {
+        use crate::model::{ArtistScope, ArtistView, PageKind};
+
+        assert_eq!(
+            normalize_artist_view(PageKind::Artist, None),
+            Some(ArtistView::default())
+        );
+        let songs = ArtistView::new(ArtistScope::Songs, 3);
+        assert_eq!(
+            normalize_artist_view(PageKind::Artist, Some(songs)),
+            Some(songs)
+        );
+        for kind in [PageKind::Album, PageKind::Playlist, PageKind::Radio] {
+            assert_eq!(normalize_artist_view(kind, Some(songs)), None);
+            assert_eq!(normalize_artist_view(kind, None), None);
+        }
     }
 
     #[test]

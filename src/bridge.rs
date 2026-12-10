@@ -166,6 +166,18 @@ pub enum Event {
         descriptor: crate::model::PageDescriptor,
         header: crate::model::PageHeader,
         rows: Vec<crate::model::Row>,
+        /// The artist view the payload was built with (`Some` for
+        /// [`crate::model::PageKind::Artist`] only). The UI installs it as the
+        /// page's sub-scope/order so a reload can never silently drop the
+        /// active view. Defaulted so a payload serialized before the artist
+        /// orders existed still reads back.
+        #[serde(default)]
+        artist_view: Option<crate::model::ArtistView>,
+        /// Backend section spans partitioning `rows` (`PageKind::Artist` only).
+        /// Empty for the surfaces whose sections the UI derives locally (album
+        /// `Disc N` headers), so their payload keeps its old shape.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        sections: Vec<crate::model::Section>,
     },
     Notes {
         /// Album or artist id the payload belongs to.
@@ -533,5 +545,99 @@ mod serde_tests {
         assert!(created && offline, "a --offline create keeps its flag");
         assert_eq!(rows, 0);
         assert_eq!(error.as_deref(), Some("boom"));
+    }
+
+    fn page_header() -> crate::model::PageHeader {
+        crate::model::PageHeader {
+            title: "Kid A".to_string(),
+            subtitle: "Radiohead".to_string(),
+            meta: "10 Tracks".to_string(),
+            cover_url: String::new(),
+            cover_remote: String::new(),
+            collage: Vec::new(),
+            collage_remote: Vec::new(),
+            collage_art: Vec::new(),
+            cover_art: String::new(),
+            rating: 0,
+            starred: false,
+        }
+    }
+
+    fn artist_page_event() -> Event {
+        Event::Page {
+            generation: 7,
+            descriptor: crate::model::PageDescriptor::new(crate::model::PageKind::Artist, "ar1"),
+            header: page_header(),
+            rows: Vec::new(),
+            artist_view: Some(crate::model::ArtistView::new(
+                crate::model::ArtistScope::Songs,
+                2,
+            )),
+            sections: vec![crate::model::Section {
+                label: "A".to_string(),
+                kind: crate::model::SectionKind::Letter,
+                data_start: 0,
+                count: 2,
+            }],
+        }
+    }
+
+    /// IPC v9: the artist page payload carries the resolved sub-scope/order and
+    /// the backend section spans over the wire.
+    #[test]
+    fn page_event_round_trips_artist_view_and_sections() {
+        let event = artist_page_event();
+        let json = serde_json::to_string(&event).unwrap();
+        let back: Event = serde_json::from_str(&json).unwrap();
+        assert_eq!(serde_json::to_string(&back).unwrap(), json);
+
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let page = &value["Page"];
+        assert_eq!(page["artist_view"]["scope"], "Songs");
+        assert_eq!(page["artist_view"]["order"], 2);
+        assert_eq!(page["sections"][0]["label"], "A");
+        assert_eq!(page["sections"][0]["count"], 2);
+    }
+
+    /// The added fields are serde-defaulted: a payload serialized before the
+    /// artist orders existed still decodes, with no view and no sections.
+    #[test]
+    fn legacy_page_payload_without_artist_fields_decodes() {
+        let mut value = serde_json::to_value(artist_page_event()).unwrap();
+        let page = value["Page"].as_object_mut().expect("page payload");
+        page.remove("artist_view");
+        page.remove("sections");
+        let event: Event = serde_json::from_value(value).expect("legacy page payload");
+        let Event::Page {
+            artist_view,
+            sections,
+            ..
+        } = event
+        else {
+            panic!("expected a Page event");
+        };
+        assert_eq!(artist_view, None);
+        assert!(sections.is_empty());
+    }
+
+    /// Non-artist pages keep their old wire shape: no view and the empty
+    /// sections span stays off the wire entirely.
+    #[test]
+    fn non_artist_page_payload_omits_empty_sections() {
+        let event = Event::Page {
+            generation: 1,
+            descriptor: crate::model::PageDescriptor::new(crate::model::PageKind::Album, "al1"),
+            header: page_header(),
+            rows: Vec::new(),
+            artist_view: None,
+            sections: Vec::new(),
+        };
+        let value = serde_json::to_value(event).unwrap();
+        let page = value["Page"].as_object().expect("page payload");
+        assert!(
+            page.get("sections").is_none(),
+            "an empty sections span must stay off the wire"
+        );
+        assert!(page["artist_view"].is_null());
     }
 }

@@ -74,7 +74,7 @@ impl AppRoot {
                 self.reload();
                 if let Some(page) = self.page.as_ref() {
                     let descriptor = page.descriptor.clone();
-                    self.bridge.load_page(descriptor);
+                    self.bridge.load_page(descriptor, None);
                 }
                 if let Some(search) = self.search.as_ref() {
                     // Even the empty query (most-played) is catalog-backed.
@@ -344,7 +344,7 @@ impl AppRoot {
                 self.reload();
                 if let Some(page) = self.page.as_ref() {
                     let descriptor = page.descriptor.clone();
-                    self.bridge.load_page(descriptor);
+                    self.bridge.load_page(descriptor, None);
                 }
                 self.push_toast("Library synced".to_string(), None);
             }
@@ -419,7 +419,7 @@ impl AppRoot {
                 self.reload();
                 if let Some(page) = self.page.as_ref() {
                     let descriptor = page.descriptor.clone();
-                    self.bridge.load_page(descriptor);
+                    self.bridge.load_page(descriptor, None);
                 }
                 self.push_toast(format!("Wiped {scope}"), None);
             }
@@ -526,6 +526,7 @@ impl AppRoot {
                 descriptor,
                 header,
                 rows,
+                ..
             } => {
                 if generation < self.page_generation {
                     return;
@@ -745,7 +746,7 @@ impl AppRoot {
                     .filter(|page| page.descriptor.kind == PageKind::Playlist)
                     .map(|page| page.descriptor.clone())
                 {
-                    self.bridge.load_page(descriptor);
+                    self.bridge.load_page(descriptor, None);
                 }
             }
             Event::PlaylistDeleted { id, name, error } => {

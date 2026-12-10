@@ -7,7 +7,7 @@ impl AppRoot {
         let title = self.view.scope.label();
         let hint = "(Shift-J/K) cycle filter";
         let order = format!("Shift-H / Shift-L  /  {}", self.view.order_label());
-        let selection_count = self.view.list.selection.count(self.view.list.cursor);
+        let selection_count = self.view.selection_item_count();
         let header = div()
             .flex()
             .flex_none()
@@ -129,7 +129,8 @@ impl AppRoot {
                                     folded,
                                 } => {
                                     let selected = display_index == this.view.list.cursor;
-                                    let hovered = this.hovered_section == Some(display_index);
+                                    let hovered = this.hovered_section
+                                        == Some((SectionSurface::Library, display_index));
                                     let hover_fill = row_hover_fill(
                                         &this.library_hover_fill,
                                         &this.clock,
@@ -141,6 +142,7 @@ impl AppRoot {
                                         section_idx,
                                         section,
                                         folded,
+                                        foldable: true,
                                         selected,
                                         hovered,
                                         hover_fill,
@@ -160,9 +162,15 @@ impl AppRoot {
                                                         *hovered,
                                                     );
                                                     if *hovered {
-                                                        this.hovered_section = Some(display_index);
+                                                        this.hovered_section = Some((
+                                                            SectionSurface::Library,
+                                                            display_index,
+                                                        ));
                                                     } else if this.hovered_section
-                                                        == Some(display_index)
+                                                        == Some((
+                                                            SectionSurface::Library,
+                                                            display_index,
+                                                        ))
                                                     {
                                                         this.hovered_section = None;
                                                     }

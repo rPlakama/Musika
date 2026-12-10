@@ -164,11 +164,8 @@ impl AppRoot {
 
     pub(in crate::ui) fn toggle_queue_fold(&mut self, section_idx: usize) {
         let sections = self.queue_sections();
-        let Some(section) = sections.section(section_idx) else {
-            return;
-        };
-        // The active track must always stay visible.
-        if section.label == "Now Playing" {
+        if !sections.is_foldable(section_idx) {
+            // The active track must always stay visible.
             return;
         }
         let selection_anchor = self.queue_selection_anchor_data();
@@ -823,6 +820,7 @@ impl AppRoot {
     pub(in crate::ui) fn back_page(&mut self) {
         self.retract_playback();
         self.status_focus = None;
+        self.hovered_section = None;
         self.remember_current();
         match self.travel.back() {
             Some(descriptor) => {
@@ -850,6 +848,7 @@ impl AppRoot {
 
     pub(in crate::ui) fn step_travel(&mut self, delta: i32) {
         self.status_focus = None;
+        self.hovered_section = None;
         self.remember_current();
         if let Some(descriptor) = self.travel.step(delta) {
             self.retract_playback();

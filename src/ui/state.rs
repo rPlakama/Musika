@@ -453,6 +453,26 @@ impl ViewState {
     }
 
     /// Restore a logical focus after sections/rows were replaced.
+    /// Number of data rows the active visual range covers (section headers
+    /// excluded), for the selection badge. Inactive ranges count zero.
+    pub fn selection_item_count(&self) -> usize {
+        let Some(anchor) = self.list.selection.anchor() else {
+            return 0;
+        };
+        let lo = anchor.min(self.list.cursor);
+        let hi = anchor.max(self.list.cursor);
+        if self.display_projection_current() {
+            self.sections.items_in_display_range(lo, hi)
+        } else {
+            let len = self.rows.len();
+            if lo >= len {
+                0
+            } else {
+                hi.min(len.saturating_sub(1)) - lo + 1
+            }
+        }
+    }
+
     pub fn restore_focused_slot(&mut self, slot: &FocusedSlot) {
         let cursor = if self.display_projection_current() {
             match slot {
@@ -749,6 +769,45 @@ mod tests {
         window.install_count(8, 4);
         assert_eq!(window.len(), 4);
         assert!(window.row(10).is_none());
+    }
+
+    #[test]
+    fn selection_item_count_skips_section_headers() {
+        let mut view = ViewState::default();
+        view.rows.install_count(1, 6);
+        view.sections = SectionIndex::new(
+            6,
+            vec![
+                crate::model::Section {
+                    label: "A".into(),
+                    kind: crate::model::SectionKind::Letter,
+                    data_start: 0,
+                    count: 2,
+                },
+                crate::model::Section {
+                    label: "B".into(),
+                    kind: crate::model::SectionKind::Letter,
+                    data_start: 2,
+                    count: 4,
+                },
+            ],
+        );
+        // Painted: hdr A(0), items(1,2), hdr B(3), items(4..=7).
+        assert_eq!(view.selection_item_count(), 0, "inactive selection");
+        view.select_display(2);
+        view.list.selection.start(0);
+        assert_eq!(
+            view.selection_item_count(),
+            2,
+            "display 0..=2 covers the header and two items"
+        );
+        view.apply_folds(&std::collections::HashSet::from(["B".to_string()]));
+        view.select_display(view.list.cursor);
+        assert_eq!(
+            view.selection_item_count(),
+            2,
+            "both items above the folded header still count"
+        );
     }
 
     #[test]

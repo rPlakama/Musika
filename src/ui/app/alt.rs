@@ -490,10 +490,7 @@ impl AppRoot {
             let all_starred = tracks.iter().all(|track| track.favorite);
             let ids: Vec<String> = tracks.iter().map(|track| track.id.clone()).collect();
             let anchor = self.queue_cursor_data_anchor().unwrap_or(indices[0]);
-            let cursor = indices
-                .iter()
-                .position(|index| *index == anchor)
-                .unwrap_or(0);
+            let cursor = nearest_selected(&indices, anchor);
             let track = tracks.get(cursor)?;
             let target = AltTarget {
                 kind: RowKind::Song,
@@ -537,10 +534,7 @@ impl AppRoot {
                 return None;
             }
             let anchor = self.page_cursor_data_anchor().unwrap_or(indices[0]);
-            let cursor = indices
-                .iter()
-                .position(|index| *index == anchor)
-                .unwrap_or(0);
+            let cursor = nearest_selected(&indices, anchor);
             let rows: Vec<Row> = indices
                 .iter()
                 .filter_map(|index| page.rows.get(*index).cloned())
@@ -575,10 +569,7 @@ impl AppRoot {
                 return None;
             }
             let anchor = self.view.focused_data_anchor().unwrap_or(indices[0]);
-            let cursor = indices
-                .iter()
-                .position(|index| *index == anchor)
-                .unwrap_or(0);
+            let cursor = nearest_selected(&indices, anchor);
             let rows: Vec<Row> = indices
                 .iter()
                 .filter_map(|index| self.view.rows.get(*index).cloned())
@@ -947,5 +938,30 @@ impl AppRoot {
             _ => {}
         }
         cx.notify();
+    }
+}
+
+/// Position of `anchor` among the selected data indices. A header cursor
+/// anchors on its section start, which can sit just outside the selected rows
+/// (the range may end on the header); fall back to the nearest selected row so
+/// the quick menu never jumps to the first row of the range.
+fn nearest_selected(indices: &[usize], anchor: usize) -> usize {
+    indices
+        .iter()
+        .position(|index| *index == anchor)
+        .or_else(|| indices.iter().position(|index| *index > anchor))
+        .unwrap_or_else(|| indices.len().saturating_sub(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::nearest_selected;
+
+    #[test]
+    fn nearest_selected_finds_the_anchor_or_the_next_row() {
+        assert_eq!(nearest_selected(&[3, 4, 5], 4), 1);
+        assert_eq!(nearest_selected(&[3, 4, 5], 1), 0);
+        assert_eq!(nearest_selected(&[3, 4, 5], 9), 2);
+        assert_eq!(nearest_selected(&[], 0), 0);
     }
 }

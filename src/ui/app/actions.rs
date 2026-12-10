@@ -83,7 +83,7 @@ impl SettingsCategory {
             Self::AudioOutput => "Audio & Output",
             Self::Appearance => "Appearance",
             Self::Streaming => "Streaming & Downloads",
-            Self::Sleep => "Sleep Timer",
+            Self::Sleep => "Sleep",
         }
     }
 }
@@ -1543,6 +1543,7 @@ impl AppRoot {
                 Some(DisplaySlot::Item(data_idx)) => {
                     self.player.jump(data_idx);
                     self.queue_open = false;
+                    self.hovered_section = None;
                 }
                 None => {}
             }
@@ -1637,6 +1638,7 @@ impl AppRoot {
             // otherwise; the list behind is the new focus.
             self.queue_open = false;
             self.queue_list.selection.clear();
+            self.hovered_section = None;
             self.visual_mode = false;
             cx.notify();
             return;
@@ -1742,6 +1744,7 @@ impl AppRoot {
         self.view.list.selection.clear();
         self.hovered_row = None;
         self.hovered_page = None;
+        self.hovered_section = None;
         cx.notify();
     }
 

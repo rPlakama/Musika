@@ -221,7 +221,8 @@ impl AppRoot {
                             folded,
                         } => {
                             let selected = display_index == page.list.cursor;
-                            let hovered = this.hovered_section == Some(display_index);
+                            let hovered =
+                                this.hovered_section == Some((SectionSurface::Page, display_index));
                             let hover_fill = row_hover_fill(
                                 &this.page_hover_fill,
                                 &this.clock,
@@ -233,6 +234,7 @@ impl AppRoot {
                                 section_idx,
                                 section,
                                 folded,
+                                foldable: true,
                                 selected,
                                 hovered,
                                 hover_fill,
@@ -251,8 +253,11 @@ impl AppRoot {
                                             *hovered,
                                         );
                                         if *hovered {
-                                            this.hovered_section = Some(display_index);
-                                        } else if this.hovered_section == Some(display_index) {
+                                            this.hovered_section =
+                                                Some((SectionSurface::Page, display_index));
+                                        } else if this.hovered_section
+                                            == Some((SectionSurface::Page, display_index))
+                                        {
                                             this.hovered_section = None;
                                         }
                                         cx.notify();

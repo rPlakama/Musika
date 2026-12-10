@@ -24,6 +24,9 @@ pub struct IndexedSection {
     pub folded: bool,
     /// Number of hidden data rows in all earlier folded sections.
     pub hidden_before: usize,
+    /// Whether the header can toggle its fold. The queue's active-track
+    /// section stays visible and therefore must never fold.
+    pub foldable: bool,
 }
 
 /// One painted row of a sectioned list.
@@ -38,6 +41,15 @@ pub enum DisplaySlot<'a> {
     /// A real data row, by its data index.
     Item(usize),
 }
+
+/// Label of the queue drawer's active-track section. It is the one
+/// non-foldable section, and `toggle_queue_fold` shares this constant instead
+/// of restating the string.
+pub const QUEUE_ACTIVE_LABEL: &str = "Now Playing";
+/// Label of the queue drawer's played-tracks section.
+pub const QUEUE_PLAYED_LABEL: &str = "Played";
+/// Label of the queue drawer's upcoming-tracks section.
+pub const QUEUE_UP_NEXT_LABEL: &str = "Up Next";
 
 /// Compact `O(G)` projection from data indices to painted display rows.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -103,6 +115,7 @@ impl SectionIndex {
                 header_display: 0,
                 folded: false,
                 hidden_before: 0,
+                foldable: true,
             })
             .collect();
         let mut index = Self {
@@ -140,6 +153,31 @@ impl SectionIndex {
         self.data_len
             .saturating_sub(self.total_hidden)
             .saturating_add(self.entries.len())
+    }
+
+    /// Number of painted data rows (headers excluded) inside
+    /// `disp_lo..=disp_hi`. `O(log G)` via the visible-item prefix, so the
+    /// visual-selection badge does not materialize the range every frame.
+    pub fn items_in_display_range(&self, disp_lo: usize, disp_hi: usize) -> usize {
+        let display_len = self.display_len();
+        if display_len == 0 || disp_lo > disp_hi {
+            return 0;
+        }
+        let lo = disp_lo.min(display_len - 1);
+        let hi = disp_hi.min(display_len - 1);
+        if lo > hi {
+            return 0;
+        }
+        self.visible_items_before(hi.saturating_add(1)) - self.visible_items_before(lo)
+    }
+
+    /// Painted data rows before `display_idx`. Every painted row is either a
+    /// header or an item, so the count is the index minus the headers before it.
+    fn visible_items_before(&self, display_idx: usize) -> usize {
+        let headers = self
+            .entries
+            .partition_point(|entry| entry.header_display < display_idx);
+        display_idx.saturating_sub(headers)
     }
 
     /// Number of sections in the projection.
@@ -357,8 +395,19 @@ impl SectionIndex {
         self.entries.iter().any(|entry| entry.folded)
     }
 
-    /// Toggle one section's fold state. Returns true when the index exists.
+    /// Whether one section's header may toggle its fold.
+    pub fn is_foldable(&self, section_idx: usize) -> bool {
+        self.entries
+            .get(section_idx)
+            .is_some_and(|entry| entry.foldable)
+    }
+
+    /// Toggle one section's fold state. Returns true when the index exists and
+    /// the section is foldable.
     pub fn toggle_fold(&mut self, section_idx: usize) -> bool {
+        if !self.is_foldable(section_idx) {
+            return false;
+        }
         let Some(entry) = self.entries.get_mut(section_idx) else {
             return false;
         };
@@ -376,6 +425,9 @@ impl SectionIndex {
         )
     )]
     pub fn set_folded(&mut self, section_idx: usize, folded: bool) -> bool {
+        if !self.is_foldable(section_idx) {
+            return false;
+        }
         let Some(entry) = self.entries.get_mut(section_idx) else {
             return false;
         };
@@ -431,7 +483,7 @@ impl SectionIndex {
     pub fn apply_folded_labels(&mut self, folded: &HashSet<String>) -> bool {
         let mut changed = false;
         for entry in &mut self.entries {
-            let wanted = folded.contains(&entry.section.label);
+            let wanted = entry.foldable && folded.contains(&entry.section.label);
             if entry.folded != wanted {
                 entry.folded = wanted;
                 changed = true;
@@ -482,27 +534,35 @@ impl SectionIndex {
         let mut sections = Vec::with_capacity(3);
         if current > 0 {
             sections.push(Section {
-                label: "Played".to_string(),
+                label: QUEUE_PLAYED_LABEL.to_string(),
                 kind: SectionKind::Queue,
                 data_start: 0,
                 count: current,
             });
         }
         sections.push(Section {
-            label: "Now Playing".to_string(),
+            label: QUEUE_ACTIVE_LABEL.to_string(),
             kind: SectionKind::Queue,
             data_start: current,
             count: 1,
         });
         if current + 1 < len {
             sections.push(Section {
-                label: "Up Next".to_string(),
+                label: QUEUE_UP_NEXT_LABEL.to_string(),
                 kind: SectionKind::Queue,
                 data_start: current + 1,
                 count: len - current - 1,
             });
         }
-        Self::new(len, sections)
+        let mut index = Self::new(len, sections);
+        // The active track must always stay visible, so its section is never
+        // foldable (the header renders without the disclosure affordance).
+        for entry in &mut index.entries {
+            if entry.section.label == QUEUE_ACTIVE_LABEL {
+                entry.foldable = false;
+            }
+        }
+        index
     }
 }
 
@@ -839,5 +899,66 @@ mod tests {
             );
         }
         assert_eq!(index.display_to_slot(index.display_len()), None);
+    }
+
+    /// Brute-force the painted item count of a display range through
+    /// `display_to_slot`, so the O(log G) prefix helper is pinned to it.
+    fn brute_items_in_range(index: &SectionIndex, lo: usize, hi: usize) -> usize {
+        (lo..=hi)
+            .filter(|display| matches!(index.display_to_slot(*display), Some(DisplaySlot::Item(_))))
+            .count()
+    }
+
+    #[test]
+    fn items_in_display_range_matches_the_slots() {
+        let mut index = SectionIndex::new(
+            10,
+            vec![section("A", 0, 2), section("B", 4, 3), section("C", 7, 3)],
+        );
+        for folded in [vec![], vec!["B"], vec!["A", "C"], vec!["A", "B", "C"]] {
+            let mut labels = HashSet::new();
+            labels.extend(folded.into_iter().map(str::to_string));
+            index.apply_folded_labels(&labels);
+            let display_len = index.display_len();
+            assert_eq!(
+                index.items_in_display_range(0, display_len.saturating_sub(1)),
+                10 - index.total_hidden,
+                "the full range counts every painted item"
+            );
+            for lo in 0..display_len {
+                for hi in lo..display_len {
+                    assert_eq!(
+                        index.items_in_display_range(lo, hi),
+                        brute_items_in_range(&index, lo, hi),
+                        "range {lo}..={hi} with folds {labels:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_queue_active_track_is_not_foldable() {
+        let mut index = SectionIndex::queue(4, 1);
+        assert_eq!(labels(&index), vec!["Played", "Now Playing", "Up Next"]);
+        assert!(index.is_foldable(0));
+        assert!(
+            !index.is_foldable(1),
+            "the active track section is protected"
+        );
+        assert!(index.is_foldable(2));
+        assert!(
+            !index.toggle_fold(1),
+            "toggling the active section is refused"
+        );
+        assert!(!index.set_folded(1, true));
+        assert!(!index.apply_folded_labels(&HashSet::from(["Now Playing".to_string()])));
+        // The labels simply do not exist on the active section: nothing folded.
+        assert_eq!(index.folded_labels(), HashSet::new());
+        assert!(index.toggle_fold(2));
+        assert_eq!(
+            index.folded_labels(),
+            HashSet::from(["Up Next".to_string()])
+        );
     }
 }

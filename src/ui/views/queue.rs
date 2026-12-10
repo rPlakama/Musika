@@ -73,7 +73,7 @@ impl AppRoot {
                                 div()
                                     .text_size(px(11.0))
                                     .text_color(rgb(palette::on_surface_variant()))
-                                    .child(format!("{position} / {count}")),
+                                    .child(position),
                             ),
                     )
                     .child(div().h(px(1.0)).bg(rgb(palette::outline_variant())))
@@ -101,13 +101,14 @@ impl AppRoot {
                                             } => {
                                                 let selected =
                                                     display_index == this.queue_list.cursor;
-                                                let hovered =
-                                                    this.hovered_section == Some(display_index);
+                                                let hovered = this.hovered_section
+                                                    == Some((SectionSurface::Queue, display_index));
                                                 let header =
                                                     section_header_row(SectionHeaderPaint {
                                                         section_idx,
                                                         section,
                                                         folded,
+                                                        foldable: sections.is_foldable(section_idx),
                                                         selected,
                                                         hovered,
                                                         hover_fill: palette::surface_container_high(
@@ -121,10 +122,15 @@ impl AppRoot {
                                                         .on_hover(cx.listener(
                                                             move |this, hovered: &bool, _, cx| {
                                                                 if *hovered {
-                                                                    this.hovered_section =
-                                                                        Some(display_index);
+                                                                    this.hovered_section = Some((
+                                                                        SectionSurface::Queue,
+                                                                        display_index,
+                                                                    ));
                                                                 } else if this.hovered_section
-                                                                    == Some(display_index)
+                                                                    == Some((
+                                                                        SectionSurface::Queue,
+                                                                        display_index,
+                                                                    ))
                                                                 {
                                                                     this.hovered_section = None;
                                                                 }
@@ -158,11 +164,7 @@ impl AppRoot {
                                             || this
                                                 .queue_list
                                                 .selection
-                                                .contains(cursor, display_index)
-                                            || this
-                                                .queue_list
-                                                .selection
-                                                .contains(this.queue_list.cursor, display_index);
+                                                .contains(cursor, display_index);
                                         let playing = index == this.player.index();
                                         let pending =
                                             this.marks.pending(&track.id, &track.album_id);

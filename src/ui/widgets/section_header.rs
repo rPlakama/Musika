@@ -70,6 +70,9 @@ pub(crate) struct SectionHeaderPaint<'a> {
     pub section_idx: usize,
     pub section: &'a Section,
     pub folded: bool,
+    /// Whether this header may toggle its fold (the queue's active-track
+    /// section is permanent and never shows the disclosure affordance).
+    pub foldable: bool,
     pub selected: bool,
     pub hovered: bool,
     pub hover_fill: u32,
@@ -97,8 +100,8 @@ pub(crate) fn section_header_row(paint: SectionHeaderPaint<'_>) -> Stateful<Div>
         .h(px(geometry.height))
         .px(px(geometry.padding_x))
         .pb(px(geometry.padding_bottom))
-        .cursor_pointer()
         .rounded_sm()
+        .when(paint.foldable, |row| row.cursor_pointer())
         .when(paint.selected, |row| {
             row.bg(rgb(palette::secondary_container()))
         })
@@ -111,12 +114,22 @@ pub(crate) fn section_header_row(paint: SectionHeaderPaint<'_>) -> Stateful<Div>
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(icon_rotated(
-                    "down-fill.svg",
-                    10.0,
-                    label_color,
-                    if paint.folded { -90.0 } else { 0.0 },
-                ))
+                .child(
+                    div()
+                        .w(px(10.0))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(paint.foldable, |slot| {
+                            slot.child(icon_rotated(
+                                "down-fill.svg",
+                                10.0,
+                                label_color,
+                                if paint.folded { -90.0 } else { 0.0 },
+                            ))
+                        }),
+                )
                 .when(paint.section.kind == SectionKind::Disc, |row| {
                     row.child(icon("album.svg", 14.0, label_color))
                 })

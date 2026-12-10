@@ -1326,8 +1326,9 @@ struct AppRoot {
     /// Backoff deadline per failed library window span: a transient core-side
     /// query error must not leave the reader requesting it every frame.
     library_window_retry_at: std::collections::HashMap<(usize, usize), f64>,
-    /// Header display index under the pointer (headers are not data rows).
-    hovered_section: Option<usize>,
+    /// Header under the pointer, tagged by its surface: each list paints its
+    /// own display indices, so one untagged index would bleed across surfaces.
+    hovered_section: Option<(SectionSurface, usize)>,
     preloaded: bool,
     scale_factor: f32,
     trace: bool,

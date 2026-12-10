@@ -467,6 +467,9 @@ impl SectionIndex {
     pub fn set_all_folded(&mut self, folded: bool) -> bool {
         let mut changed = false;
         for entry in &mut self.entries {
+            if !entry.foldable {
+                continue;
+            }
             if entry.folded != folded {
                 entry.folded = folded;
                 changed = true;
@@ -960,5 +963,13 @@ mod tests {
             index.folded_labels(),
             HashSet::from(["Up Next".to_string()])
         );
+        assert!(index.set_all_folded(true));
+        assert!(
+            !index.is_folded(1),
+            "fold-all must never hide the active track"
+        );
+        assert!(index.is_folded(0) && index.is_folded(2));
+        assert!(index.set_all_folded(false));
+        assert_eq!(index.folded_labels(), HashSet::new());
     }
 }

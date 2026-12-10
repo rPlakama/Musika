@@ -7,9 +7,24 @@ use super::sections::{DisplaySlot, SectionIndex};
 use crate::model::Section;
 use crate::ui::widgets::media::{CoverSource, cover_sources};
 
-pub use crate::model::{PageDescriptor, PageHeader, PageKind, Row, RowKind, Scope};
+#[cfg(test)]
+pub use crate::model::ArtistScope;
+pub use crate::model::{ArtistView, PageDescriptor, PageHeader, PageKind, Row, RowKind, Scope};
 
 pub use crate::model::SEARCH_VISIBLE_ROWS;
+
+/// The artist sub-view a page of `kind` carries: artist pages always have one
+/// (a `None` normalizes to the default `Albums`/`Year`), every other kind never
+/// does. Shared by [`PageState`], the Travel log and the `Event::Page` handler
+/// so the page, the bridge payload and the session history always agree on
+/// whether a view exists.
+pub fn artist_view_for(kind: PageKind, view: Option<ArtistView>) -> Option<ArtistView> {
+    if kind == PageKind::Artist {
+        Some(view.unwrap_or_default())
+    } else {
+        None
+    }
+}
 
 /// Default retained live bands. A viewport normally needs one band per painted
 /// data cluster (one, occasionally a few); this is the steady-state retention
@@ -687,9 +702,9 @@ mod tests {
     fn repeated_page_payload_keeps_cover_source_identity() {
         let mut page = PageState::new(PageDescriptor::new(PageKind::Playlist, "p1".to_string()));
         let rows = vec![row("one", "https://img/one")];
-        page.install_payload(header(), rows.clone());
+        page.install_payload(header(), rows.clone(), None, Vec::new());
         let first = page.covers[0].as_ref().expect("remote cover").clone();
-        page.install_payload(header(), rows);
+        page.install_payload(header(), rows, None, Vec::new());
         let second = page.covers[0].as_ref().expect("remote cover").clone();
         assert!(std::sync::Arc::ptr_eq(&first, &second));
     }
@@ -698,10 +713,10 @@ mod tests {
     fn page_payload_reuses_untouched_rows_and_rebuilds_changed_ones() {
         let mut page = PageState::new(PageDescriptor::new(PageKind::Playlist, "p1".to_string()));
         let rows = vec![row("one", "https://img/one")];
-        page.install_payload(header(), rows);
+        page.install_payload(header(), rows, None, Vec::new());
         let first = page.covers[0].as_ref().expect("remote cover").clone();
         let rows = vec![row("one", "https://img/one"), row("two", "https://img/two")];
-        page.install_payload(header(), rows);
+        page.install_payload(header(), rows, None, Vec::new());
         let kept = page.covers[0].as_ref().expect("remote cover").clone();
         assert!(std::sync::Arc::ptr_eq(&first, &kept));
         assert_eq!(
@@ -1068,11 +1083,36 @@ fn build_album_sections(kind: PageKind, rows: &[Row]) -> Vec<Section> {
     sections
 }
 
+/// Whether backend section spans partition `rows` exactly: contiguous from row
+/// zero, no zero/gap/overlap, ending at `rows`. [`SectionIndex::new`] tolerates
+/// gaps, but a page header must describe a real bucket boundary, so a payload
+/// that does not align degrades to the identity projection instead.
+fn artist_spans_partition(sections: &[Section], rows: usize) -> bool {
+    let mut start = 0usize;
+    for section in sections {
+        if section.count == 0 || section.data_start != start {
+            return false;
+        }
+        let Some(end) = start.checked_add(section.count) else {
+            return false;
+        };
+        start = end;
+    }
+    start == rows
+}
+
 #[derive(Debug, Clone)]
 pub struct PageState {
     pub descriptor: PageDescriptor,
+    /// Artist sub-scope + order (`Shift-J/K` / `Shift-H/L`). `Some` exactly on
+    /// `PageKind::Artist` pages; `None` everywhere else.
+    pub artist_view: Option<ArtistView>,
     pub header: PageHeader,
     pub rows: Vec<Row>,
+    /// Backend section spans for artist pages, as shipped by `Event::Page`.
+    /// Published through [`Self::sections`] by [`Self::rebuild_sections`]; kept
+    /// so the projection can be rebuilt without losing the spans.
+    pub backend_sections: Vec<Section>,
     /// Section projection painted by `uniform_list` (possibly with `Disc N`
     /// separators); `list.cursor` is a display index into it.
     pub sections: SectionIndex,
@@ -1088,8 +1128,17 @@ pub struct PageState {
 
 impl PageState {
     pub fn new(descriptor: PageDescriptor) -> Self {
+        Self::new_with_view(descriptor, None)
+    }
+
+    /// Open a page at an explicit artist sub-scope/order. `Travel` restores the
+    /// exact view with this; `view` is ignored (and normalized to `None`) for
+    /// every non-artist page kind.
+    pub fn new_with_view(descriptor: PageDescriptor, view: Option<ArtistView>) -> Self {
+        let artist_view = artist_view_for(descriptor.kind, view);
         Self {
             descriptor,
+            artist_view,
             header: PageHeader {
                 title: String::new(),
                 subtitle: String::new(),
@@ -1104,6 +1153,7 @@ impl PageState {
                 starred: false,
             },
             rows: Vec::new(),
+            backend_sections: Vec::new(),
             sections: SectionIndex::default(),
             list: ListState::default(),
             loading: true,
@@ -1130,11 +1180,25 @@ impl PageState {
     /// change. A repeated payload (or a reload where only one row's cover
     /// warmed up) keeps the existing decoded `CoverSource` Arcs, so the image
     /// cache never sees a needless resource swap.
-    pub fn install_payload(&mut self, header: crate::model::PageHeader, rows: Vec<Row>) {
+    ///
+    /// `artist_view`/`sections` are part of the payload identity: switching a
+    /// 1-album artist from `Year` to `Name` ships the same row with different
+    /// header spans, and the projection must rebuild even though `rows` is
+    /// unchanged.
+    pub fn install_payload(
+        &mut self,
+        header: crate::model::PageHeader,
+        rows: Vec<Row>,
+        artist_view: Option<ArtistView>,
+        sections: Vec<Section>,
+    ) {
+        let resolved_view = artist_view_for(self.descriptor.kind, artist_view);
         if self.header != header {
             self.header = header;
         }
-        if self.rows == rows {
+        let rows_unchanged = self.rows == rows;
+        if rows_unchanged && self.artist_view == resolved_view && self.backend_sections == sections
+        {
             // A repeated payload can still arrive after a direct `rows`
             // assignment in tests/staging; rebuild when the projection no
             // longer matches the data.
@@ -1143,37 +1207,56 @@ impl PageState {
             }
             return;
         }
-        let mut reused: std::collections::HashMap<(String, String), std::sync::Arc<CoverSource>> =
-            std::collections::HashMap::new();
-        for (row, cover) in self.rows.iter().zip(self.covers.iter()) {
-            if let Some(cover) = cover {
-                reused
-                    .entry((row.cover_url.clone(), row.cover_remote.clone()))
-                    .or_insert_with(|| std::sync::Arc::clone(cover));
+        self.artist_view = resolved_view;
+        self.backend_sections = sections;
+        if !rows_unchanged {
+            let mut reused: std::collections::HashMap<
+                (String, String),
+                std::sync::Arc<CoverSource>,
+            > = std::collections::HashMap::new();
+            for (row, cover) in self.rows.iter().zip(self.covers.iter()) {
+                if let Some(cover) = cover {
+                    reused
+                        .entry((row.cover_url.clone(), row.cover_remote.clone()))
+                        .or_insert_with(|| std::sync::Arc::clone(cover));
+                }
             }
-        }
-        self.covers = rows
-            .iter()
-            .map(|row| {
-                let key = (row.cover_url.clone(), row.cover_remote.clone());
-                reused.get(&key).cloned().or_else(|| {
-                    cover_sources(std::iter::once((
-                        row.cover_url.as_str(),
-                        row.cover_remote.as_str(),
-                    )))
-                    .into_iter()
-                    .next()
-                    .flatten()
+            self.covers = rows
+                .iter()
+                .map(|row| {
+                    let key = (row.cover_url.clone(), row.cover_remote.clone());
+                    reused.get(&key).cloned().or_else(|| {
+                        cover_sources(std::iter::once((
+                            row.cover_url.as_str(),
+                            row.cover_remote.as_str(),
+                        )))
+                        .into_iter()
+                        .next()
+                        .flatten()
+                    })
                 })
-            })
-            .collect();
-        self.rows = rows;
+                .collect();
+            self.rows = rows;
+        }
         self.rebuild_sections();
     }
 
-    /// Rebuild the section projection from `rows` and the page kind.
+    /// Rebuild the section projection. Artist pages publish the backend spans
+    /// (the backend owns the order's bucket labels); every other page kind
+    /// synthesizes `Disc N` separators or paints identity.
     fn rebuild_sections(&mut self) {
-        let sections = build_album_sections(self.descriptor.kind, &self.rows);
+        let sections = if self.descriptor.kind == PageKind::Artist {
+            if artist_spans_partition(&self.backend_sections, self.rows.len()) {
+                self.backend_sections.clone()
+            } else {
+                // A stale section list (a filtered/ordered payload racing a
+                // sync) must never paint a header over the wrong row: fall
+                // back to the identity projection.
+                Vec::new()
+            }
+        } else {
+            build_album_sections(self.descriptor.kind, &self.rows)
+        };
         self.sections = SectionIndex::new(self.rows.len(), sections);
     }
 
@@ -1302,21 +1385,23 @@ impl PageState {
     }
 }
 
-/// Travel log: the legacy UI shell keeps the last 32 places. M1 keeps descriptors
-/// (page content is reloaded on travel instead of cached).
+/// Travel log: the legacy UI shell keeps the last 32 places. M1 keeps
+/// descriptors plus the artist sub-view (page content is reloaded on travel
+/// instead of cached), so `[ b`/`] b` restore the exact artist scope/order.
 #[derive(Default)]
 pub struct Travel {
-    pub places: Vec<PageDescriptor>,
+    pub places: Vec<(PageDescriptor, Option<ArtistView>)>,
     pub position: usize,
 }
 
 impl Travel {
-    pub fn open(&mut self, descriptor: PageDescriptor) {
-        if self.current() == Some(&descriptor) {
+    pub fn open(&mut self, descriptor: PageDescriptor, view: Option<ArtistView>) {
+        let place = (descriptor, view);
+        if self.current() == Some(&place) {
             return;
         }
         self.places.truncate(self.position.saturating_add(1));
-        self.places.push(descriptor);
+        self.places.push(place);
         if self.places.len() > 32 {
             self.places.remove(0);
         }
@@ -1329,7 +1414,7 @@ impl Travel {
         self.position = 0;
     }
 
-    pub fn back(&mut self) -> Option<PageDescriptor> {
+    pub fn back(&mut self) -> Option<(PageDescriptor, Option<ArtistView>)> {
         if self.position == 0 {
             return None;
         }
@@ -1337,7 +1422,7 @@ impl Travel {
         self.places.get(self.position).cloned()
     }
 
-    pub fn step(&mut self, delta: i32) -> Option<PageDescriptor> {
+    pub fn step(&mut self, delta: i32) -> Option<(PageDescriptor, Option<ArtistView>)> {
         let next = self.position as i32 + delta;
         if next < 0 || next as usize >= self.places.len() {
             return None;
@@ -1346,7 +1431,7 @@ impl Travel {
         self.places.get(self.position).cloned()
     }
 
-    pub fn current(&self) -> Option<&PageDescriptor> {
+    pub fn current(&self) -> Option<&(PageDescriptor, Option<ArtistView>)> {
         self.places.get(self.position)
     }
 }
@@ -1435,7 +1520,7 @@ mod page_tests {
     fn album_page(rows: Vec<Row>) -> PageState {
         let mut page = PageState::new(PageDescriptor::new(PageKind::Album, "a"));
         let header = page.header.clone();
-        page.install_payload(header, rows);
+        page.install_payload(header, rows, None, Vec::new());
         page
     }
 
@@ -1521,7 +1606,12 @@ mod page_tests {
         for kind in [PageKind::Artist, PageKind::Playlist, PageKind::Radio] {
             let mut page = PageState::new(PageDescriptor::new(kind, "p"));
             let header = page.header.clone();
-            page.install_payload(header, vec![song_row("a", Some(1)), song_row("b", Some(2))]);
+            page.install_payload(
+                header,
+                vec![song_row("a", Some(1)), song_row("b", Some(2))],
+                None,
+                Vec::new(),
+            );
             assert!(headers(&page).is_empty(), "{kind:?}");
             assert_eq!(page.display_len(), 2);
         }
@@ -1594,7 +1684,7 @@ mod page_tests {
         assert_eq!(page.display_scroll_target(), 1);
         // A subsequent payload install repairs the projection.
         let header = page.header.clone();
-        page.install_payload(header, page.rows.clone());
+        page.install_payload(header, page.rows.clone(), None, Vec::new());
         assert_eq!(page.display_len(), 4);
         assert_eq!(page.sections.data_to_display(1), 3);
     }
@@ -1732,16 +1822,218 @@ mod page_tests {
         assert!(page.cover(3).is_none());
     }
 
+    fn remote_song_row(title: &str, remote: &str) -> Row {
+        let mut row = song_row(title, None);
+        row.item.cover_remote = remote.into();
+        row
+    }
+
+    fn section(label: &str, data_start: usize, count: usize) -> Section {
+        Section {
+            label: label.to_string(),
+            kind: crate::model::SectionKind::Year,
+            data_start,
+            count,
+        }
+    }
+
+    fn artist_page(view: Option<ArtistView>) -> PageState {
+        PageState::new_with_view(PageDescriptor::new(PageKind::Artist, "ar"), view)
+    }
+
+    #[test]
+    fn artist_page_installs_backend_sections() {
+        let mut page = artist_page(None);
+        assert_eq!(
+            page.artist_view,
+            Some(ArtistView::default()),
+            "an artist page always carries a view, defaulting to Albums/Year"
+        );
+        let header = page.header.clone();
+        page.install_payload(
+            header,
+            vec![
+                song_row("a", None),
+                song_row("b", None),
+                song_row("c", None),
+            ],
+            None,
+            vec![section("2026", 0, 1), section("2025", 1, 2)],
+        );
+        assert_eq!(page.artist_view, Some(ArtistView::default()));
+        assert_eq!(
+            page.backend_sections,
+            vec![section("2026", 0, 1), section("2025", 1, 2)]
+        );
+        assert_eq!(headers(&page), vec!["2026", "2025"]);
+        assert_eq!(
+            page.display_len(),
+            5,
+            "three rows plus the two backend headers"
+        );
+        assert!(matches!(
+            page.display_slot(0),
+            Some(DisplaySlot::Header { section, .. }) if section.label == "2026"
+        ));
+        assert_eq!(page.display_slot(1), Some(DisplaySlot::Item(0)));
+        assert_eq!(page.sections.data_to_display(2), 4);
+    }
+
+    #[test]
+    fn artist_sections_fold_and_clamp_the_cursor() {
+        let mut page = artist_page(None);
+        let header = page.header.clone();
+        page.install_payload(
+            header,
+            vec![
+                song_row("a", None),
+                song_row("b", None),
+                song_row("c", None),
+            ],
+            None,
+            vec![section("2026", 0, 1), section("2025", 1, 2)],
+        );
+        page.select_display(4);
+        assert_eq!(page.cursor_item(), Some(2));
+        page.apply_folds(&std::collections::HashSet::from(["2026".to_string()]));
+        assert_eq!(page.display_len(), 4);
+        assert_eq!(page.cursor_item(), Some(2), "the cursor keeps its data row");
+        page.apply_folds(&std::collections::HashSet::new());
+        assert_eq!(page.display_len(), 5);
+    }
+
+    #[test]
+    fn repeated_artist_payload_keeps_the_projection_and_covers() {
+        let mut page = artist_page(Some(ArtistView::new(ArtistScope::Albums, 1)));
+        let header = page.header.clone();
+        let rows = vec![
+            remote_song_row("one", "https://img/one"),
+            remote_song_row("two", "https://img/two"),
+        ];
+        let spans = vec![section("#", 0, 2)];
+        let view = page.artist_view;
+        page.install_payload(header.clone(), rows.clone(), view, spans.clone());
+        let first = page.covers[0].as_ref().expect("remote cover").clone();
+        assert_eq!(headers(&page), vec!["#"]);
+        page.install_payload(header, rows, view, spans);
+        assert_eq!(headers(&page), vec!["#"]);
+        assert!(
+            std::sync::Arc::ptr_eq(&first, page.covers[0].as_ref().expect("remote cover")),
+            "a repeated payload reuses the decoded cover"
+        );
+    }
+
+    #[test]
+    fn single_album_order_change_rebuilds_sections_with_unchanged_rows() {
+        // The 1-album artist: `Year` and `Name` ship the same single row, but
+        // different header spans. The old guard returned early on equal rows
+        // and left the `Year` header over a `Name` ordering.
+        let mut page = artist_page(Some(ArtistView::default()));
+        let header = page.header.clone();
+        let rows = vec![song_row("only", None)];
+        page.install_payload(
+            header.clone(),
+            rows.clone(),
+            Some(ArtistView::default()),
+            vec![Section {
+                label: "2026".into(),
+                kind: crate::model::SectionKind::Year,
+                data_start: 0,
+                count: 1,
+            }],
+        );
+        assert_eq!(headers(&page), vec!["2026"]);
+        let named = ArtistView::new(ArtistScope::Albums, 1);
+        page.install_payload(
+            header,
+            rows,
+            Some(named),
+            vec![Section {
+                label: "#".into(),
+                kind: crate::model::SectionKind::Letter,
+                data_start: 0,
+                count: 1,
+            }],
+        );
+        assert_eq!(
+            page.artist_view,
+            Some(named),
+            "the page adopts the new view"
+        );
+        assert_eq!(headers(&page), vec!["#"], "the projection rebuilt");
+        assert_eq!(page.display_len(), 2);
+    }
+
+    #[test]
+    fn non_artist_payloads_ignore_spans_and_synthesize_disc_sections() {
+        let mut page = PageState::new(PageDescriptor::new(PageKind::Album, "a"));
+        let header = page.header.clone();
+        page.install_payload(
+            header,
+            vec![song_row("a", Some(1)), song_row("b", Some(2))],
+            Some(ArtistView::new(ArtistScope::Songs, 2)),
+            vec![section("Album", 0, 2)],
+        );
+        assert_eq!(page.artist_view, None, "non-artist pages never keep a view");
+        assert_eq!(
+            page.backend_sections.len(),
+            1,
+            "the payload is stored verbatim, but never published as sections"
+        );
+        assert_eq!(headers(&page), vec!["Disc 1", "Disc 2"]);
+        assert_eq!(page.display_len(), 4);
+    }
+
+    #[test]
+    fn malformed_artist_spans_fall_back_to_identity() {
+        for spans in [
+            vec![section("A", 1, 2)],
+            vec![section("A", 0, 2), section("B", 3, 2)],
+            vec![section("A", 0, 1), section("B", 1, 1)],
+            vec![section("A", 0, 0)],
+        ] {
+            let mut page = artist_page(None);
+            let header = page.header.clone();
+            let view = page.artist_view;
+            page.install_payload(
+                header,
+                vec![
+                    song_row("a", None),
+                    song_row("b", None),
+                    song_row("c", None),
+                ],
+                view,
+                spans.clone(),
+            );
+            assert!(
+                headers(&page).is_empty(),
+                "unpartitioned spans {spans:?} must degrade to the identity"
+            );
+            assert_eq!(page.display_len(), 3);
+            assert_eq!(page.display_slot(1), Some(DisplaySlot::Item(1)));
+        }
+    }
+
+    #[test]
+    fn empty_backend_spans_keep_artist_rows_identity() {
+        let mut page = artist_page(None);
+        let header = page.header.clone();
+        let view = page.artist_view;
+        page.install_payload(header, vec![song_row("a", None)], view, Vec::new());
+        assert!(headers(&page).is_empty());
+        assert_eq!(page.display_len(), 1);
+    }
+
     #[test]
     fn home_clear_prevents_stale_back_targets() {
         let a = PageDescriptor::new(PageKind::Album, "a");
         let b = PageDescriptor::new(PageKind::Album, "b");
         let mut travel = Travel::default();
-        travel.open(a);
+        travel.open(a, None);
         // Back from A reaches Home (no entry); the app then clears the log.
         assert!(travel.back().is_none());
         travel.clear();
-        travel.open(b);
+        travel.open(b, None);
         // Back from B must reach Home, not the previous session's A.
         assert!(travel.back().is_none());
         assert_eq!(travel.places.len(), 1);
@@ -1750,10 +2042,10 @@ mod page_tests {
     #[test]
     fn travel_log_back_and_forward() {
         let mut travel = Travel::default();
-        travel.open(PageDescriptor::new(PageKind::Album, "a"));
-        travel.open(PageDescriptor::new(PageKind::Artist, "b"));
-        assert_eq!(travel.back().unwrap().id, "a");
-        assert_eq!(travel.step(1).unwrap().id, "b");
+        travel.open(PageDescriptor::new(PageKind::Album, "a"), None);
+        travel.open(PageDescriptor::new(PageKind::Artist, "b"), None);
+        assert_eq!(travel.back().unwrap().0.id, "a");
+        assert_eq!(travel.step(1).unwrap().0.id, "b");
         assert!(travel.step(1).is_none());
     }
 
@@ -1761,8 +2053,8 @@ mod page_tests {
     fn travel_skips_a_duplicate_consecutive_page() {
         let mut travel = Travel::default();
         let album = PageDescriptor::new(PageKind::Album, "same");
-        travel.open(album.clone());
-        travel.open(album);
+        travel.open(album.clone(), None);
+        travel.open(album, None);
         assert_eq!(travel.places.len(), 1);
         assert!(travel.back().is_none());
     }
@@ -1771,12 +2063,51 @@ mod page_tests {
     fn travel_truncates_forward_history_on_open() {
         let mut travel = Travel::default();
         for id in ["a", "b", "c"] {
-            travel.open(PageDescriptor::new(PageKind::Album, id));
+            travel.open(PageDescriptor::new(PageKind::Album, id), None);
         }
         travel.back();
-        travel.open(PageDescriptor::new(PageKind::Album, "d"));
+        travel.open(PageDescriptor::new(PageKind::Album, "d"), None);
         assert_eq!(travel.places.len(), 3);
-        assert_eq!(travel.current().unwrap().id, "d");
+        assert_eq!(travel.current().unwrap().0.id, "d");
+    }
+
+    #[test]
+    fn travel_restores_the_exact_artist_view() {
+        let artist = PageDescriptor::new(PageKind::Artist, "ar");
+        let albums = PageState::new(artist.clone()).artist_view;
+        let songs = Some(ArtistView::new(ArtistScope::Songs, 2));
+        assert_eq!(albums, Some(ArtistView::default()));
+        let mut travel = Travel::default();
+        travel.open(artist.clone(), albums);
+        travel.open(PageDescriptor::new(PageKind::Album, "x"), None);
+        travel.open(artist.clone(), songs);
+        let (descriptor, view) = travel.back().unwrap();
+        assert_eq!(descriptor, PageDescriptor::new(PageKind::Album, "x"));
+        assert_eq!(view, None, "album pages never carry an artist view");
+        let (descriptor, view) = travel.back().unwrap();
+        assert_eq!(descriptor, artist);
+        assert_eq!(view, albums, "the first artist visit restores Albums/Year");
+        assert_eq!(travel.step(1).unwrap().1, None);
+        let (_, view) = travel.step(1).unwrap();
+        assert_eq!(
+            view, songs,
+            "the second artist visit restores Songs/Year (order 2)"
+        );
+    }
+
+    #[test]
+    fn travel_dedupes_on_the_descriptor_view_pair() {
+        let artist = PageDescriptor::new(PageKind::Artist, "ar");
+        let mut travel = Travel::default();
+        let albums = Some(ArtistView::default());
+        travel.open(artist.clone(), albums);
+        // Re-opening the same artist page at the same view is the same place...
+        travel.open(artist.clone(), albums);
+        assert_eq!(travel.places.len(), 1);
+        // ...but switching its sub-scope is a distinct place.
+        travel.open(artist, Some(ArtistView::new(ArtistScope::Songs, 0)));
+        assert_eq!(travel.places.len(), 2);
+        assert!(travel.back().is_some());
     }
 }
 

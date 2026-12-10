@@ -15,6 +15,139 @@ pub(in crate::ui) fn description_offset(current: f32, delta: f32, max: f32) -> f
     (current + delta).clamp(0.0, max.max(0.0))
 }
 
+/// The modal overlays that own the keyboard. Each is captured separately so
+/// the routing table can be exercised flag by flag in unit tests; any one of
+/// them makes `Shift-H/J/K/L` a no-op instead of mutating a hidden surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(in crate::ui) struct ShiftOverlays {
+    pub login: bool,
+    pub settings: bool,
+    pub description: bool,
+    pub command_line: bool,
+    pub line_search: bool,
+    pub lyrics: bool,
+    pub fullscreen: bool,
+    pub queue: bool,
+}
+
+impl ShiftOverlays {
+    /// Whether any overlay currently owns the keyboard.
+    fn any(self) -> bool {
+        self.login
+            || self.settings
+            || self.description
+            || self.command_line
+            || self.line_search
+            || self.lyrics
+            || self.fullscreen
+            || self.queue
+    }
+}
+
+/// A pure snapshot of the surfaces `Shift-H/J/K/L` routes between. Capturing
+/// it once lets [`shift_target`] be a total, unit-testable decision instead of
+/// a chain of `self` mutations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::ui) struct ShiftRoute {
+    pub overlays: ShiftOverlays,
+    pub search_open: bool,
+    pub search_loaded: bool,
+    /// The open page kind, `None` at Home.
+    pub page_kind: Option<PageKind>,
+    /// The open artist page's sub-scope/order; `None` for every other page.
+    pub artist_view: Option<state::ArtistView>,
+    /// The main library scope, so a Home dispatch can name its target.
+    pub library_scope: Scope,
+}
+
+impl Default for ShiftRoute {
+    fn default() -> Self {
+        Self {
+            overlays: ShiftOverlays::default(),
+            search_open: false,
+            search_loaded: false,
+            page_kind: None,
+            artist_view: None,
+            library_scope: Scope::Albums,
+        }
+    }
+}
+
+/// The axis a Shift key walks: the sub-scope/filter (`J`/`K`) or the order
+/// (`H`/`L`). They share one routing table because every surface decides both
+/// from the same snapshot.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::ui) enum ShiftAxis {
+    Scope,
+    Order,
+}
+
+/// What one `Shift-H/J/K/L` press does on the captured surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::ui) enum ShiftTarget {
+    /// Swallow the key: an overlay, the open search's scope axis, or a page
+    /// kind with no sub-scope/order vocabulary.
+    Ignore,
+    /// The floating search owns `Shift-H/L`: step its scope tab.
+    SearchScope(i32),
+    /// The open artist page: re-open it at the new sub-scope/order.
+    Artist(state::ArtistView),
+    /// The main library `ViewState`: switch scope.
+    LibraryScope(Scope),
+    /// The main library `ViewState`: cycle order (`true` = next).
+    LibraryOrder(bool),
+}
+
+/// Route one `Shift-H/J/K/L` press (plan §2.3).
+///
+/// Order of the guards matters: overlays first (never mutate a surface the
+/// user cannot see), then the open floating search, then the open page (only
+/// an Artist page has a view to cycle), and only then the main library view.
+pub(in crate::ui) fn shift_target(route: &ShiftRoute, axis: ShiftAxis, next: bool) -> ShiftTarget {
+    if route.overlays.any() {
+        return ShiftTarget::Ignore;
+    }
+    if route.search_open && route.search_loaded {
+        // `on_back` closes the overlay but keeps the cached search rows, so the
+        // loaded rows alone must not steal the keys.
+        return match axis {
+            ShiftAxis::Order => ShiftTarget::SearchScope(if next { 1 } else { -1 }),
+            ShiftAxis::Scope => ShiftTarget::Ignore,
+        };
+    }
+    match (route.page_kind, route.artist_view) {
+        (Some(PageKind::Artist), Some(view)) => {
+            let view = match axis {
+                ShiftAxis::Scope => {
+                    if next {
+                        view.next_scope()
+                    } else {
+                        view.prev_scope()
+                    }
+                }
+                ShiftAxis::Order => {
+                    let mut view = view;
+                    view.cycle_order(if next { 1 } else { -1 });
+                    view
+                }
+            };
+            ShiftTarget::Artist(view)
+        }
+        // A page without an artist view has nothing to cycle; mutating the
+        // hidden library scope/order behind it was the R2 leak.
+        (Some(PageKind::Artist), None)
+        | (Some(PageKind::Album | PageKind::Playlist | PageKind::Radio), _) => ShiftTarget::Ignore,
+        (None, _) => match axis {
+            ShiftAxis::Scope => ShiftTarget::LibraryScope(if next {
+                route.library_scope.next()
+            } else {
+                route.library_scope.prev()
+            }),
+            ShiftAxis::Order => ShiftTarget::LibraryOrder(next),
+        },
+    }
+}
+
 fn contrast_after_step(current: f64, direction: i8) -> f64 {
     (((current + f64::from(direction) * 0.1) * 10.0).round() / 10.0).clamp(-1.0, 1.0)
 }
@@ -277,14 +410,48 @@ impl AppRoot {
         cx.notify();
     }
 
+    /// Snapshot the surfaces `Shift-H/J/K/L` routes between (plan §2.3).
+    fn shift_route(&self) -> ShiftRoute {
+        ShiftRoute {
+            overlays: ShiftOverlays {
+                login: self.login.is_some(),
+                settings: self.settings_open,
+                description: self.description.is_some(),
+                command_line: self.command_line.is_open(),
+                line_search: self.line_search.open,
+                lyrics: self.lyrics_overlay,
+                fullscreen: self.fullscreen,
+                queue: self.queue_open,
+            },
+            search_open: self.search_open,
+            search_loaded: self.search.is_some(),
+            page_kind: self.page.as_ref().map(|page| page.descriptor.kind),
+            artist_view: self.page.as_ref().and_then(|page| page.artist_view),
+            library_scope: self.view.scope,
+        }
+    }
+
+    /// Apply one routed `Shift-H/J/K/L` press. The decision is
+    /// [`shift_target`]'s; this only dispatches to the existing surface
+    /// methods so keyboard and IPC share one path.
+    fn dispatch_shift(&mut self, axis: ShiftAxis, next: bool, cx: &mut Context<Self>) {
+        match shift_target(&self.shift_route(), axis, next) {
+            ShiftTarget::Ignore => {}
+            ShiftTarget::SearchScope(delta) => self.move_search_scope(delta),
+            ShiftTarget::Artist(view) => self.reload_artist_page(view),
+            ShiftTarget::LibraryScope(scope) => self.set_scope(scope),
+            ShiftTarget::LibraryOrder(next) => self.cycle_order(next),
+        }
+        cx.notify();
+    }
+
     pub(in crate::ui) fn on_scope_next(
         &mut self,
         _: &ScopeNext,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.set_scope(self.view.scope.next());
-        cx.notify();
+        self.dispatch_shift(ShiftAxis::Scope, true, cx);
     }
 
     pub(in crate::ui) fn on_scope_prev(
@@ -293,8 +460,7 @@ impl AppRoot {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.set_scope(self.view.scope.prev());
-        cx.notify();
+        self.dispatch_shift(ShiftAxis::Scope, false, cx);
     }
 
     pub(in crate::ui) fn on_order_next(
@@ -303,13 +469,7 @@ impl AppRoot {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.search.is_some() {
-            self.move_search_scope(1);
-            cx.notify();
-            return;
-        }
-        self.cycle_order(true);
-        cx.notify();
+        self.dispatch_shift(ShiftAxis::Order, true, cx);
     }
 
     pub(in crate::ui) fn on_order_prev(
@@ -318,13 +478,7 @@ impl AppRoot {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.search.is_some() {
-            self.move_search_scope(-1);
-            cx.notify();
-            return;
-        }
-        self.cycle_order(false);
-        cx.notify();
+        self.dispatch_shift(ShiftAxis::Order, false, cx);
     }
 
     pub(in crate::ui) fn on_refresh(
@@ -1965,6 +2119,26 @@ mod clipboard_tests {
             None
         );
         assert_eq!(clipboard_ids_from_rows(Vec::new()), None);
+    }
+
+    #[test]
+    fn artist_page_song_rows_yank_their_song_ids() {
+        // An artist page's Songs sub-scope paints `RowKind::Song` rows with the
+        // song id in both `item.id` and `song_id`; yank/playlist-add must take
+        // `song_id` so a song row never turns into an album selection.
+        let rows = vec![
+            row(RowKind::Song, "s1", "s1"),
+            row(RowKind::Song, "s2", "s2"),
+        ];
+        assert_eq!(
+            clipboard_ids_from_rows(rows),
+            Some((RowKind::Song, vec!["s1".to_string(), "s2".to_string()]))
+        );
+        // The Albums sub-scope still yanks album ids.
+        assert_eq!(
+            clipboard_ids_from_rows(vec![row(RowKind::Album, "al", "")]),
+            Some((RowKind::Album, vec!["al".to_string()]))
+        );
     }
 
     #[test]

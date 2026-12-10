@@ -599,3 +599,322 @@ mod fold_motion_wiring_tests {
         assert_eq!(motion.fold_progress("missing", &clock), 0.0);
     }
 }
+
+#[cfg(test)]
+mod scroll_memory_key_tests {
+    use super::page_key;
+    use crate::ui::state::{ArtistScope, ArtistView};
+    use crate::ui::{PageDescriptor, PageKind};
+
+    #[test]
+    fn scroll_memory_keys_are_scoped_to_the_artist_view() {
+        let artist = PageDescriptor::new(PageKind::Artist, "ar");
+        let albums_year = Some(ArtistView::default());
+        let albums_name = Some(ArtistView::new(ArtistScope::Albums, 1));
+        let songs_year = Some(ArtistView::new(ArtistScope::Songs, 0));
+        assert_eq!(
+            page_key(&artist, albums_year),
+            page_key(&artist.clone(), albums_year)
+        );
+        assert_ne!(
+            page_key(&artist, albums_year),
+            page_key(&artist.clone(), albums_name),
+            "the order is part of the artist scroll key"
+        );
+        assert_ne!(
+            page_key(&artist, albums_year),
+            page_key(&artist.clone(), songs_year),
+            "the sub-scope is part of the artist scroll key"
+        );
+        // Non-artist pages keep the pre-R2 key, so their scroll memory stays
+        // compatible with earlier sessions.
+        let album = PageDescriptor::new(PageKind::Album, "al");
+        assert_eq!(page_key(&album, None), "album:al");
+    }
+}
+
+#[cfg(test)]
+mod shift_routing_tests {
+    use super::app::actions::{ShiftAxis, ShiftOverlays, ShiftRoute, ShiftTarget, shift_target};
+    use crate::ui::state::{ArtistScope, ArtistView};
+    use crate::ui::{PageKind, Scope};
+
+    fn artist_route() -> ShiftRoute {
+        ShiftRoute {
+            page_kind: Some(PageKind::Artist),
+            artist_view: Some(ArtistView::default()),
+            ..ShiftRoute::default()
+        }
+    }
+
+    fn route_for(kind: PageKind) -> ShiftRoute {
+        ShiftRoute {
+            page_kind: Some(kind),
+            ..ShiftRoute::default()
+        }
+    }
+
+    #[test]
+    fn shift_hjkl_on_an_artist_page_only_changes_the_artist_view() {
+        let route = artist_route();
+        // `Shift-J`/`Shift-K` switch sub-scope and reset that scope's order.
+        assert_eq!(
+            shift_target(&route, ShiftAxis::Scope, true),
+            ShiftTarget::Artist(ArtistView::new(ArtistScope::Songs, 0))
+        );
+        assert_eq!(
+            shift_target(&route, ShiftAxis::Scope, false),
+            ShiftTarget::Artist(ArtistView::new(ArtistScope::Songs, 0))
+        );
+        // `Shift-L`/`Shift-H` cycle the active scope's order.
+        assert_eq!(
+            shift_target(&route, ShiftAxis::Order, true),
+            ShiftTarget::Artist(ArtistView::new(ArtistScope::Albums, 1))
+        );
+        assert_eq!(
+            shift_target(&route, ShiftAxis::Order, false),
+            ShiftTarget::Artist(ArtistView::new(
+                ArtistScope::Albums,
+                crate::library::ARTIST_ALBUM_ORDERS.len() - 1
+            ))
+        );
+        // The decision never names the library surface, whatever its scope is.
+        for scope in Scope::ALL {
+            let route = ShiftRoute {
+                library_scope: scope,
+                ..artist_route()
+            };
+            for axis in [ShiftAxis::Scope, ShiftAxis::Order] {
+                for next in [true, false] {
+                    assert!(
+                        matches!(shift_target(&route, axis, next), ShiftTarget::Artist(_)),
+                        "artist page {axis:?} next={next} must not touch the library view"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn artist_sub_scope_switch_starts_at_that_scopes_default_order() {
+        let songs = ShiftRoute {
+            artist_view: Some(ArtistView::new(ArtistScope::Songs, 3)),
+            ..artist_route()
+        };
+        assert_eq!(
+            shift_target(&songs, ShiftAxis::Scope, true),
+            ShiftTarget::Artist(ArtistView::new(ArtistScope::Albums, 0)),
+            "switching back to Albums resets to the default Year order"
+        );
+        assert_eq!(
+            shift_target(&songs, ShiftAxis::Scope, false),
+            ShiftTarget::Artist(ArtistView::new(ArtistScope::Albums, 0))
+        );
+        // Order cycling inside Songs wraps the song vocabulary.
+        assert_eq!(
+            shift_target(&songs, ShiftAxis::Order, true),
+            ShiftTarget::Artist(ArtistView::new(ArtistScope::Songs, 4))
+        );
+        assert_eq!(
+            shift_target(&songs, ShiftAxis::Order, false),
+            ShiftTarget::Artist(ArtistView::new(ArtistScope::Songs, 2))
+        );
+    }
+
+    #[test]
+    fn non_artist_pages_are_safe_noops() {
+        for kind in [PageKind::Album, PageKind::Playlist, PageKind::Radio] {
+            let route = route_for(kind);
+            for axis in [ShiftAxis::Scope, ShiftAxis::Order] {
+                for next in [true, false] {
+                    assert_eq!(
+                        shift_target(&route, axis, next),
+                        ShiftTarget::Ignore,
+                        "{kind:?} {axis:?} next={next} must not mutate the hidden library"
+                    );
+                }
+            }
+        }
+        // A page that claims to be an artist but carries no view (defensive:
+        // `PageState` always sets one) must not panic or fall through to the
+        // library either.
+        let viewless = route_for(PageKind::Artist);
+        assert_eq!(
+            shift_target(&viewless, ShiftAxis::Order, true),
+            ShiftTarget::Ignore
+        );
+    }
+
+    #[test]
+    fn closed_search_regression_does_not_steal_shift_hjkl() {
+        // `on_back` closes the overlay but keeps the cached search rows: the
+        // old `self.search.is_some()` guard then hijacked Shift-H/L.
+        let route = ShiftRoute {
+            search_open: false,
+            search_loaded: true,
+            ..ShiftRoute::default()
+        };
+        assert_eq!(
+            shift_target(&route, ShiftAxis::Order, true),
+            ShiftTarget::LibraryOrder(true)
+        );
+        assert_eq!(
+            shift_target(&route, ShiftAxis::Order, false),
+            ShiftTarget::LibraryOrder(false)
+        );
+        assert_eq!(
+            shift_target(&route, ShiftAxis::Scope, true),
+            ShiftTarget::LibraryScope(Scope::Songs)
+        );
+        // On an open page it must reach the page, not the cached search.
+        let page = ShiftRoute {
+            search_open: false,
+            search_loaded: true,
+            ..artist_route()
+        };
+        assert_eq!(
+            shift_target(&page, ShiftAxis::Order, true),
+            ShiftTarget::Artist(ArtistView::new(ArtistScope::Albums, 1))
+        );
+    }
+
+    #[test]
+    fn open_search_owns_the_order_axis() {
+        let route = ShiftRoute {
+            search_open: true,
+            search_loaded: true,
+            ..ShiftRoute::default()
+        };
+        assert_eq!(
+            shift_target(&route, ShiftAxis::Order, true),
+            ShiftTarget::SearchScope(1)
+        );
+        assert_eq!(
+            shift_target(&route, ShiftAxis::Order, false),
+            ShiftTarget::SearchScope(-1)
+        );
+        assert_eq!(
+            shift_target(&route, ShiftAxis::Scope, true),
+            ShiftTarget::Ignore,
+            "the search has no sub-scope axis for these keys"
+        );
+        assert_eq!(
+            shift_target(&route, ShiftAxis::Scope, false),
+            ShiftTarget::Ignore
+        );
+        // A search that was never loaded falls through to the surface below.
+        let empty = ShiftRoute {
+            search_open: true,
+            search_loaded: false,
+            ..ShiftRoute::default()
+        };
+        assert_eq!(
+            shift_target(&empty, ShiftAxis::Order, true),
+            ShiftTarget::LibraryOrder(true)
+        );
+    }
+
+    #[test]
+    fn every_overlay_blocks_shift_hjkl() {
+        let overlays = [
+            (
+                "login",
+                ShiftOverlays {
+                    login: true,
+                    ..ShiftOverlays::default()
+                },
+            ),
+            (
+                "settings",
+                ShiftOverlays {
+                    settings: true,
+                    ..ShiftOverlays::default()
+                },
+            ),
+            (
+                "description",
+                ShiftOverlays {
+                    description: true,
+                    ..ShiftOverlays::default()
+                },
+            ),
+            (
+                "command line",
+                ShiftOverlays {
+                    command_line: true,
+                    ..ShiftOverlays::default()
+                },
+            ),
+            (
+                "line search",
+                ShiftOverlays {
+                    line_search: true,
+                    ..ShiftOverlays::default()
+                },
+            ),
+            (
+                "lyrics overlay",
+                ShiftOverlays {
+                    lyrics: true,
+                    ..ShiftOverlays::default()
+                },
+            ),
+            (
+                "fullscreen",
+                ShiftOverlays {
+                    fullscreen: true,
+                    ..ShiftOverlays::default()
+                },
+            ),
+            (
+                "queue",
+                ShiftOverlays {
+                    queue: true,
+                    ..ShiftOverlays::default()
+                },
+            ),
+        ];
+        for (name, overlays) in overlays {
+            // Guard even when a page/search sits behind the overlay.
+            let route = ShiftRoute {
+                overlays,
+                search_open: true,
+                search_loaded: true,
+                ..artist_route()
+            };
+            for axis in [ShiftAxis::Scope, ShiftAxis::Order] {
+                for next in [true, false] {
+                    assert_eq!(
+                        shift_target(&route, axis, next),
+                        ShiftTarget::Ignore,
+                        "{name} must swallow {axis:?} next={next}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn home_shift_walks_the_library_scope_and_order() {
+        let route = ShiftRoute {
+            library_scope: Scope::Artists,
+            ..ShiftRoute::default()
+        };
+        assert_eq!(
+            shift_target(&route, ShiftAxis::Scope, true),
+            ShiftTarget::LibraryScope(Scope::Playlists)
+        );
+        assert_eq!(
+            shift_target(&route, ShiftAxis::Scope, false),
+            ShiftTarget::LibraryScope(Scope::Songs)
+        );
+        assert_eq!(
+            shift_target(&route, ShiftAxis::Order, true),
+            ShiftTarget::LibraryOrder(true)
+        );
+        assert_eq!(
+            shift_target(&route, ShiftAxis::Order, false),
+            ShiftTarget::LibraryOrder(false)
+        );
+    }
+}

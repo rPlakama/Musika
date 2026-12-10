@@ -72,10 +72,7 @@ impl AppRoot {
                 };
                 self.marks.signature = None;
                 self.reload();
-                if let Some(page) = self.page.as_ref() {
-                    let descriptor = page.descriptor.clone();
-                    self.bridge.load_page(descriptor, None);
-                }
+                self.reload_current_page();
                 if let Some(search) = self.search.as_ref() {
                     // Even the empty query (most-played) is catalog-backed.
                     self.bridge.search(search.editor.text.clone());
@@ -342,10 +339,7 @@ impl AppRoot {
                 self.marks.signature = None;
                 self.bridge.refresh_header();
                 self.reload();
-                if let Some(page) = self.page.as_ref() {
-                    let descriptor = page.descriptor.clone();
-                    self.bridge.load_page(descriptor, None);
-                }
+                self.reload_current_page();
                 self.push_toast("Library synced".to_string(), None);
             }
             Event::RadioSaved {
@@ -417,10 +411,7 @@ impl AppRoot {
                 }
                 self.bridge.refresh_header();
                 self.reload();
-                if let Some(page) = self.page.as_ref() {
-                    let descriptor = page.descriptor.clone();
-                    self.bridge.load_page(descriptor, None);
-                }
+                self.reload_current_page();
                 self.push_toast(format!("Wiped {scope}"), None);
             }
 
@@ -526,17 +517,27 @@ impl AppRoot {
                 descriptor,
                 header,
                 rows,
-                ..
+                artist_view,
+                sections,
             } => {
                 if generation < self.page_generation {
                     return;
                 }
-                let fold_labels = self.page_fold_labels();
-                let Some(page) = self
-                    .page
-                    .as_mut()
-                    .filter(|page| page.descriptor == descriptor)
-                else {
+                // The payload's view is authoritative for the fold-memory key:
+                // a reload that switched sub-scope/order must read the folds of
+                // the view it is about to install, not the one being replaced.
+                let resolved_view = state::artist_view_for(descriptor.kind, artist_view);
+                // Rapid `Shift-J/K/H/L` presses queue several requests; when a
+                // reply for a view the page has already switched away from
+                // lands, it must not roll the page back. The newer request's
+                // reply carries a higher generation and installs next.
+                if !self.page.as_ref().is_some_and(|page| {
+                    page.descriptor == descriptor && page.artist_view == resolved_view
+                }) {
+                    return;
+                }
+                let fold_labels = self.page_fold_labels(&descriptor, resolved_view);
+                let Some(page) = self.page.as_mut() else {
                     return;
                 };
                 let old_slot = page.focused_slot();
@@ -547,7 +548,7 @@ impl AppRoot {
                     header.cover_url,
                     header.title
                 );
-                page.install_payload(header, rows);
+                page.install_payload(header, rows, resolved_view, sections);
                 page.apply_folds(&fold_labels);
                 page.loading = false;
                 page.error = None;
@@ -740,13 +741,12 @@ impl AppRoot {
                 {
                     self.pending_playlist_cursor = Some((id, row, moved));
                 }
-                if let Some(descriptor) = self
+                if self
                     .page
                     .as_ref()
-                    .filter(|page| page.descriptor.kind == PageKind::Playlist)
-                    .map(|page| page.descriptor.clone())
+                    .is_some_and(|page| page.descriptor.kind == PageKind::Playlist)
                 {
-                    self.bridge.load_page(descriptor, None);
+                    self.reload_current_page();
                 }
             }
             Event::PlaylistDeleted { id, name, error } => {
@@ -959,6 +959,18 @@ impl AppRoot {
         // server-backed list never had).
         if self.connection_offline || self.view.order_label() == crate::library::DOWNLOADED_ORDER {
             self.reload();
+        }
+        // The artist page filters its rows through the same catalog in offline
+        // mode or on the `Downloaded` ordering, so a download mutation must
+        // rebuild that view with its sub-scope/order intact.
+        if self.page.as_ref().is_some_and(|page| {
+            page.descriptor.kind == PageKind::Artist
+                && (self.connection_offline
+                    || page
+                        .artist_view
+                        .is_some_and(|view| view.order_label() == crate::library::DOWNLOADED_ORDER))
+        }) {
+            self.reload_current_page();
         }
         if let Some((kind, id)) = self.page.as_ref().and_then(|page| {
             matches!(page.descriptor.kind, PageKind::Album | PageKind::Artist)

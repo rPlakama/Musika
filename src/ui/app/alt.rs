@@ -161,24 +161,6 @@ impl AppRoot {
         }
     }
 
-    pub(in crate::ui) fn alt_target_for_row(&self, row: &Row) -> AltTarget {
-        AltTarget {
-            kind: row.kind,
-            id: row.id.clone(),
-            album_id: row.album_id.clone(),
-            song_id: row.song_id.clone(),
-            playlist_id: if row.kind == RowKind::Playlist {
-                row.id.clone()
-            } else {
-                String::new()
-            },
-            radio_seed_kind: String::new(),
-            radio_seed_id: String::new(),
-            ids: vec![row.id.clone()],
-            selection: false,
-        }
-    }
-
     pub(in crate::ui) fn alt_anchor_for(
         &self,
         handle: &UniformListScrollHandle,
@@ -470,11 +452,7 @@ impl AppRoot {
                 }
             }
             let row = scoped.get(cursor)?;
-            return Some((
-                self.alt_menu_for_row(row),
-                self.alt_target_for_row(row),
-                anchor,
-            ));
+            return Some((self.alt_menu_for_row(row), alt_target_for_row(row), anchor));
         }
 
         if self.queue_open && self.queue_list.selection.active() {
@@ -555,7 +533,7 @@ impl AppRoot {
             let row = page.rows.get(page.cursor_item()?)?;
             return Some((
                 self.alt_menu_for_row(row),
-                self.alt_target_for_row(row),
+                alt_target_for_row(row),
                 self.alt_scroll_anchor(
                     &self.page_scroll_modal,
                     page.display_cursor(),
@@ -589,7 +567,7 @@ impl AppRoot {
         let row = self.view.rows.get(self.view.cursor_item()?)?;
         Some((
             self.alt_menu_for_row(row),
-            self.alt_target_for_row(row),
+            alt_target_for_row(row),
             self.alt_scroll_anchor(
                 &self.library_scroll,
                 self.view.display_cursor(),
@@ -941,6 +919,28 @@ impl AppRoot {
     }
 }
 
+/// The quick-action target of one row. Pure (unlike the `AppRoot` wrappers)
+/// so the row-kind mapping is unit-testable: an artist page's song rows must
+/// carry their song/album ids so favorite, go-to-album and go-to-artist all
+/// dispatch as songs, not as the album the row sits under.
+pub(in crate::ui) fn alt_target_for_row(row: &Row) -> AltTarget {
+    AltTarget {
+        kind: row.kind,
+        id: row.id.clone(),
+        album_id: row.album_id.clone(),
+        song_id: row.song_id.clone(),
+        playlist_id: if row.kind == RowKind::Playlist {
+            row.id.clone()
+        } else {
+            String::new()
+        },
+        radio_seed_kind: String::new(),
+        radio_seed_id: String::new(),
+        ids: vec![row.id.clone()],
+        selection: false,
+    }
+}
+
 /// Position of `anchor` among the selected data indices. A header cursor
 /// anchors on its section start, which can sit just outside the selected rows
 /// (the range may end on the header); fall back to the nearest selected row so
@@ -955,7 +955,28 @@ fn nearest_selected(indices: &[usize], anchor: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::nearest_selected;
+    use super::{alt_target_for_row, nearest_selected};
+    use crate::ui::state::{Row, RowKind};
+
+    fn row(kind: RowKind, id: &str, album_id: &str, song_id: &str) -> Row {
+        Row {
+            item: crate::model::ItemMeta {
+                id: id.to_string(),
+                title: String::new(),
+                cover_url: String::new(),
+                cover_remote: String::new(),
+                album_id: album_id.to_string(),
+            },
+            track: String::new(),
+            disc_number: None,
+            kind,
+            subtitle: String::new(),
+            meta: String::new(),
+            song_id: song_id.to_string(),
+            starred: false,
+            rating: 0,
+        }
+    }
 
     #[test]
     fn nearest_selected_finds_the_anchor_or_the_next_row() {
@@ -963,5 +984,22 @@ mod tests {
         assert_eq!(nearest_selected(&[3, 4, 5], 1), 0);
         assert_eq!(nearest_selected(&[3, 4, 5], 9), 2);
         assert_eq!(nearest_selected(&[], 0), 0);
+    }
+
+    #[test]
+    fn artist_page_rows_keep_their_quick_action_ids() {
+        // `PageKind::Artist` / `ArtistScope::Albums` row.
+        let album = alt_target_for_row(&row(RowKind::Album, "al", "al", ""));
+        assert_eq!(album.kind, RowKind::Album);
+        assert_eq!((album.id.as_str(), album.album_id.as_str()), ("al", "al"));
+        assert_eq!(album.song_id, "");
+        // `PageKind::Artist` / `ArtistScope::Songs` row: the ids must name the
+        // song, with its album kept for the go-to-album/artist verbs.
+        let song = alt_target_for_row(&row(RowKind::Song, "s1", "al", "s1"));
+        assert_eq!(song.kind, RowKind::Song);
+        assert_eq!((song.id.as_str(), song.song_id.as_str()), ("s1", "s1"));
+        assert_eq!(song.album_id, "al");
+        assert_eq!(song.ids, vec!["s1".to_string()]);
+        assert!(!song.selection);
     }
 }

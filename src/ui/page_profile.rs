@@ -26,6 +26,8 @@ pub enum PageAction {
     PlayAlbum,
     PlayPlaylist,
     PlayRadio,
+    /// Queue an artist page's ordered/filtered song list from this row.
+    PlayArtistSongs,
 }
 
 #[derive(Debug, Clone)]
@@ -149,11 +151,16 @@ impl PageProfile {
 }
 
 impl PageAction {
+    /// A page row overrides the page-level action by its own kind: an artist
+    /// page lists albums (open the album) or songs (play the artist's list).
     fn or_row(self, row: &Row, kind: PageKind) -> PageAction {
-        if matches!(kind, PageKind::Artist) && row.kind == RowKind::Album {
-            PageAction::OpenAlbum
-        } else {
-            self
+        if kind != PageKind::Artist {
+            return self;
+        }
+        match row.kind {
+            RowKind::Album => PageAction::OpenAlbum,
+            RowKind::Song => PageAction::PlayArtistSongs,
+            RowKind::Artist | RowKind::Playlist => self,
         }
     }
 }
@@ -201,7 +208,13 @@ mod tests {
         let artist = PageProfile::for_descriptor(&PageDescriptor::new(PageKind::Artist, "ar"));
         assert_eq!(
             artist.row_action(&row(RowKind::Album)),
-            PageAction::OpenAlbum
+            PageAction::OpenAlbum,
+            "an artist page album row opens the album"
+        );
+        assert_eq!(
+            artist.row_action(&row(RowKind::Song)),
+            PageAction::PlayArtistSongs,
+            "an artist page song row plays the artist's ordered list"
         );
         let album = PageProfile::for_descriptor(&PageDescriptor::new(PageKind::Album, "a"));
         assert_eq!(album.row_action(&row(RowKind::Song)), PageAction::PlayAlbum);
@@ -212,5 +225,10 @@ mod tests {
         );
         let radio = PageProfile::for_descriptor(&PageDescriptor::radio("album", "s"));
         assert_eq!(radio.row_action(&row(RowKind::Song)), PageAction::PlayRadio);
+        // Non-artist pages keep their page-level action for album rows too.
+        assert_eq!(
+            album.row_action(&row(RowKind::Album)),
+            PageAction::PlayAlbum
+        );
     }
 }

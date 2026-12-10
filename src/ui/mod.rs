@@ -1410,14 +1410,17 @@ struct AppRoot {
     warm: std::collections::HashMap<(Scope, usize), WarmPayload>,
     /// Session fold memory per library scope/order, page identity and queue.
     library_folds: std::collections::HashMap<(Scope, usize), std::collections::HashSet<String>>,
-    page_folds: std::collections::HashMap<(PageKind, String), std::collections::HashSet<String>>,
+    page_folds: std::collections::HashMap<
+        (PageKind, String, Option<state::ArtistView>),
+        std::collections::HashSet<String>,
+    >,
     queue_folds: std::collections::HashSet<String>,
     /// Per-surface section fold animations (RetractAnim). Each store keys its
     /// `Behavior`s by section label and seeds (settles silently) when the
     /// surface identity it is handed changes; a live toggle animates through
     /// [`anim::FoldMotionState::on_toggle`].
     library_fold_motion: anim::FoldMotionState<(Scope, usize)>,
-    page_fold_motion: anim::FoldMotionState<(PageKind, String)>,
+    page_fold_motion: anim::FoldMotionState<(PageKind, String, Option<state::ArtistView>)>,
     queue_fold_motion: anim::FoldMotionState<()>,
     /// A fold happened this frame: its animated viewport follow is deferred
     /// until the new `uniform_list` layout has necessarily been measured, so
@@ -1566,10 +1569,7 @@ impl AppRoot {
                             // bridge surfaces the core did not replay itself.
                             this.bridge.refresh_header();
                             this.bridge.load_library(this.view.scope, this.view.order);
-                            if let Some(page) = this.page.as_ref() {
-                                let descriptor = page.descriptor.clone();
-                                this.bridge.load_page(descriptor, None);
-                            }
+                            this.reload_current_page();
                         }
                         UiUpdate::Reconnecting(reason) => {
                             this.state_seeded = false;

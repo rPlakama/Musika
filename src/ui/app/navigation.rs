@@ -87,12 +87,27 @@ impl AppRoot {
             .reconcile(key, &page.sections, &self.clock);
     }
 
+    /// Session fold labels for one page identity/view. The `Event::Page`
+    /// handler passes the payload's view (which can differ from the open
+    /// page's while a switch is in flight); everything else uses the open
+    /// page's view.
+    pub(in crate::ui) fn page_fold_labels(
+        &self,
+        descriptor: &PageDescriptor,
+        artist_view: Option<state::ArtistView>,
+    ) -> std::collections::HashSet<String> {
+        self.page_folds
+            .get(&page_fold_key(descriptor, artist_view))
+            .cloned()
+            .unwrap_or_default()
+    }
+
     /// Persist the open page's fold labels after a restore/reveal.
     pub(in crate::ui) fn remember_page_folds(&mut self) {
         let Some(page) = self.page.as_ref() else {
             return;
         };
-        let key = page_fold_key(&page.descriptor);
+        let key = page_fold_key(&page.descriptor, page.artist_view);
         let labels = page.sections.folded_labels();
         if labels.is_empty() {
             self.page_folds.remove(&key);
@@ -302,17 +317,6 @@ impl AppRoot {
         self.queue_focus = FocusedSlot::at(&sections, self.queue_list.cursor);
     }
 
-    /// Session fold labels for the open page.
-    pub(in crate::ui) fn page_fold_labels(&self) -> std::collections::HashSet<String> {
-        let Some(page) = self.page.as_ref() else {
-            return std::collections::HashSet::new();
-        };
-        self.page_folds
-            .get(&page_fold_key(&page.descriptor))
-            .cloned()
-            .unwrap_or_default()
-    }
-
     pub(in crate::ui) fn toggle_page_fold(&mut self, section_idx: usize, from_keyboard: bool) {
         let Some(page) = self.page.as_ref() else {
             return;
@@ -323,7 +327,7 @@ impl AppRoot {
         if from_keyboard {
             self.hovered_section = None;
         }
-        let key = page_fold_key(&page.descriptor);
+        let key = page_fold_key(&page.descriptor, page.artist_view);
         let focus = page.focused_slot();
         let selection_anchor = page.selection_anchor_data();
         if let Some(page) = self.page.as_mut() {
@@ -845,15 +849,19 @@ impl AppRoot {
         self.request_page_notes(&descriptor);
         self.remember_current();
         self.hovered_page = None;
-        self.travel.open(descriptor.clone());
-        self.page = Some(PageState::new(descriptor.clone()));
+        // A fresh visit opens the artist page at its default sub-scope/order
+        // (`Albums`/`Year`); Travel restores an explicit view instead.
+        let page = PageState::new(descriptor.clone());
+        let artist_view = page.artist_view;
+        self.travel.open(descriptor.clone(), artist_view);
+        self.page = Some(page);
         // `page_generation` is the highest accepted reply token, assigned by
         // the bridge per request. Never reset it on navigation: the bridge
         // counter is monotonic, so keeping the last accepted value lets a
         // delayed reply for an earlier request (same descriptor reopened
         // before the first answer landed) be rejected as stale. Resetting it
         // to 0 made every such reply look current.
-        self.bridge.load_page(descriptor, None);
+        self.bridge.load_page(descriptor, artist_view);
         self.follow_page(false);
     }
 
@@ -890,11 +898,11 @@ impl AppRoot {
         self.pending_fold_follow = None;
         self.remember_current();
         match self.travel.back() {
-            Some(descriptor) => {
+            Some((descriptor, artist_view)) => {
                 self.hovered_page = None;
-                self.page = Some(PageState::new(descriptor.clone()));
+                self.page = Some(PageState::new_with_view(descriptor.clone(), artist_view));
                 self.request_page_notes(&descriptor);
-                self.bridge.load_page(descriptor, None);
+                self.bridge.load_page(descriptor, artist_view);
                 self.follow_page(false);
             }
             None => {
@@ -917,15 +925,71 @@ impl AppRoot {
         self.status_focus = None;
         self.hovered_section = None;
         self.remember_current();
-        if let Some(descriptor) = self.travel.step(delta) {
+        if let Some((descriptor, artist_view)) = self.travel.step(delta) {
             self.retract_playback();
             self.page_fold_motion.clear();
             self.pending_fold_follow = None;
-            self.page = Some(PageState::new(descriptor.clone()));
+            self.page = Some(PageState::new_with_view(descriptor.clone(), artist_view));
             self.request_page_notes(&descriptor);
-            self.bridge.load_page(descriptor, None);
+            self.bridge.load_page(descriptor, artist_view);
             self.follow_page(false);
         }
+    }
+
+    /// Reload the open page for the current session/connection, carrying its
+    /// artist sub-view so a reconnect or sync never silently drops an artist
+    /// page back to the default order.
+    pub(in crate::ui) fn reload_current_page(&self) {
+        let Some(page) = self.page.as_ref() else {
+            return;
+        };
+        self.bridge
+            .load_page(page.descriptor.clone(), page.artist_view);
+    }
+
+    /// Switch the open artist page to another sub-scope/order (`Shift-J/K`,
+    /// `Shift-H/L`).
+    ///
+    /// The old view's scroll row and fold labels are remembered first, then the
+    /// page is cleared to a loading state with the cursor/selection/scroll at
+    /// the head of the new view. The bridge reply carries the new `Event::Page`
+    /// generation, so rapid Shift presses race safely: a reply for an older
+    /// request is dropped by the generation guard.
+    pub(in crate::ui) fn reload_artist_page(&mut self, view: state::ArtistView) {
+        let Some(page) = self.page.as_ref() else {
+            return;
+        };
+        if page.descriptor.kind != PageKind::Artist || page.artist_view == Some(view) {
+            return;
+        }
+        self.remember_current();
+        self.remember_page_folds();
+        self.status_focus = None;
+        self.hovered_page = None;
+        self.hovered_section = None;
+        // A different sub-scope/order is a new fold surface: seed it settled
+        // instead of replaying the old view's in-flight fold on shared labels.
+        self.page_fold_motion.clear();
+        self.pending_fold_follow = None;
+        let Some(page) = self.page.as_mut() else {
+            return;
+        };
+        page.artist_view = Some(view);
+        page.rows.clear();
+        page.backend_sections.clear();
+        page.sections = SectionIndex::default();
+        page.covers.clear();
+        page.list.clear();
+        page.loading = true;
+        page.error = None;
+        // `land_page(0)` clamps the display cursor to the empty projection and
+        // resets the scroll modal so the new order always starts at the top.
+        self.land_page(0);
+        let Some(page) = self.page.as_ref() else {
+            return;
+        };
+        let descriptor = page.descriptor.clone();
+        self.bridge.load_page(descriptor, Some(view));
     }
 
     pub(in crate::ui) fn cycle_order(&mut self, next: bool) {
@@ -945,7 +1009,7 @@ impl AppRoot {
 
     pub(in crate::ui) fn remember_current(&self) {
         if let Some(page) = self.page.as_ref() {
-            let key = page_key(&page.descriptor);
+            let key = page_key(&page.descriptor, page.artist_view);
             let Some(anchor) = page.focused_data_anchor() else {
                 return;
             };
@@ -1004,6 +1068,19 @@ impl AppRoot {
                 // playlist head. The core maps the row to its queue index after
                 // offline rows are skipped.
                 self.bridge.quick_play_playlist(descriptor.id, index);
+            }
+            page_profile::PageAction::PlayArtistSongs => {
+                if let Some(page) = self.page.as_ref()
+                    && let Some(view) = page.artist_view
+                {
+                    // The backend built the same ordered/filtered list the
+                    // page paints, so the row's data index is its queue start.
+                    self.bridge.play_artist_songs(
+                        page.descriptor.id.clone(),
+                        view.order_label().to_string(),
+                        index,
+                    );
+                }
             }
             page_profile::PageAction::PlayRadio => {
                 let seed_kind = descriptor
@@ -1107,19 +1184,21 @@ fn library_fold_key(scope: Scope, order: usize) -> (Scope, usize) {
 }
 
 /// Session fold-memory key for one page identity.
-fn page_fold_key(descriptor: &PageDescriptor) -> (PageKind, String) {
-    (descriptor.kind, descriptor.id.clone())
+///
+/// The artist sub-scope/order is part of the identity: folding `"2024"` under
+/// `Albums/Year` must never collide with `Songs/Year` (or `Albums/Name`) on the
+/// same artist. Album/Playlist/Radio pages pass `None`.
+pub(in crate::ui) fn page_fold_key(
+    descriptor: &PageDescriptor,
+    artist_view: Option<state::ArtistView>,
+) -> (PageKind, String, Option<state::ArtistView>) {
+    (descriptor.kind, descriptor.id.clone(), artist_view)
 }
 
-/// Animation identity of the open page.
-///
-/// S2 keys the fold animation on the page identity, exactly like the session
-/// fold memory; S5 extends this to the plan's
-/// `(PageKind, String, Option<ArtistView>)` key and fills the artist
-/// sub-scope/order so folding `"2024"` under `Albums/Year` never collides with
-/// another artist order.
-fn page_motion_key(page: &PageState) -> (PageKind, String) {
-    (page.descriptor.kind, page.descriptor.id.clone())
+/// Animation identity of the open page: the session fold key, so the fold
+/// animation store and the fold memory can never disagree about the surface.
+fn page_motion_key(page: &PageState) -> (PageKind, String, Option<state::ArtistView>) {
+    page_fold_key(&page.descriptor, page.artist_view)
 }
 
 /// Arm the deferred post-prepaint follow for a fold.
@@ -1213,6 +1292,7 @@ mod tests {
         page_motion_key, prune_page_emphases, remap_selection_anchor, window_requests,
     };
     use crate::ui::sections::SectionIndex;
+    use crate::ui::state::{ArtistScope, ArtistView};
     use crate::ui::{LineSurface, PageDescriptor, PageKind, PageState, RowEmphasis, Scope};
     use std::collections::HashMap;
 
@@ -1258,16 +1338,46 @@ mod tests {
         );
         let album = PageDescriptor::new(PageKind::Album, "x");
         let artist = PageDescriptor::new(PageKind::Artist, "x");
-        assert_eq!(page_fold_key(&album), page_fold_key(&album.clone()));
+        assert_eq!(
+            page_fold_key(&album, None),
+            page_fold_key(&album.clone(), None)
+        );
         assert_ne!(
-            page_fold_key(&album),
-            page_fold_key(&PageDescriptor::new(PageKind::Album, "y")),
+            page_fold_key(&album, None),
+            page_fold_key(&PageDescriptor::new(PageKind::Album, "y"), None),
             "page id is part of the page key"
         );
         assert_ne!(
-            page_fold_key(&album),
-            page_fold_key(&artist),
+            page_fold_key(&album, None),
+            page_fold_key(&artist, None),
             "page kind is part of the page key"
+        );
+    }
+
+    #[test]
+    fn artist_fold_keys_are_scoped_to_the_sub_scope_and_order() {
+        let artist = PageDescriptor::new(PageKind::Artist, "ar");
+        let albums_year = Some(ArtistView::default());
+        let albums_name = Some(ArtistView::new(ArtistScope::Albums, 1));
+        let songs_year = Some(ArtistView::new(ArtistScope::Songs, 2));
+        assert_eq!(
+            page_fold_key(&artist, albums_year),
+            page_fold_key(&artist.clone(), albums_year)
+        );
+        assert_ne!(
+            page_fold_key(&artist, albums_year),
+            page_fold_key(&artist.clone(), albums_name),
+            "the order is part of an artist page's fold key"
+        );
+        assert_ne!(
+            page_fold_key(&artist, albums_year),
+            page_fold_key(&artist.clone(), songs_year),
+            "the sub-scope is part of an artist page's fold key"
+        );
+        assert_ne!(
+            page_fold_key(&artist, songs_year),
+            page_fold_key(&artist, None),
+            "a page without a view never shares an artist page's folds"
         );
     }
 
@@ -1280,13 +1390,13 @@ mod tests {
         assert_eq!(page_motion_key(&album), page_motion_key(&same));
         assert_eq!(
             page_motion_key(&album),
-            (PageKind::Album, "x".to_string()),
-            "S2 keys on the page identity; S5 appends the artist sub-view"
+            (PageKind::Album, "x".to_string(), None),
+            "non-artist pages carry no artist sub-view"
         );
         assert_eq!(
             page_motion_key(&album),
-            page_fold_key(&album.descriptor),
-            "the animation key mirrors the session fold-memory key for now"
+            page_fold_key(&album.descriptor, album.artist_view),
+            "the animation key mirrors the session fold-memory key"
         );
         assert_ne!(
             page_motion_key(&album),
@@ -1297,6 +1407,32 @@ mod tests {
             page_motion_key(&album),
             page_motion_key(&other_kind),
             "the page kind is part of the animation key"
+        );
+    }
+
+    #[test]
+    fn artist_page_motion_keys_are_isolated_per_sub_scope_and_order() {
+        let descriptor = PageDescriptor::new(PageKind::Artist, "ar");
+        let albums_year = PageState::new_with_view(descriptor.clone(), None);
+        let albums_name = PageState::new_with_view(
+            descriptor.clone(),
+            Some(ArtistView::new(ArtistScope::Albums, 1)),
+        );
+        let songs_year =
+            PageState::new_with_view(descriptor, Some(ArtistView::new(ArtistScope::Songs, 0)));
+        assert_eq!(
+            page_motion_key(&albums_year),
+            page_motion_key(&albums_year.clone())
+        );
+        assert_ne!(
+            page_motion_key(&albums_year),
+            page_motion_key(&albums_name),
+            "folding a shared label (`2024`) under another order is another surface"
+        );
+        assert_ne!(
+            page_motion_key(&albums_year),
+            page_motion_key(&songs_year),
+            "folding a shared label under another sub-scope is another surface"
         );
     }
 

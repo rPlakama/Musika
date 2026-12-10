@@ -430,8 +430,23 @@ pub(crate) fn collage_art_from_sources(
     mosaic.into_any_element()
 }
 
-pub(crate) fn page_key(descriptor: &PageDescriptor) -> String {
-    format!("{}:{}", descriptor.kind.api_kind(), descriptor.id)
+/// The scroll-memory key of one page. Artist pages carry their sub-scope and
+/// order so switching `Albums/Year <- Albums/Name <- Songs/Year` never reuses
+/// another view's remembered row; every other page kind has one key.
+pub(crate) fn page_key(
+    descriptor: &PageDescriptor,
+    artist_view: Option<crate::model::ArtistView>,
+) -> String {
+    match artist_view {
+        Some(view) => format!(
+            "{}:{}:{}:{}",
+            descriptor.kind.api_kind(),
+            descriptor.id,
+            view.scope.key(),
+            view.order_label()
+        ),
+        None => format!("{}:{}", descriptor.kind.api_kind(), descriptor.id),
+    }
 }
 
 pub(crate) fn format_time(seconds: f64) -> String {

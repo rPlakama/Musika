@@ -272,7 +272,6 @@ impl AppRoot {
 
         if let Some(page) = self.page.as_ref() {
             let range = self.page_scroll_modal.visible_range(page.display_len());
-            let artist = matches!(page.descriptor.kind, state::PageKind::Artist);
             // Data-indexed so `LineHit.row` stays a cursor/track coordinate.
             let mut lines = vec![None; page.rows.len()];
             for display_index in range {
@@ -282,7 +281,11 @@ impl AppRoot {
                 let Some(row) = page.rows.get(index) else {
                     continue;
                 };
-                let line = if artist {
+                // Shape by the row's own kind, not the page kind: an artist
+                // page lists album cards in its Albums sub-scope and normal
+                // song rows in Songs, and the `/` buffer must treat the song
+                // rows like any other track list.
+                let line = if row.kind == state::RowKind::Album {
                     LineRow::new(row.title.clone(), row.subtitle.clone(), row.meta.clone())
                 } else {
                     LineRow::with_extra(

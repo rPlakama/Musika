@@ -51,10 +51,6 @@ pub struct Fonts {
     /// Muted item count trailing a section header.
     pub section_count: f32,
     /// Compact settings category heading.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "consumed by the settings category segment")
-    )]
     pub settings_category: f32,
 }
 

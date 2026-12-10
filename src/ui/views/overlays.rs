@@ -2,6 +2,7 @@
 
 use super::super::text_modal::TextBoxStyle;
 use super::super::*;
+use crate::ui::app::actions::SettingsCategory;
 
 impl AppRoot {
     pub(in crate::ui) fn description_overlay(
@@ -87,7 +88,7 @@ impl AppRoot {
         if !self.settings_open {
             return None;
         }
-        let rows = self.settings_rows();
+        let rows = self.settings_actions();
         // The panel is taller than a short window: bound it to the viewport
         // (minus the window margins) and let the list scroll instead of
         // painting past the bottom edge.
@@ -117,7 +118,18 @@ impl AppRoot {
                     .text_color(rgb(palette::on_surface_variant()))
                     .child("j/k move · Enter change · Esc close"),
             );
-        for (index, (label, value)) in rows.iter().enumerate() {
+        let mut previous_category = None;
+        for (index, (label, value, action)) in rows.iter().enumerate() {
+            let category = action.category();
+            if category != previous_category {
+                if let Some(category) = category {
+                    panel = panel.child(settings_category_heading(
+                        category,
+                        self.visuals.fonts.settings_category,
+                    ));
+                }
+                previous_category = category;
+            }
             let selected = index == self.settings_cursor;
             panel = panel.child(
                 div()
@@ -905,4 +917,28 @@ impl AppRoot {
                     ),
             )
     }
+}
+
+/// Compact non-selectable heading for one settings category.
+fn settings_category_heading(category: SettingsCategory, font_size: f32) -> gpui::Div {
+    div()
+        .w_full()
+        .pt(px(8.0))
+        .pb(px(2.0))
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(
+            div()
+                .text_size(px(font_size))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(rgb(palette::on_surface_variant()))
+                .child(category.label().to_uppercase()),
+        )
+        .child(
+            div()
+                .flex_1()
+                .h(px(1.0))
+                .bg(rgb(palette::outline_variant())),
+        )
 }

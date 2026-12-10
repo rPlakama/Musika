@@ -31,8 +31,8 @@ fn signed_percent(value: f64) -> String {
     }
 }
 
-#[derive(Clone, Copy)]
-enum SettingsRowAction {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum SettingsRowAction {
     Shuffle,
     Repeat,
     Normalize,
@@ -53,6 +53,83 @@ enum SettingsRowAction {
     Close,
 }
 
+/// Non-selectable settings-overlay groups. The heading is decoration; only
+/// `settings_cursor` indexes real actions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::ui) enum SettingsCategory {
+    Playback,
+    AudioOutput,
+    Appearance,
+    Streaming,
+    Sleep,
+}
+
+impl SettingsCategory {
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the settings category order is test-verified")
+    )]
+    pub(in crate::ui) const ALL: [Self; 5] = [
+        Self::Playback,
+        Self::AudioOutput,
+        Self::Appearance,
+        Self::Streaming,
+        Self::Sleep,
+    ];
+
+    pub(in crate::ui) fn label(self) -> &'static str {
+        match self {
+            Self::Playback => "Playback",
+            Self::AudioOutput => "Audio & Output",
+            Self::Appearance => "Appearance",
+            Self::Streaming => "Streaming & Downloads",
+            Self::Sleep => "Sleep Timer",
+        }
+    }
+}
+
+impl SettingsRowAction {
+    pub(in crate::ui) fn category(self) -> Option<SettingsCategory> {
+        match self {
+            Self::Shuffle | Self::Repeat | Self::Scrobble => Some(SettingsCategory::Playback),
+            Self::Normalize | Self::Eq | Self::BitPerfect | Self::Exclusive | Self::FixedRate => {
+                Some(SettingsCategory::AudioOutput)
+            }
+            Self::ColorContrast | Self::ColorSaturation => Some(SettingsCategory::Appearance),
+            Self::Cache
+            | Self::Quality
+            | Self::Format
+            | Self::DownloadFormat
+            | Self::DownloadConcurrency => Some(SettingsCategory::Streaming),
+            Self::Sleep30 | Self::SleepOff => Some(SettingsCategory::Sleep),
+            Self::Close => None,
+        }
+    }
+}
+
+/// The one settings row order. Categories are contiguous and `Close` is last;
+/// `settings_actions`/the overlay both walk this list.
+const SETTINGS_ROW_ORDER: [SettingsRowAction; 18] = [
+    SettingsRowAction::Shuffle,
+    SettingsRowAction::Repeat,
+    SettingsRowAction::Scrobble,
+    SettingsRowAction::Normalize,
+    SettingsRowAction::Eq,
+    SettingsRowAction::BitPerfect,
+    SettingsRowAction::Exclusive,
+    SettingsRowAction::FixedRate,
+    SettingsRowAction::ColorContrast,
+    SettingsRowAction::ColorSaturation,
+    SettingsRowAction::Cache,
+    SettingsRowAction::Quality,
+    SettingsRowAction::Format,
+    SettingsRowAction::DownloadFormat,
+    SettingsRowAction::DownloadConcurrency,
+    SettingsRowAction::Sleep30,
+    SettingsRowAction::SleepOff,
+    SettingsRowAction::Close,
+];
+
 impl AppRoot {
     pub(in crate::ui) fn on_quit(
         &mut self,
@@ -70,8 +147,8 @@ impl AppRoot {
         cx: &mut Context<Self>,
     ) {
         if self.settings_open {
-            let rows = self.settings_rows().len();
-            self.settings_cursor = (self.settings_cursor + 1).min(rows.saturating_sub(1));
+            self.settings_cursor =
+                (self.settings_cursor + 1).min(SETTINGS_ROW_ORDER.len().saturating_sub(1));
             cx.notify();
             return;
         }
@@ -405,111 +482,82 @@ impl AppRoot {
         cx.notify();
     }
 
-    fn settings_actions(&self) -> Vec<(String, String, SettingsRowAction)> {
+    fn settings_row(&self, action: SettingsRowAction) -> (String, String) {
         let s = &self.settings;
         let yes_no = |value: bool| if value { "On" } else { "Off" }.to_string();
-        let repeat = match self.player.repeat() {
-            crate::player::Repeat::Off => "Off",
-            crate::player::Repeat::One => "One",
-            crate::player::Repeat::All => "All",
-        };
-        let quality = if s.stream_max_bitrate == 0 {
-            "Original".to_string()
-        } else {
-            format!("{} kbps", s.stream_max_bitrate)
-        };
-        let fixed = if s.fixed_pipeline_rate {
-            format!("{} Hz", s.fixed_pipeline_hz)
-        } else {
-            "Off".to_string()
-        };
-        let format = s
-            .stream_format
-            .clone()
-            .unwrap_or_else(|| "Original".to_string());
-        vec![
-            (
-                "Shuffle".into(),
-                yes_no(self.player.shuffle()),
-                SettingsRowAction::Shuffle,
-            ),
-            ("Repeat".into(), repeat.into(), SettingsRowAction::Repeat),
-            (
+        match action {
+            SettingsRowAction::Shuffle => ("Shuffle".into(), yes_no(self.player.shuffle())),
+            SettingsRowAction::Repeat => {
+                let repeat = match self.player.repeat() {
+                    crate::player::Repeat::Off => "Off",
+                    crate::player::Repeat::One => "One",
+                    crate::player::Repeat::All => "All",
+                };
+                ("Repeat".into(), repeat.into())
+            }
+            SettingsRowAction::Scrobble => ("Scrobbling".into(), yes_no(s.scrobble)),
+            SettingsRowAction::Normalize => (
                 "Normalization".into(),
                 format!("{:?}", self.player.normalization()),
-                SettingsRowAction::Normalize,
             ),
-            (
+            SettingsRowAction::Eq => (
                 "Equalizer".into(),
                 self.eq_profile.clone().unwrap_or_else(|| "Off".into()),
-                SettingsRowAction::Eq,
             ),
-            (
-                "Palette contrast".into(),
-                signed_percent(s.color_contrast),
-                SettingsRowAction::ColorContrast,
+            SettingsRowAction::BitPerfect => ("Bit-perfect DSP".into(), yes_no(s.bit_perfect)),
+            SettingsRowAction::Exclusive => ("Exclusive access".into(), yes_no(s.exclusive)),
+            SettingsRowAction::FixedRate => (
+                "Fixed pipeline rate".into(),
+                if s.fixed_pipeline_rate {
+                    format!("{} Hz", s.fixed_pipeline_hz)
+                } else {
+                    "Off".to_string()
+                },
             ),
-            (
+            SettingsRowAction::ColorContrast => {
+                ("Palette contrast".into(), signed_percent(s.color_contrast))
+            }
+            SettingsRowAction::ColorSaturation => (
                 "Palette saturation".into(),
                 signed_percent(s.color_saturation),
-                SettingsRowAction::ColorSaturation,
             ),
-            (
-                "Scrobbling".into(),
-                yes_no(s.scrobble),
-                SettingsRowAction::Scrobble,
+            SettingsRowAction::Cache => ("Playback cache".into(), yes_no(s.stream_cache)),
+            SettingsRowAction::Quality => (
+                "Stream quality".into(),
+                if s.stream_max_bitrate == 0 {
+                    "Original".to_string()
+                } else {
+                    format!("{} kbps", s.stream_max_bitrate)
+                },
             ),
-            (
-                "Bit-perfect DSP".into(),
-                yes_no(s.bit_perfect),
-                SettingsRowAction::BitPerfect,
+            SettingsRowAction::Format => (
+                "Stream format".into(),
+                s.stream_format
+                    .clone()
+                    .unwrap_or_else(|| "Original".to_string()),
             ),
-            (
-                "Exclusive access".into(),
-                yes_no(s.exclusive),
-                SettingsRowAction::Exclusive,
-            ),
-            (
-                "Playback cache".into(),
-                yes_no(s.stream_cache),
-                SettingsRowAction::Cache,
-            ),
-            ("Stream quality".into(), quality, SettingsRowAction::Quality),
-            ("Stream format".into(), format, SettingsRowAction::Format),
-            (
+            SettingsRowAction::DownloadFormat => (
                 "Download format".into(),
                 s.download_format.label().to_string(),
-                SettingsRowAction::DownloadFormat,
             ),
-            (
+            SettingsRowAction::DownloadConcurrency => (
                 "Parallel downloads".into(),
                 crate::playback_settings::clamp_download_concurrency(s.download_concurrency)
                     .to_string(),
-                SettingsRowAction::DownloadConcurrency,
             ),
-            (
-                "Fixed pipeline rate".into(),
-                fixed,
-                SettingsRowAction::FixedRate,
-            ),
-            (
-                "Sleep timer".into(),
-                "30 minutes".into(),
-                SettingsRowAction::Sleep30,
-            ),
-            (
-                "Sleep timer".into(),
-                "Off".into(),
-                SettingsRowAction::SleepOff,
-            ),
-            ("".into(), "Close".into(), SettingsRowAction::Close),
-        ]
+            SettingsRowAction::Sleep30 => ("Sleep timer".into(), "30 minutes".into()),
+            SettingsRowAction::SleepOff => ("Sleep timer".into(), "Off".into()),
+            SettingsRowAction::Close => (String::new(), "Close".into()),
+        }
     }
 
-    pub(in crate::ui) fn settings_rows(&self) -> Vec<(String, String)> {
-        self.settings_actions()
-            .into_iter()
-            .map(|(label, value, _)| (label, value))
+    pub(in crate::ui) fn settings_actions(&self) -> Vec<(String, String, SettingsRowAction)> {
+        SETTINGS_ROW_ORDER
+            .iter()
+            .map(|action| {
+                let (label, value) = self.settings_row(*action);
+                (label, value, *action)
+            })
             .collect()
     }
 
@@ -1955,5 +2003,43 @@ mod track_step_tests {
             local_track_step(9, 3, Repeat::All, false, TrackStep::Previous),
             Some(1)
         );
+    }
+}
+
+#[cfg(test)]
+mod settings_category_tests {
+    use super::{SETTINGS_ROW_ORDER, SettingsCategory, SettingsRowAction};
+
+    #[test]
+    fn categories_are_contiguous_and_close_is_last() {
+        assert_eq!(SETTINGS_ROW_ORDER.last(), Some(&SettingsRowAction::Close));
+        let mut seen = Vec::new();
+        let mut previous = None;
+        for action in SETTINGS_ROW_ORDER {
+            let category = action.category();
+            assert_eq!(
+                category.is_some(),
+                action != SettingsRowAction::Close,
+                "only Close is uncategorized"
+            );
+            if category != previous {
+                if let Some(category) = category {
+                    assert!(
+                        !seen.contains(&category),
+                        "{category:?} must stay in one contiguous group"
+                    );
+                    seen.push(category);
+                }
+                previous = category;
+            }
+        }
+        assert_eq!(seen, SettingsCategory::ALL.to_vec());
+    }
+
+    #[test]
+    fn every_category_has_a_non_empty_label() {
+        for category in SettingsCategory::ALL {
+            assert!(!category.label().is_empty());
+        }
     }
 }

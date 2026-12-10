@@ -50,12 +50,20 @@
 pub enum QuickVerb {
     AddToQueue,
     StartRadio,
-    Favorite { on: bool },
-    RateAlbum { level: u8 },
-    RateArtist { level: u8 },
+    Favorite {
+        on: bool,
+    },
+    RateAlbum {
+        level: u8,
+    },
+    RateArtist {
+        level: u8,
+    },
     GoToArtist,
     GoToAlbum,
-    Download { on: bool },
+    Download {
+        on: bool,
+    },
     PlayPlaylist,
     DeletePlaylist,
     ShuffleArtist,
@@ -66,6 +74,18 @@ pub enum QuickVerb {
     WipeLibrary,
     WipeIndexes,
     WipeCovers,
+    /// Visual-select every item of the focused section header.
+    SelectSection,
+    /// Toggle one section's fold. `folded` is the section's state when the
+    /// board was armed; the verb always flips it (the label and icon describe
+    /// the action, not the state).
+    ToggleSectionFold {
+        folded: bool,
+    },
+    /// Fold every foldable section of the focused surface.
+    FoldAllSections,
+    /// Unfold every foldable section of the focused surface.
+    UnfoldAllSections,
 }
 
 impl QuickVerb {
@@ -92,6 +112,11 @@ impl QuickVerb {
             QuickVerb::WipeLibrary => "Wipe Library",
             QuickVerb::WipeIndexes => "Wipe Search Index",
             QuickVerb::WipeCovers => "Wipe Covers",
+            QuickVerb::SelectSection => "Select Section",
+            QuickVerb::ToggleSectionFold { folded: true } => "Unfold Section",
+            QuickVerb::ToggleSectionFold { folded: false } => "Fold Section",
+            QuickVerb::FoldAllSections => "Fold All",
+            QuickVerb::UnfoldAllSections => "Unfold All",
         }
     }
 
@@ -117,6 +142,13 @@ impl QuickVerb {
             QuickVerb::WipeLibrary | QuickVerb::WipeIndexes | QuickVerb::WipeCovers => {
                 "delete-outline.svg"
             }
+            QuickVerb::SelectSection => "select-all.svg",
+            // Material's `unfold_less` glyph is the collapse (fold) action;
+            // `unfold_more` is the expand (unfold) action.
+            QuickVerb::ToggleSectionFold { folded: true } => "unfold-more.svg",
+            QuickVerb::ToggleSectionFold { folded: false } => "unfold-less.svg",
+            QuickVerb::FoldAllSections => "unfold-less.svg",
+            QuickVerb::UnfoldAllSections => "unfold-more.svg",
         }
     }
 
@@ -144,7 +176,11 @@ impl QuickVerb {
             | QuickVerb::DownloadRadio
             | QuickVerb::WipeLibrary
             | QuickVerb::WipeIndexes
-            | QuickVerb::WipeCovers => None,
+            | QuickVerb::WipeCovers
+            | QuickVerb::SelectSection
+            | QuickVerb::ToggleSectionFold { .. }
+            | QuickVerb::FoldAllSections
+            | QuickVerb::UnfoldAllSections => None,
         }
     }
 }
@@ -443,6 +479,29 @@ impl QuickMenu {
             // legacy UI always labels this "Download" and leaves the per-row toggle
             // to `downloadSelection`, so there is no cached flag to encode.
             east: Some(single_slot(QuickVerb::Download { on: true })),
+        }
+    }
+
+    /// Section header (tagging row). North selects every item of the section;
+    /// South folds/unfolds just that header; West/East fold or unfold every
+    /// foldable section of the same surface.
+    ///
+    /// `foldable` is false for the queue's pinned "Now Playing" header, which
+    /// disables the South toggle while North keeps working. `any_folded` /
+    /// `any_unfolded` describe the whole surface, so the bulk verbs are
+    /// disabled exactly when they would be no-ops.
+    pub fn section(foldable: bool, folded: bool, any_folded: bool, any_unfolded: bool) -> Self {
+        let mut south = single_slot(QuickVerb::ToggleSectionFold { folded });
+        south.disabled = !foldable;
+        let mut west = single_slot(QuickVerb::FoldAllSections);
+        west.disabled = !any_unfolded;
+        let mut east = single_slot(QuickVerb::UnfoldAllSections);
+        east.disabled = !any_folded;
+        Self {
+            north: Some(single_slot(QuickVerb::SelectSection)),
+            south: Some(south),
+            west: Some(west),
+            east: Some(east),
         }
     }
 

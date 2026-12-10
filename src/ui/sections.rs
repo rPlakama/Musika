@@ -233,6 +233,25 @@ impl SectionIndex {
         data_idx.saturating_sub(hidden_so_far).saturating_add(p)
     }
 
+    /// Painted display endpoints `(first, last)` of one section's items, or
+    /// `None` when the index is missing.
+    ///
+    /// The caller must unfold the section first: a folded section's items are
+    /// not painted, so both endpoints collapse onto its header. This is the
+    /// visual span body for a whole-section selection (plan §2.1).
+    pub fn section_display_endpoints(&self, section_idx: usize) -> Option<(usize, usize)> {
+        let entry = self.entries.get(section_idx)?;
+        let count = entry.section.count;
+        if count == 0 {
+            return None;
+        }
+        let first = entry.section.data_start;
+        Some((
+            self.data_to_display(first),
+            self.data_to_display(first.saturating_add(count - 1)),
+        ))
+    }
+
     /// Display index → painted slot, `None` past the end.
     pub fn display_to_slot(&self, display_idx: usize) -> Option<DisplaySlot<'_>> {
         if display_idx >= self.display_len() {
@@ -399,12 +418,18 @@ impl SectionIndex {
             .is_some_and(|entry| entry.folded)
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "fold API used by tests and future keybindings")
-    )]
+    /// Whether any section is folded.
     pub fn any_folded(&self) -> bool {
         self.entries.iter().any(|entry| entry.folded)
+    }
+
+    /// Whether any foldable section is still unfolded, i.e. whether a
+    /// "Fold All" action would change anything. The queue's pinned active
+    /// section is not foldable, so it never counts.
+    pub fn any_unfolded(&self) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| entry.foldable && !entry.folded)
     }
 
     /// Whether one section's header may toggle its fold.
@@ -472,13 +497,6 @@ impl SectionIndex {
     }
 
     /// Fold/unfold every section at once. Returns true when anything changed.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "fold API used by tests and the optional keybindings"
-        )
-    )]
     pub fn set_all_folded(&mut self, folded: bool) -> bool {
         let mut changed = false;
         for entry in &mut self.entries {
@@ -838,6 +856,64 @@ mod tests {
         assert!(fresh.apply_folded_labels(&labels));
         assert!(fresh.is_folded(1));
         assert!(!fresh.apply_folded_labels(&labels));
+    }
+
+    #[test]
+    fn any_unfolded_tracks_foldable_work_only() {
+        let mut index = SectionIndex::new(6, vec![section("A", 0, 2), section("B", 2, 4)]);
+        assert!(index.any_unfolded());
+        assert!(!index.any_folded());
+        index.set_folded(0, true);
+        assert!(index.any_unfolded(), "B is still unfolded");
+        assert!(index.any_folded());
+        index.set_folded(1, true);
+        assert!(!index.any_unfolded(), "every foldable section is folded");
+        assert!(index.set_all_folded(false));
+        assert!(index.any_unfolded());
+
+        // The queue's pinned active section is not foldable, so it never
+        // counts as work for "Fold All".
+        let mut queue = SectionIndex::queue(2, 1);
+        assert_eq!(labels(&queue), vec!["Played", "Now Playing"]);
+        assert!(queue.any_unfolded());
+        assert!(queue.set_folded(0, true));
+        assert!(!queue.any_unfolded());
+        assert!(queue.any_folded());
+
+        // Empty projections have nothing to fold or unfold.
+        let empty = SectionIndex::default();
+        assert!(!empty.any_unfolded());
+        assert!(!empty.any_folded());
+    }
+
+    #[test]
+    fn section_display_endpoints_span_an_unfolded_section() {
+        let mut index = SectionIndex::new(
+            9,
+            vec![section("A", 0, 3), section("B", 3, 3), section("C", 6, 3)],
+        );
+        // hA i0 i1 i2 hB i3 i4 i5 hC i6 i7 i8
+        assert_eq!(index.section_display_endpoints(0), Some((1, 3)));
+        assert_eq!(index.section_display_endpoints(1), Some((5, 7)));
+        assert_eq!(index.section_display_endpoints(2), Some((9, 11)));
+        assert_eq!(index.section_display_endpoints(3), None);
+        assert_eq!(SectionIndex::default().section_display_endpoints(0), None);
+
+        // A still-folded section paints only its header, so callers must
+        // unfold before selecting the span; the two endpoints then collapse.
+        index.set_folded(1, true);
+        assert_eq!(index.section_display_endpoints(1), Some((4, 4)));
+        index.set_folded(1, false);
+        assert_eq!(index.section_display_endpoints(1), Some((5, 7)));
+    }
+
+    #[test]
+    fn section_display_endpoints_skip_leading_and_folded_offsets() {
+        // Rows 0..2 are folded away, rows 2..4 lead A, then A itself.
+        let mut index = SectionIndex::new(7, vec![section("Z", 0, 2), section("A", 4, 3)]);
+        index.set_folded(0, true);
+        // hZ i2 i3 hA i4 i5 i6: A's items paint directly after its header.
+        assert_eq!(index.section_display_endpoints(1), Some((4, 6)));
     }
 
     #[test]

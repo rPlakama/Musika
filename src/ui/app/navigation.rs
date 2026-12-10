@@ -258,6 +258,221 @@ impl AppRoot {
         self.follow_queue(true);
     }
 
+    /// The live section projection of one Alt fold surface, cloned so an Alt
+    /// target captured at arm time can be validated before anything mutates.
+    ///
+    /// `None` when the surface has no projection or its sections no longer
+    /// describe the surface's data rows (a reload is in flight): both callers
+    /// must drop the stale Alt target instead of acting on the old spans.
+    fn surface_sections(&self, surface: FoldSurface) -> Option<SectionIndex> {
+        match surface {
+            FoldSurface::Library => {
+                let sections = self.view.sections.clone();
+                (sections.data_len() == self.view.rows.count).then_some(sections)
+            }
+            FoldSurface::Page => {
+                let page = self.page.as_ref()?;
+                let sections = page.sections.clone();
+                (sections.data_len() == page.rows.len()).then_some(sections)
+            }
+            FoldSurface::Queue => Some(self.queue_sections()),
+        }
+    }
+
+    /// Visual-select a whole section from its Alt target (plan §2.1).
+    ///
+    /// The target is re-validated against the live projection first: a library
+    /// reload, page switch or queue edit while Alt was held invalidates the
+    /// captured section span and the action drops instead of selecting the
+    /// wrong rows. A folded section is unfolded through the regular animated
+    /// toggle before selecting, then the range is anchored on the section's last
+    /// item and the cursor parked on its first item so a long section never
+    /// jumps the viewport away from its header.
+    pub(in crate::ui) fn select_section_visual(&mut self, target: AltSectionTarget) {
+        let Some(sections) = self.surface_sections(target.surface) else {
+            return;
+        };
+        let Some(section) = sections.section(target.section_idx) else {
+            return;
+        };
+        if section.count == 0
+            || section.data_start != target.data_start
+            || section.count != target.count
+        {
+            // The surface reloaded while Alt was held: the captured span no
+            // longer describes this section.
+            return;
+        }
+        let label = section.label.clone();
+        let count = section.count;
+        let folded = sections.is_folded(target.section_idx);
+        if folded {
+            // Unfold before selecting: the fold toggle re-projects the cursor
+            // and visual range, and painted items are only contiguous once the
+            // section is open.
+            match target.surface {
+                FoldSurface::Library => self.toggle_library_fold(target.section_idx, true),
+                FoldSurface::Page => self.toggle_page_fold(target.section_idx, true),
+                FoldSurface::Queue => self.toggle_queue_fold(target.section_idx, true),
+            }
+        }
+        // Project the span again: unfolding shifted the later display indices.
+        let Some(sections) = self.surface_sections(target.surface) else {
+            return;
+        };
+        let Some((first_disp, last_disp)) = sections.section_display_endpoints(target.section_idx)
+        else {
+            return;
+        };
+        self.visual_mode = true;
+        match target.surface {
+            FoldSurface::Library => {
+                self.view.list.selection.clear();
+                self.view.list.selection.start(last_disp);
+                self.view.select_display(first_disp);
+            }
+            FoldSurface::Page => {
+                if let Some(page) = self.page.as_mut() {
+                    page.list.selection.clear();
+                    page.list.selection.start(last_disp);
+                    page.select_display(first_disp);
+                }
+            }
+            FoldSurface::Queue => {
+                self.queue_list.selection.clear();
+                self.queue_list.selection.start(last_disp);
+                self.queue_list.select(first_disp, sections.display_len());
+                self.queue_focus = FocusedSlot::at(&sections, self.queue_list.cursor);
+            }
+        }
+        // A fold already armed its deferred post-layout follow; it re-targets
+        // the viewport on the measured layout, so only an already-unfolded
+        // section follows here.
+        let fold_pending = self.pending_fold_follow.is_some();
+        match target.surface {
+            FoldSurface::Library => {
+                // Segment 3: claim the section's RowWindow band here so the
+                // follow-up Alt bulk hold can see every row loaded.
+                self.ensure_library_window();
+                if !fold_pending {
+                    self.follow_library(true);
+                }
+            }
+            FoldSurface::Page => {
+                self.ensure_page_metrics();
+                if !fold_pending {
+                    self.follow_page(true);
+                }
+            }
+            FoldSurface::Queue => {
+                self.ensure_queue_metrics();
+                if !fold_pending {
+                    self.follow_queue(true);
+                }
+            }
+        }
+        self.push_toast(
+            format!(
+                "Selected {} {} in “{}”",
+                count,
+                Self::rows_word(count),
+                label
+            ),
+            None,
+        );
+    }
+
+    /// Fold or unfold every foldable section of one surface in a single step
+    /// (plan §2.3). Folding all sections through the per-section toggles would
+    /// replay one stagger animation each; the surface's fold-motion store is
+    /// re-seeded settled instead and the viewport snaps once.
+    pub(in crate::ui) fn fold_all_surface(&mut self, surface: FoldSurface, folded: bool) {
+        // Nothing to do when the surface is already in the requested state.
+        let Some(sections) = self.surface_sections(surface) else {
+            return;
+        };
+        let changed = if folded {
+            sections.any_unfolded()
+        } else {
+            sections.any_folded()
+        };
+        if !changed {
+            return;
+        }
+        match surface {
+            FoldSurface::Library => {
+                // Capture the logical focus and range start before indices move,
+                // then re-project them onto the folded layout.
+                let focus = self.view.focused_slot();
+                let selection_anchor = self.view.selection_anchor_data();
+                self.view.sections.set_all_folded(folded);
+                if let Some(slot) = focus {
+                    self.view.restore_focused_slot(&slot);
+                }
+                self.view.restore_selection_anchor(selection_anchor);
+                self.view.select_display(self.view.list.cursor);
+                self.hovered_section = None;
+                self.remember_library_folds();
+                self.library_fold_motion.clear();
+                self.reconcile_library_fold_motion();
+                self.pending_fold_follow = None;
+                self.follow_library(false);
+                self.ensure_library_window();
+            }
+            FoldSurface::Page => {
+                let Some(page) = self.page.as_ref() else {
+                    return;
+                };
+                let focus = page.focused_slot();
+                let selection_anchor = page.selection_anchor_data();
+                {
+                    let Some(page) = self.page.as_mut() else {
+                        return;
+                    };
+                    page.sections.set_all_folded(folded);
+                    if let Some(slot) = focus {
+                        page.restore_focused_slot(&slot);
+                    }
+                    page.restore_selection_anchor(selection_anchor);
+                    page.select_display(page.list.cursor);
+                }
+                self.hovered_section = None;
+                self.remember_page_folds();
+                self.page_fold_motion.clear();
+                self.reconcile_page_fold_motion();
+                self.pending_fold_follow = None;
+                self.follow_page(false);
+                self.ensure_page_metrics();
+            }
+            FoldSurface::Queue => {
+                let selection_anchor = self.queue_selection_anchor_data();
+                let mut sections = self.queue_sections();
+                // `set_all_folded` never touches the pinned active section.
+                sections.set_all_folded(folded);
+                let labels = sections.folded_labels();
+                if labels.is_empty() {
+                    self.queue_folds.clear();
+                } else {
+                    self.queue_folds = labels;
+                }
+                self.hovered_section = None;
+                self.queue_fold_motion.clear();
+                self.pending_fold_follow = None;
+                self.sync_queue_cursor();
+                self.restore_queue_selection_anchor(selection_anchor);
+                self.follow_queue(false);
+                self.ensure_queue_metrics();
+            }
+        }
+        self.push_toast(
+            format!(
+                "{} all sections",
+                if folded { "Folded" } else { "Unfolded" }
+            ),
+            None,
+        );
+    }
+
     pub(in crate::ui) fn follow_queue(&mut self, animated: bool) {
         self.status_focus = None;
         self.clock.tick();

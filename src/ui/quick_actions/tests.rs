@@ -258,6 +258,66 @@ fn selection_quadrants_and_disabled_go_to_artist() {
 }
 
 #[test]
+fn section_quadrants_follow_the_fold_state() {
+    /// The whole section board: North always selects; South only folds a
+    /// foldable header; West/East disable exactly when their bulk verb is a
+    /// no-op for the surface.
+    fn check(foldable: bool, folded: bool, any_folded: bool, any_unfolded: bool) {
+        let menu = QuickMenu::section(foldable, folded, any_folded, any_unfolded);
+        for direction in Direction::ALL {
+            assert!(
+                !menu.is_open(direction),
+                "{direction:?} is always a live tile"
+            );
+        }
+
+        let north = slot(&menu, Direction::North);
+        assert!(!north.disabled);
+        assert_eq!(north.actions, vec![QuickVerb::SelectSection]);
+        assert_eq!(north.label, "Select Section");
+        assert_eq!(north.icon, "select-all.svg");
+        assert_eq!(north.rating_target, None);
+
+        let south = slot(&menu, Direction::South);
+        assert_eq!(south.disabled, !foldable);
+        assert_eq!(south.actions, vec![QuickVerb::ToggleSectionFold { folded }]);
+        assert_eq!(south.rating_target, None);
+        let (label, icon) = if folded {
+            ("Unfold Section", "unfold-more.svg")
+        } else {
+            ("Fold Section", "unfold-less.svg")
+        };
+        assert_eq!(south.label, label);
+        assert_eq!(south.icon, icon);
+
+        let west = slot(&menu, Direction::West);
+        assert_eq!(west.disabled, !any_unfolded);
+        assert_eq!(west.actions, vec![QuickVerb::FoldAllSections]);
+        assert_eq!(west.label, "Fold All");
+        assert_eq!(west.icon, "unfold-less.svg");
+
+        let east = slot(&menu, Direction::East);
+        assert_eq!(east.disabled, !any_folded);
+        assert_eq!(east.actions, vec![QuickVerb::UnfoldAllSections]);
+        assert_eq!(east.label, "Unfold All");
+        assert_eq!(east.icon, "unfold-more.svg");
+    }
+
+    // Unfolded header on a fully unfolded surface: fold + fold-all are live.
+    check(true, false, false, true);
+    // Folded header on a fully folded surface: unfold + unfold-all are live.
+    check(true, true, true, false);
+    // Mixed surfaces keep all four verbs live.
+    check(true, false, true, true);
+    check(true, true, true, true);
+    // A non-foldable header (the queue's "Now Playing") only loses South.
+    check(false, false, false, true);
+    check(false, false, true, true);
+    // A queue of just the active track has no bulk fold work left.
+    check(false, false, false, false);
+}
+
+#[test]
 fn verb_labels_and_icons_are_legacy_file_names() {
     let cases = [
         (
@@ -319,6 +379,23 @@ fn verb_labels_and_icons_are_legacy_file_names() {
             "Download Radio",
             "outline-download.svg",
         ),
+        (QuickVerb::SelectSection, "Select Section", "select-all.svg"),
+        (
+            QuickVerb::ToggleSectionFold { folded: false },
+            "Fold Section",
+            "unfold-less.svg",
+        ),
+        (
+            QuickVerb::ToggleSectionFold { folded: true },
+            "Unfold Section",
+            "unfold-more.svg",
+        ),
+        (QuickVerb::FoldAllSections, "Fold All", "unfold-less.svg"),
+        (
+            QuickVerb::UnfoldAllSections,
+            "Unfold All",
+            "unfold-more.svg",
+        ),
     ];
     for (verb, label, icon) in cases {
         assert_eq!(verb.label(), label, "{verb:?} label");
@@ -336,6 +413,15 @@ fn verb_labels_and_icons_are_legacy_file_names() {
         Some(QuickKind::Artist)
     );
     assert_eq!(QuickVerb::Favorite { on: true }.rating_target(), None);
+    for verb in [
+        QuickVerb::SelectSection,
+        QuickVerb::ToggleSectionFold { folded: false },
+        QuickVerb::ToggleSectionFold { folded: true },
+        QuickVerb::FoldAllSections,
+        QuickVerb::UnfoldAllSections,
+    ] {
+        assert_eq!(verb.rating_target(), None, "{verb:?} has no rating");
+    }
 }
 
 #[test]

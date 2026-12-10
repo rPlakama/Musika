@@ -75,6 +75,7 @@ use gpui::{
 };
 
 use crate::bridge::{Event, SyncMode};
+use crate::model::Section;
 use daemon_client::{AppPlayer, Client, RemoteBridge, UiUpdate};
 use quick_actions::{AltGesture, Direction, QuickKind, QuickMenu, QuickVerb};
 use sections::{DisplaySlot, SectionIndex};
@@ -337,6 +338,18 @@ impl MarksState {
     }
 }
 
+/// A section header's Alt target. The surface names the projection that owns
+/// `section_idx`; `data_start`/`count` re-validate the captured span against a
+/// surface that reloaded while Alt was held. Only the section-scoped quick
+/// verbs read this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AltSectionTarget {
+    surface: FoldSurface,
+    section_idx: usize,
+    data_start: usize,
+    count: usize,
+}
+
 #[derive(Clone)]
 struct AltTarget {
     kind: RowKind,
@@ -348,11 +361,43 @@ struct AltTarget {
     radio_seed_id: String,
     ids: Vec<String>,
     selection: bool,
+    /// Set when the board was armed on a section header instead of a row.
+    section: Option<AltSectionTarget>,
+    /// Rows a selection could not resolve because the virtual window has not
+    /// loaded them. Section verbs never read it; Segment 3 fills and reports it.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "Segment 3 populates and reports this field")
+    )]
+    missing_rows: usize,
 }
 
 impl AltTarget {
     fn api_kind(&self) -> &'static str {
         self.kind.api_kind()
+    }
+
+    /// The target of a focused section header. The row identity fields stay
+    /// empty because only section-scoped verbs consume this target.
+    fn for_section(surface: FoldSurface, section_idx: usize, section: &Section) -> Self {
+        Self {
+            kind: RowKind::Song,
+            id: String::new(),
+            album_id: String::new(),
+            song_id: String::new(),
+            playlist_id: String::new(),
+            radio_seed_kind: String::new(),
+            radio_seed_id: String::new(),
+            ids: Vec::new(),
+            selection: false,
+            section: Some(AltSectionTarget {
+                surface,
+                section_idx,
+                data_start: section.data_start,
+                count: section.count,
+            }),
+            missing_rows: 0,
+        }
     }
 }
 

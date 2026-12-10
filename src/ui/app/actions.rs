@@ -958,7 +958,9 @@ impl AppRoot {
         }
     }
 
-    fn rows_word(count: usize) -> &'static str {
+    /// "row"/"rows" for one count, shared by every counted toast (yank, delete,
+    /// section selection).
+    pub(in crate::ui) fn rows_word(count: usize) -> &'static str {
         if count == 1 { "row" } else { "rows" }
     }
 

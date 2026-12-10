@@ -44,6 +44,8 @@ impl AppRoot {
                 radio_seed_id,
                 ids: vec![page.id.to_string()],
                 selection: false,
+                section: None,
+                missing_rows: 0,
             },
         ))
     }
@@ -260,6 +262,8 @@ impl AppRoot {
             radio_seed_id: String::new(),
             ids,
             selection: true,
+            section: None,
+            missing_rows: 0,
         };
         Some((
             QuickMenu::selection(Self::quick_kind(kind), all_starred),
@@ -384,6 +388,8 @@ impl AppRoot {
                     radio_seed_id: String::new(),
                     ids: vec![album_id],
                     selection: false,
+                    section: None,
+                    missing_rows: 0,
                 };
                 return Some((menu, target, self.fullscreen_anchor(FullscreenFocus::Cover)));
             }
@@ -398,6 +404,8 @@ impl AppRoot {
                 radio_seed_id: String::new(),
                 ids: vec![track.id.clone()],
                 selection: false,
+                section: None,
+                missing_rows: 0,
             };
             return Some((menu, target, self.fullscreen_anchor(FullscreenFocus::Title)));
         }
@@ -420,6 +428,8 @@ impl AppRoot {
                         radio_seed_id: String::new(),
                         ids: Vec::new(),
                         selection: false,
+                        section: None,
+                        missing_rows: 0,
                     },
                     self.status_anchor(focus),
                 ));
@@ -455,39 +465,50 @@ impl AppRoot {
             return Some((self.alt_menu_for_row(row), alt_target_for_row(row), anchor));
         }
 
-        if self.queue_open && self.queue_list.selection.active() {
-            let queue = self.player.queue_snapshot();
-            let indices = self.queue_selection_data(false);
-            let tracks: Vec<&crate::player::Track> = indices
-                .iter()
-                .filter_map(|index| queue.get(*index))
-                .collect();
-            if tracks.is_empty() {
-                return None;
-            }
-            let all_starred = tracks.iter().all(|track| track.favorite);
-            let ids: Vec<String> = tracks.iter().map(|track| track.id.clone()).collect();
-            let anchor = self.queue_cursor_data_anchor().unwrap_or(indices[0]);
-            let cursor = nearest_selected(&indices, anchor);
-            let track = tracks.get(cursor)?;
-            let target = AltTarget {
-                kind: RowKind::Song,
-                id: track.id.clone(),
-                album_id: track.album_id.clone(),
-                song_id: track.id.clone(),
-                playlist_id: String::new(),
-                radio_seed_kind: String::new(),
-                radio_seed_id: String::new(),
-                ids,
-                selection: true,
-            };
-            return Some((
-                QuickMenu::selection(QuickKind::Song, all_starred),
-                target,
-                self.queue_alt_anchor(),
-            ));
-        }
         if self.queue_open {
+            if self.queue_list.selection.active() {
+                let queue = self.player.queue_snapshot();
+                let indices = self.queue_selection_data(false);
+                let tracks: Vec<&crate::player::Track> = indices
+                    .iter()
+                    .filter_map(|index| queue.get(*index))
+                    .collect();
+                if !tracks.is_empty() {
+                    let all_starred = tracks.iter().all(|track| track.favorite);
+                    let ids: Vec<String> = tracks.iter().map(|track| track.id.clone()).collect();
+                    let anchor = self.queue_cursor_data_anchor().unwrap_or(indices[0]);
+                    let cursor = nearest_selected(&indices, anchor);
+                    let track = tracks.get(cursor)?;
+                    let target = AltTarget {
+                        kind: RowKind::Song,
+                        id: track.id.clone(),
+                        album_id: track.album_id.clone(),
+                        song_id: track.id.clone(),
+                        playlist_id: String::new(),
+                        radio_seed_kind: String::new(),
+                        radio_seed_id: String::new(),
+                        ids,
+                        selection: true,
+                        section: None,
+                        missing_rows: 0,
+                    };
+                    return Some((
+                        QuickMenu::selection(QuickKind::Song, all_starred),
+                        target,
+                        self.queue_alt_anchor(),
+                    ));
+                }
+                // A range covering only section headers (or no loaded rows)
+                // falls through to the header board below.
+            }
+            let sections = self.queue_sections();
+            if let Some(DisplaySlot::Header { section_idx, .. }) =
+                sections.display_to_slot(self.queue_list.cursor)
+                && let Some((menu, target)) =
+                    section_alt_hit(FoldSurface::Queue, &sections, section_idx)
+            {
+                return Some((menu, target, self.queue_alt_anchor()));
+            }
             let queue = self.player.queue_snapshot();
             let track = queue.get(self.queue_cursor_item()?)?;
             let menu = QuickMenu::song_with(track.favorite);
@@ -501,6 +522,8 @@ impl AppRoot {
                 radio_seed_id: String::new(),
                 ids: vec![track.id.clone()],
                 selection: false,
+                section: None,
+                missing_rows: 0,
             };
             return Some((menu, target, self.queue_alt_anchor()));
         }
@@ -508,28 +531,43 @@ impl AppRoot {
             && page.list.selection.active()
         {
             let indices = self.page_selection_data(false);
-            if indices.is_empty() {
-                return None;
+            if !indices.is_empty() {
+                let anchor = self.page_cursor_data_anchor().unwrap_or(indices[0]);
+                let cursor = nearest_selected(&indices, anchor);
+                let rows: Vec<Row> = indices
+                    .iter()
+                    .filter_map(|index| page.rows.get(*index).cloned())
+                    .collect();
+                if let Some(hit) = self.alt_selection_target(
+                    rows,
+                    cursor,
+                    self.alt_scroll_anchor(
+                        &self.page_scroll_modal,
+                        page.display_cursor(),
+                        page.display_len(),
+                    ),
+                ) {
+                    return Some(hit);
+                }
             }
-            let anchor = self.page_cursor_data_anchor().unwrap_or(indices[0]);
-            let cursor = nearest_selected(&indices, anchor);
-            let rows: Vec<Row> = indices
-                .iter()
-                .filter_map(|index| page.rows.get(*index).cloned())
-                .collect();
-            if let Some(hit) = self.alt_selection_target(
-                rows,
-                cursor,
-                self.alt_scroll_anchor(
-                    &self.page_scroll_modal,
-                    page.display_cursor(),
-                    page.display_len(),
-                ),
-            ) {
-                return Some(hit);
-            }
+            // A range covering only headers falls through to the header board;
+            // unloaded rows fall through to the cursor row.
         }
         if let Some(page) = self.page.as_ref() {
+            if let Some(DisplaySlot::Header { section_idx, .. }) = page.cursor_slot()
+                && let Some((menu, target)) =
+                    section_alt_hit(FoldSurface::Page, &page.sections, section_idx)
+            {
+                return Some((
+                    menu,
+                    target,
+                    self.alt_scroll_anchor(
+                        &self.page_scroll_modal,
+                        page.display_cursor(),
+                        page.display_len(),
+                    ),
+                ));
+            }
             let row = page.rows.get(page.cursor_item()?)?;
             return Some((
                 self.alt_menu_for_row(row),
@@ -543,26 +581,40 @@ impl AppRoot {
         }
         if self.view.list.selection.active() {
             let indices = self.library_selection_data(false);
-            if indices.is_empty() {
-                return None;
+            if !indices.is_empty() {
+                let anchor = self.view.focused_data_anchor().unwrap_or(indices[0]);
+                let cursor = nearest_selected(&indices, anchor);
+                let rows: Vec<Row> = indices
+                    .iter()
+                    .filter_map(|index| self.view.rows.get(*index).cloned())
+                    .collect();
+                if let Some(hit) = self.alt_selection_target(
+                    rows,
+                    cursor,
+                    self.alt_scroll_anchor(
+                        &self.library_scroll,
+                        self.view.display_cursor(),
+                        self.view.display_len(),
+                    ),
+                ) {
+                    return Some(hit);
+                }
             }
-            let anchor = self.view.focused_data_anchor().unwrap_or(indices[0]);
-            let cursor = nearest_selected(&indices, anchor);
-            let rows: Vec<Row> = indices
-                .iter()
-                .filter_map(|index| self.view.rows.get(*index).cloned())
-                .collect();
-            if let Some(hit) = self.alt_selection_target(
-                rows,
-                cursor,
+            // A range covering only headers falls through to the header board.
+        }
+        if let Some(DisplaySlot::Header { section_idx, .. }) = self.view.cursor_slot()
+            && let Some((menu, target)) =
+                section_alt_hit(FoldSurface::Library, &self.view.sections, section_idx)
+        {
+            return Some((
+                menu,
+                target,
                 self.alt_scroll_anchor(
                     &self.library_scroll,
                     self.view.display_cursor(),
                     self.view.display_len(),
                 ),
-            ) {
-                return Some(hit);
-            }
+            ));
         }
         let row = self.view.rows.get(self.view.cursor_item()?)?;
         Some((
@@ -654,6 +706,41 @@ impl AppRoot {
                 self.bridge.wipe("covers".to_string());
                 return;
             }
+            // Section-scoped verbs carry their target on the Alt target captured
+            // at arm time. They run before the radio/selection/row branches,
+            // which would otherwise resolve them against the header's
+            // placeholder identity.
+            QuickVerb::SelectSection => {
+                if let Some(target) = self.alt_target.as_ref().and_then(|target| target.section) {
+                    self.select_section_visual(target);
+                }
+                return;
+            }
+            QuickVerb::ToggleSectionFold { .. } => {
+                if let Some(target) = self.alt_target.as_ref().and_then(|target| target.section) {
+                    match target.surface {
+                        FoldSurface::Library => {
+                            self.toggle_library_fold(target.section_idx, true);
+                        }
+                        FoldSurface::Page => {
+                            self.toggle_page_fold(target.section_idx, true);
+                        }
+                        FoldSurface::Queue => {
+                            self.toggle_queue_fold(target.section_idx, true);
+                        }
+                    }
+                }
+                return;
+            }
+            QuickVerb::FoldAllSections | QuickVerb::UnfoldAllSections => {
+                if let Some(target) = self.alt_target.as_ref().and_then(|target| target.section) {
+                    self.fold_all_surface(
+                        target.surface,
+                        matches!(verb, QuickVerb::FoldAllSections),
+                    );
+                }
+                return;
+            }
             QuickVerb::AddToQueue
             | QuickVerb::StartRadio
             | QuickVerb::Favorite { .. }
@@ -708,7 +795,11 @@ impl AppRoot {
                 | QuickVerb::ShuffleAlbum
                 | QuickVerb::WipeLibrary
                 | QuickVerb::WipeIndexes
-                | QuickVerb::WipeCovers => {}
+                | QuickVerb::WipeCovers
+                | QuickVerb::SelectSection
+                | QuickVerb::ToggleSectionFold { .. }
+                | QuickVerb::FoldAllSections
+                | QuickVerb::UnfoldAllSections => {}
             }
             return;
         }
@@ -756,7 +847,11 @@ impl AppRoot {
                 | QuickVerb::DownloadRadio
                 | QuickVerb::WipeLibrary
                 | QuickVerb::WipeIndexes
-                | QuickVerb::WipeCovers => {}
+                | QuickVerb::WipeCovers
+                | QuickVerb::SelectSection
+                | QuickVerb::ToggleSectionFold { .. }
+                | QuickVerb::FoldAllSections
+                | QuickVerb::UnfoldAllSections => {}
             }
             return;
         }
@@ -823,7 +918,11 @@ impl AppRoot {
             | QuickVerb::DownloadRadio
             | QuickVerb::WipeLibrary
             | QuickVerb::WipeIndexes
-            | QuickVerb::WipeCovers => {}
+            | QuickVerb::WipeCovers
+            | QuickVerb::SelectSection
+            | QuickVerb::ToggleSectionFold { .. }
+            | QuickVerb::FoldAllSections
+            | QuickVerb::UnfoldAllSections => {}
         }
     }
 
@@ -938,7 +1037,30 @@ pub(in crate::ui) fn alt_target_for_row(row: &Row) -> AltTarget {
         radio_seed_id: String::new(),
         ids: vec![row.id.clone()],
         selection: false,
+        section: None,
+        missing_rows: 0,
     }
+}
+
+/// The Alt board for a focused section header. The live projection supplies the
+/// fold state (so a header whose section reloaded still shows its real state)
+/// and the surface-wide fold availability, which decides whether Fold All /
+/// Unfold All are live.
+fn section_alt_hit(
+    surface: FoldSurface,
+    sections: &SectionIndex,
+    section_idx: usize,
+) -> Option<(QuickMenu, AltTarget)> {
+    let section = sections.section(section_idx)?;
+    Some((
+        QuickMenu::section(
+            sections.is_foldable(section_idx),
+            sections.is_folded(section_idx),
+            sections.any_folded(),
+            sections.any_unfolded(),
+        ),
+        AltTarget::for_section(surface, section_idx, section),
+    ))
 }
 
 /// Position of `anchor` among the selected data indices. A header cursor
@@ -955,8 +1077,23 @@ fn nearest_selected(indices: &[usize], anchor: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{alt_target_for_row, nearest_selected};
+    use super::*;
+    use crate::model::{Section, SectionKind};
+    use crate::ui::quick_actions::QuickSlot;
     use crate::ui::state::{Row, RowKind};
+
+    fn section(label: &str, data_start: usize, count: usize) -> Section {
+        Section {
+            label: label.to_string(),
+            kind: SectionKind::Letter,
+            data_start,
+            count,
+        }
+    }
+
+    fn slot(menu: &QuickMenu, direction: Direction) -> &QuickSlot {
+        menu.slot(direction).expect("section board tile")
+    }
 
     fn row(kind: RowKind, id: &str, album_id: &str, song_id: &str) -> Row {
         Row {
@@ -976,6 +1113,92 @@ mod tests {
             starred: false,
             rating: 0,
         }
+    }
+
+    #[test]
+    fn section_targets_carry_the_live_section_span() {
+        let target = AltTarget::for_section(FoldSurface::Page, 2, &section("Disc 2", 7, 5));
+        assert_eq!(
+            target.section,
+            Some(AltSectionTarget {
+                surface: FoldSurface::Page,
+                section_idx: 2,
+                data_start: 7,
+                count: 5,
+            })
+        );
+        // Only section verbs read the target: the row identity stays empty.
+        assert_eq!(target.kind, RowKind::Song);
+        assert!(!target.selection);
+        assert!(target.ids.is_empty());
+        assert!(target.id.is_empty() && target.song_id.is_empty());
+        assert_eq!(target.missing_rows, 0);
+    }
+
+    #[test]
+    fn section_alt_hit_reads_the_surface_fold_state() {
+        let mut sections = SectionIndex::new(6, vec![section("A", 0, 2), section("B", 2, 4)]);
+        let (menu, target) =
+            section_alt_hit(FoldSurface::Library, &sections, 0).expect("section A has a board");
+        assert_eq!(
+            slot(&menu, Direction::North).actions,
+            vec![QuickVerb::SelectSection]
+        );
+        assert!(!menu.is_disabled(Direction::South), "A is foldable");
+        assert_eq!(slot(&menu, Direction::South).label, "Fold Section");
+        assert!(!menu.is_disabled(Direction::West), "everything is unfolded");
+        assert!(menu.is_disabled(Direction::East), "nothing is folded");
+        assert_eq!(
+            target
+                .section
+                .map(|hit| (hit.surface, hit.section_idx, hit.data_start, hit.count)),
+            Some((FoldSurface::Library, 0, 0, 2))
+        );
+
+        // Folding B flips the bulk verbs and the South label of B, while A is
+        // still unfolded so Fold All stays live.
+        sections.set_folded(1, true);
+        let (menu, _) =
+            section_alt_hit(FoldSurface::Library, &sections, 0).expect("section A has a board");
+        assert!(!menu.is_disabled(Direction::West), "A is still unfolded");
+        assert!(!menu.is_disabled(Direction::East), "B is folded");
+        let (menu, _) =
+            section_alt_hit(FoldSurface::Library, &sections, 1).expect("section B has a board");
+        assert_eq!(slot(&menu, Direction::South).label, "Unfold Section");
+        assert!(!menu.is_disabled(Direction::West), "A is still unfolded");
+
+        // Every foldable section folded: only Unfold All has work left.
+        sections.set_folded(0, true);
+        let (menu, _) =
+            section_alt_hit(FoldSurface::Library, &sections, 1).expect("section B has a board");
+        assert!(
+            menu.is_disabled(Direction::West),
+            "every foldable section is folded"
+        );
+        assert!(!menu.is_disabled(Direction::East));
+
+        assert!(section_alt_hit(FoldSurface::Library, &sections, 9).is_none());
+    }
+
+    #[test]
+    fn queue_now_playing_board_only_disables_the_fold_verb() {
+        let queue = SectionIndex::queue(4, 1);
+        let (menu, target) = section_alt_hit(FoldSurface::Queue, &queue, 1)
+            .expect("the active track section has a board");
+        assert_eq!(
+            slot(&menu, Direction::North).actions,
+            vec![QuickVerb::SelectSection]
+        );
+        assert!(
+            menu.is_disabled(Direction::South),
+            "Now Playing must never fold"
+        );
+        assert!(!menu.is_disabled(Direction::West), "Up Next is unfolded");
+        assert!(menu.is_disabled(Direction::East), "nothing is folded");
+        assert_eq!(
+            target.section.map(|hit| (hit.surface, hit.section_idx)),
+            Some((FoldSurface::Queue, 1))
+        );
     }
 
     #[test]

@@ -1021,6 +1021,7 @@ impl AppRoot {
         self.queue_list.cursor = 0;
         self.queue_list.selection.clear();
         self.queue_focus = None;
+        self.queue_sections_prev = None;
         self.queue_folds.clear();
         self.library_folds.clear();
         self.page_folds.clear();

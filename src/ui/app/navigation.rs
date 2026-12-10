@@ -11,6 +11,10 @@ impl AppRoot {
     /// Backoff after a failed window query before the same span is retried.
     pub(in crate::ui) const WINDOW_RETRY_S: f64 = 0.75;
 
+    /// A reply that never arrives is retried after this long instead of
+    /// wedging its painted rows as permanent holes.
+    const WINDOW_FETCH_TIMEOUT_S: f64 = 2.0;
+
     pub(in crate::ui) fn reload(&mut self) {
         if let Some(covers) = COVERS.get()
             && let Ok(mut covers) = covers.lock()
@@ -25,7 +29,6 @@ impl AppRoot {
         self.view.loading = true;
         self.view.rows.clear();
         self.view.sections = SectionIndex::default();
-        self.view.covers.clear();
         self.library_window_retry_at.clear();
         self.warm.clear();
         self.preloaded = false;
@@ -152,6 +155,18 @@ impl AppRoot {
     /// Re-project the logical queue focus after the queue/sections changed.
     pub(in crate::ui) fn sync_queue_cursor(&mut self) {
         let sections = self.queue_sections();
+        // A track advance or queue edit moves the Played/Now Playing/Up Next
+        // boundaries: re-project the visual range onto the same data rows.
+        if let Some(previous) = self.queue_sections_prev.as_ref()
+            && *previous != sections
+        {
+            let anchor =
+                remap_selection_anchor(previous, &sections, self.queue_list.selection.anchor());
+            if let Some(anchor) = anchor {
+                self.queue_list.selection.set_anchor(Some(anchor));
+            }
+        }
+        self.queue_sections_prev = Some(sections.clone());
         let cursor = match &self.queue_focus {
             Some(FocusedSlot::Header(label)) => {
                 sections.header_display_for_label(label).unwrap_or(0)
@@ -448,13 +463,22 @@ impl AppRoot {
             .data_clusters_for_display(display_first, display_last);
         self.library_window_retry_at
             .retain(|_, retry_at| *retry_at > self.clock.now);
-        for (start, end) in window_requests(&clusters, count, cursor_item) {
+        self.view
+            .rows
+            .expire_requests(self.clock.now, Self::WINDOW_FETCH_TIMEOUT_S);
+        let requests = window_requests(&clusters, count, cursor_item);
+        // One band per painted cluster; a pathological layout can paint more
+        // clusters than the steady-state budget, so raise it for this frame.
+        self.view
+            .rows
+            .set_band_budget(requests.len().max(state::MAX_ROW_BANDS));
+        for (start, end) in requests {
             if self.view.rows.covers(start, end)
                 || self.library_window_retry_at.contains_key(&(start, end))
             {
                 continue;
             }
-            let band = self.view.rows.claim_band(start, end);
+            let band = self.view.rows.claim_band(start, end, self.clock.now);
             if self.trace {
                 crate::debug_log!(
                     "GPUI trace: row window {}..{} band={} cursor {} count {} row_h {:.1}",
@@ -475,6 +499,7 @@ impl AppRoot {
                 band,
             );
         }
+        self.view.rows.prune_bands();
     }
 
     fn ensure_library_metrics(&mut self, viewport: f32) {
@@ -1002,6 +1027,20 @@ fn cap_window(start: usize, end: usize, anchor: usize, limit: usize) -> (usize, 
     (first, last)
 }
 
+/// Map a display-space visual anchor across a projection change by preserving
+/// the data row it points at.
+fn remap_selection_anchor(
+    previous: &SectionIndex,
+    next: &SectionIndex,
+    anchor: Option<usize>,
+) -> Option<usize> {
+    let anchor = anchor?;
+    match state::anchor_data(previous.display_to_slot(anchor)) {
+        Some(data) => Some(next.data_to_display(data)),
+        None => Some(anchor.min(next.display_len().saturating_sub(1))),
+    }
+}
+
 /// Session fold-memory key for a library scope/order.
 fn library_fold_key(scope: Scope, order: usize) -> (Scope, usize) {
     (scope, order)
@@ -1076,22 +1115,13 @@ fn window_requests(
             start = end.saturating_add(1);
         }
     }
-    // A pathological layout (many folded sections across a wide data span) can
-    // ask for more replies than the window retains; merge the smallest gaps
-    // until it fits. Real layouts stay well under the cap.
-    while requests.len() > state::MAX_ROW_BANDS {
-        let Some((gap_index, _)) = requests
-            .windows(2)
-            .enumerate()
-            .min_by_key(|(_, pair)| pair[1].0.saturating_sub(pair[0].1))
-        else {
-            break;
-        };
-        let (_, end) = requests.remove(gap_index + 1);
-        if let Some(previous) = requests.get_mut(gap_index) {
-            previous.1 = previous.1.max(end);
-        }
-    }
+    // Every request covers a painted cluster and stays under MAX_WINDOW_FETCH.
+    // A viewport cannot paint an unbounded number of clusters (each needs at
+    // least one painted row), so the hard ceiling is only a memory guard; if it
+    // were ever reached, the remaining clusters are fetched on later frames as
+    // bands free up rather than merging hidden row spans into an oversized
+    // reply.
+    requests.truncate(state::MAX_ROW_BANDS_HARD);
     requests
 }
 
@@ -1099,9 +1129,9 @@ fn window_requests(
 mod tests {
     use super::{
         AppRoot, cap_window, library_fold_key, marks_signature, needs_page_prune, page_fold_key,
-        prune_page_emphases, window_requests,
+        prune_page_emphases, remap_selection_anchor, window_requests,
     };
-    use crate::ui::state::MAX_ROW_BANDS;
+    use crate::ui::sections::SectionIndex;
     use crate::ui::{LineSurface, PageDescriptor, PageKind, RowEmphasis, Scope};
     use std::collections::HashMap;
 
@@ -1161,6 +1191,32 @@ mod tests {
     }
 
     #[test]
+    fn queue_selection_anchor_survives_a_track_advance() {
+        // Sections: Played(0..1), Now Playing(1), Up Next(2..4).
+        let before = SectionIndex::queue(4, 1);
+        // The active track moves to the head: Played disappears, Now Playing is 0.
+        let after = SectionIndex::queue(4, 0);
+        // Display 5 in the old projection is data row 3 (Up Next's second row).
+        let anchor = remap_selection_anchor(&before, &after, Some(5));
+        assert_eq!(anchor, Some(4), "the same data row stays selected");
+        let data_before = crate::ui::state::anchor_data(before.display_to_slot(5));
+        let data_after = anchor
+            .and_then(|display| crate::ui::state::anchor_data(after.display_to_slot(display)));
+        assert_eq!(data_before, data_after);
+
+        // Folding a section before the anchor keeps it on the same data row;
+        // an anchor inside the folded section collapses onto its header.
+        let mut folded = SectionIndex::queue(4, 2);
+        assert!(folded.toggle_fold(0));
+        assert_eq!(
+            remap_selection_anchor(&SectionIndex::queue(4, 2), &folded, Some(2)),
+            Some(0),
+            "the hidden Played range anchors on its folded header"
+        );
+        assert_eq!(remap_selection_anchor(&before, &after, None), None);
+    }
+
+    #[test]
     fn window_requests_cover_every_visible_cluster() {
         // A folded section can split the viewport into several data clusters;
         // every one of them must be requested, capped per reply.
@@ -1216,20 +1272,27 @@ mod tests {
     }
 
     #[test]
-    fn window_requests_stay_within_the_retained_band_budget() {
-        // Pathological: 20 far-apart clusters would exceed the retained bands.
-        // The fallback merges the closest gaps instead of dropping clusters.
+    fn window_requests_stay_under_the_fetch_cap_for_many_clusters() {
+        // Pathological: 20 far-apart clusters need 20 bands, more than the
+        // steady-state budget. Each request must still stay under the cap and
+        // no cluster may be dropped.
         let clusters: Vec<(usize, usize)> = (0..20)
             .map(|index| (index * 500, index * 500 + 5))
             .collect();
         let requests = window_requests(&clusters, 20 * 500 + 10, None);
-        assert!(requests.len() <= MAX_ROW_BANDS);
+        assert_eq!(requests.len(), clusters.len(), "one capped request each");
+        for (start, end) in &requests {
+            assert!(
+                end - start < AppRoot::MAX_WINDOW_FETCH,
+                "request {start}..={end} exceeds the fetch cap"
+            );
+        }
         for (lo, hi) in clusters {
             assert!(
                 requests
                     .iter()
                     .any(|(start, end)| *start <= lo && hi <= *end),
-                "fallback must not drop a cluster"
+                "every cluster must be covered"
             );
         }
     }

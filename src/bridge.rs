@@ -138,7 +138,9 @@ pub enum Event {
         rows: Vec<crate::model::Row>,
         /// Band slot id echoed from `request_library_window`. A viewport split
         /// by folded sections paints several data clusters, and each band reply
-        /// fills its own slot. Old peers always send the primary band (0).
+        /// fills its own slot. Old peers send no id (band 0) and their replies
+        /// are ignored by the id-matched install path; the handshake rejects
+        /// peers built against the previous protocol version.
         #[serde(default)]
         band: u64,
     },

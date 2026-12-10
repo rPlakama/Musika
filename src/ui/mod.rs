@@ -1321,6 +1321,9 @@ struct AppRoot {
     queue_folds: std::collections::HashSet<String>,
     /// Logical queue cursor across section/queue changes.
     queue_focus: Option<FocusedSlot>,
+    /// Previous queue section projection, so a track/queue change can remap
+    /// the visual-selection anchor instead of letting it drift.
+    queue_sections_prev: Option<SectionIndex>,
     /// Library focus captured across a reload so a sync does not jump home.
     pending_library_focus: Option<FocusedSlot>,
     /// Backoff deadline per failed library window span: a transient core-side
@@ -1646,6 +1649,7 @@ impl AppRoot {
             page_folds: std::collections::HashMap::new(),
             queue_folds: std::collections::HashSet::new(),
             queue_focus: None,
+            queue_sections_prev: None,
             pending_library_focus: None,
             library_window_retry_at: std::collections::HashMap::new(),
             settings_scroll: gpui::ScrollHandle::new(),

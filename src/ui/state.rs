@@ -11,14 +11,20 @@ pub use crate::model::{PageDescriptor, PageHeader, PageKind, Row, RowKind, Scope
 
 pub use crate::model::SEARCH_VISIBLE_ROWS;
 
-/// Upper bound on retained live bands. A viewport needs one band per painted
-/// data cluster (normally one, at most a handful); capping keeps a pathological
-/// layout with many folded sections from growing the window without bound.
+/// Default retained live bands. A viewport normally needs one band per painted
+/// data cluster (one, occasionally a few); this is the steady-state retention
+/// budget. A pathological layout with many folded headers may need more bands
+/// for one frame, so the window can raise its budget up to [`MAX_ROW_BANDS_HARD`].
 pub const MAX_ROW_BANDS: usize = 16;
+
+/// Absolute ceiling for dynamically raised band budgets. A viewport cannot
+/// paint an unbounded number of data clusters (each needs at least one painted
+/// row), so this only guards memory against an absurd window/row-height ratio.
+pub const MAX_ROW_BANDS_HARD: usize = 256;
 
 /// One disjoint live data range. A viewport split by folded sections paints
 /// several data clusters, and the replies can land out of order, so every band
-/// carries its own request marker and a monotonic id echoed by
+/// carries its own request marker, resolved covers and a monotonic id echoed by
 /// `Event::LibraryWindow`.
 #[derive(Debug, Clone, Default)]
 pub struct RowBand {
@@ -26,8 +32,14 @@ pub struct RowBand {
     pub id: u64,
     pub start: usize,
     pub rows: Vec<Row>,
+    /// Resolved covers for `rows`, aligned by offset. Kept on the band so
+    /// evicting or abandoning a band can never desynchronize a cover vector.
+    pub covers: Vec<Option<Arc<CoverSource>>>,
     /// Absolute data range of the request still in flight; cleared on install.
     pub requested: Option<(usize, usize)>,
+    /// Wall-clock instant (UI clock) the in-flight request was sent, so a
+    /// silently dropped reply can be retried instead of leaving holes.
+    pub requested_at: f64,
 }
 
 impl RowBand {
@@ -39,16 +51,30 @@ impl RowBand {
 
 /// The legacy UI `RowWindow` contract: a count plus only the rows inside the
 /// live bands. The UI never materializes the whole library.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct RowWindow {
     pub generation: u64,
     pub count: usize,
     bands: Vec<RowBand>,
     next_id: u64,
+    band_budget: usize,
+}
+
+impl Default for RowWindow {
+    fn default() -> Self {
+        Self {
+            generation: 0,
+            count: 0,
+            bands: Vec::new(),
+            next_id: 0,
+            band_budget: MAX_ROW_BANDS,
+        }
+    }
 }
 
 impl RowWindow {
     pub fn full(rows: Vec<Row>) -> Self {
+        let covers = band_covers(&rows);
         Self {
             generation: 0,
             count: rows.len(),
@@ -56,9 +82,12 @@ impl RowWindow {
                 id: 0,
                 start: 0,
                 rows,
+                covers,
                 requested: None,
+                requested_at: 0.0,
             }],
             next_id: 0,
+            band_budget: MAX_ROW_BANDS,
         }
     }
 
@@ -66,6 +95,7 @@ impl RowWindow {
         self.generation = 0;
         self.count = 0;
         self.bands.clear();
+        self.band_budget = MAX_ROW_BANDS;
     }
 
     pub fn install_count(&mut self, generation: u64, count: usize) {
@@ -76,33 +106,59 @@ impl RowWindow {
         self.count = count;
     }
 
+    /// Set how many bands are retained. The visible-cluster count raises this
+    /// for the frames that paint more disjoint clusters than the default.
+    pub fn set_band_budget(&mut self, budget: usize) {
+        self.band_budget = budget.clamp(MAX_ROW_BANDS, MAX_ROW_BANDS_HARD);
+    }
+
+    #[cfg_attr(not(test), expect(dead_code, reason = "the band-budget test reads it"))]
+    pub fn band_budget(&self) -> usize {
+        self.band_budget
+    }
+
+    /// Evict the oldest installed band, else the oldest pending one.
+    fn evict_oldest(&mut self) -> bool {
+        let Some((index, _)) = self
+            .bands
+            .iter()
+            .enumerate()
+            .filter(|(_, band)| band.requested.is_none())
+            .min_by_key(|(_, band)| band.id)
+            .or_else(|| {
+                self.bands
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, band)| band.id)
+            })
+        else {
+            return false;
+        };
+        self.bands.remove(index);
+        true
+    }
+
     /// Claim a band slot for one request. The returned id must be echoed by
     /// `Event::LibraryWindow` so a late reply can be matched to its slot.
-    pub fn claim_band(&mut self, start: usize, end: usize) -> u64 {
-        while self.bands.len() >= MAX_ROW_BANDS {
-            let Some((index, _)) = self
-                .bands
-                .iter()
-                .enumerate()
-                .min_by_key(|(_, band)| band.id)
-            else {
-                break;
-            };
-            self.bands.remove(index);
-        }
+    pub fn claim_band(&mut self, start: usize, end: usize, now: f64) -> u64 {
+        while self.bands.len() >= self.band_budget && self.evict_oldest() {}
         self.next_id = self.next_id.saturating_add(1);
         let id = self.next_id;
         self.bands.push(RowBand {
             id,
             start,
             rows: Vec::new(),
+            covers: Vec::new(),
             requested: Some((start, end)),
+            requested_at: now,
         });
         id
     }
 
     /// Install one reply. `false` means the reply is late/stale (its band was
-    /// evicted or already installed) and was dropped.
+    /// evicted, already installed, or names a different range) and was dropped.
+    /// A mismatched start clears the marker so the next ensure retries instead
+    /// of trusting a band that will never arrive.
     pub fn install_band(&mut self, id: u64, start: usize, rows: Vec<Row>) -> bool {
         let Some(band) = self.bands.iter_mut().find(|band| band.id == id) else {
             return false;
@@ -111,12 +167,39 @@ impl RowWindow {
             return false;
         };
         if start != lo {
+            band.requested = None;
             return false;
         }
         band.requested = None;
         band.start = start;
+        band.covers = band_covers(&rows);
         band.rows = rows;
         true
+    }
+
+    /// Drop in-flight request markers older than `timeout` so a silently lost
+    /// reply does not wedge its painted rows forever.
+    pub fn expire_requests(&mut self, now: f64, timeout: f64) -> bool {
+        let mut expired = false;
+        for band in &mut self.bands {
+            if band
+                .requested
+                .is_some_and(|_| now - band.requested_at > timeout)
+            {
+                band.requested = None;
+                expired = true;
+            }
+        }
+        expired
+    }
+
+    /// Return to the steady-state band budget after a one-frame spike.
+    pub fn prune_bands(&mut self) -> bool {
+        let mut pruned = false;
+        while self.bands.len() > self.band_budget && self.evict_oldest() {
+            pruned = true;
+        }
+        pruned
     }
 
     pub fn row(&self, index: usize) -> Option<&Row> {
@@ -132,6 +215,24 @@ impl RowWindow {
                 .is_some_and(|(lo, hi)| lo <= start && end <= hi)
                 || (start >= band.start && end < band.end())
         })
+    }
+
+    /// Cover for an absolute row index, resolved from the containing band.
+    pub fn cover(&self, index: usize) -> Option<&Arc<CoverSource>> {
+        self.bands.iter().find_map(|band| {
+            let offset = index.checked_sub(band.start)?;
+            if offset >= band.rows.len() {
+                return None;
+            }
+            band.covers.get(offset).and_then(|cover| cover.as_ref())
+        })
+    }
+
+    /// Rebuild every band's cover vector (test/staging payloads).
+    pub fn rebuild_covers(&mut self) {
+        for band in &mut self.bands {
+            band.covers = band_covers(&band.rows);
+        }
     }
 
     /// Remove a failed band and return the range it was fetching, so the
@@ -151,6 +252,10 @@ impl RowWindow {
         }
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the window tests inspect bands")
+    )]
     pub fn bands(&self) -> &[RowBand] {
         &self.bands
     }
@@ -187,6 +292,14 @@ impl RowWindow {
     pub fn get(&self, index: usize) -> Option<&Row> {
         self.row(index)
     }
+}
+
+/// Resolve the cover sources for one band of rows.
+fn band_covers(rows: &[Row]) -> Vec<Option<Arc<CoverSource>>> {
+    cover_sources(
+        rows.iter()
+            .map(|row| (row.cover_url.as_str(), row.cover_remote.as_str())),
+    )
 }
 
 /// The state every list surface shares: the cursor position and the visual
@@ -279,9 +392,6 @@ pub struct ViewState {
     pub list: ListState,
     pub loading: bool,
     pub error: Option<String>,
-    /// Resolved covers per live band, aligned with `rows.bands()`. Built when a
-    /// window/payload is installed instead of per frame.
-    pub covers: Vec<Vec<Option<Arc<CoverSource>>>>,
 }
 
 impl Default for ViewState {
@@ -294,7 +404,6 @@ impl Default for ViewState {
             list: ListState::default(),
             loading: true,
             error: None,
-            covers: Vec::new(),
         }
     }
 }
@@ -330,44 +439,19 @@ impl ViewState {
         self.order = 0;
         self.rows.clear();
         self.sections = SectionIndex::default();
-        self.covers.clear();
         self.loading = true;
         self.error = None;
     }
 
-    /// Resolve the live row covers once, when a row window lands. One inner
-    /// vector per live band keeps the lookup aligned with `rows.bands()`.
+    /// Rebuild the live row covers (the bands normally resolve them on
+    /// install; this is the test/staging seam).
     pub fn rebuild_covers(&mut self) {
-        self.covers = self
-            .rows
-            .bands()
-            .iter()
-            .map(|band| {
-                cover_sources(
-                    band.rows
-                        .iter()
-                        .map(|row| (row.cover_url.as_str(), row.cover_remote.as_str())),
-                )
-            })
-            .collect();
+        self.rows.rebuild_covers();
     }
 
     /// Cover for an absolute row index; `None` outside the live bands.
     pub fn cover(&self, index: usize) -> Option<&Arc<CoverSource>> {
-        self.rows
-            .bands()
-            .iter()
-            .enumerate()
-            .find_map(|(band_index, band)| {
-                let offset = index.checked_sub(band.start)?;
-                if offset >= band.rows.len() {
-                    return None;
-                }
-                self.covers
-                    .get(band_index)?
-                    .get(offset)
-                    .and_then(|cover| cover.as_ref())
-            })
+        self.rows.cover(index)
     }
 
     /// Select a painted row (headers included).
@@ -464,7 +548,6 @@ impl ViewState {
         self.list.selection.set_anchor(anchor);
     }
 
-    /// Restore a logical focus after sections/rows were replaced.
     /// Number of data rows the active visual range covers (section headers
     /// excluded), for the selection badge. Inactive ranges count zero.
     pub fn selection_item_count(&self) -> usize {
@@ -485,6 +568,8 @@ impl ViewState {
         }
     }
 
+    /// Restore a logical focus after sections/rows were replaced. Restoring a
+    /// hidden data row unfolds its section so the focus lands on a painted row.
     pub fn restore_focused_slot(&mut self, slot: &FocusedSlot) {
         let cursor = if self.display_projection_current() {
             match slot {
@@ -674,9 +759,9 @@ mod tests {
     fn row_window_holds_multiple_disjoint_bands() {
         let mut window = RowWindow::default();
         window.install_count(1, 100);
-        let first = window.claim_band(10, 11);
+        let first = window.claim_band(10, 11, 0.0);
         assert!(window.install_band(first, 10, vec![row("ten", ""), row("eleven", "")]));
-        let second = window.claim_band(90, 90);
+        let second = window.claim_band(90, 90, 0.0);
         assert!(window.install_band(second, 90, vec![row("ninety", "")]));
         assert_eq!(window.row(10).map(|row| row.id.as_str()), Some("ten"));
         assert_eq!(window.row(11).map(|row| row.id.as_str()), Some("eleven"));
@@ -702,7 +787,7 @@ mod tests {
             !window.install_band(first, 10, vec![row("late", "")]),
             "an already-installed reply is dropped"
         );
-        let pending = window.claim_band(40, 40);
+        let pending = window.claim_band(40, 40, 0.0);
         assert!(window.covers(40, 40), "an in-flight request covers");
         window.invalidate();
         assert!(!window.covers(40, 40), "request markers were cleared");
@@ -716,10 +801,66 @@ mod tests {
     }
 
     #[test]
+    fn row_window_install_clears_a_mismatched_marker() {
+        let mut window = RowWindow::default();
+        window.install_count(1, 100);
+        let band = window.claim_band(10, 20, 0.0);
+        assert!(
+            !window.install_band(band, 11, vec![row("eleven", "")]),
+            "a start mismatch is dropped"
+        );
+        assert!(
+            !window.covers(10, 20),
+            "the stale marker must be cleared so the next ensure retries"
+        );
+    }
+
+    #[test]
+    fn row_window_expires_silently_dropped_requests() {
+        let mut window = RowWindow::default();
+        window.install_count(1, 100);
+        window.claim_band(10, 20, 5.0);
+        assert!(window.covers(10, 20));
+        assert!(
+            !window.expire_requests(6.0, 2.0),
+            "an in-time request stays pending"
+        );
+        assert!(window.covers(10, 20));
+        assert!(
+            window.expire_requests(8.0, 2.0),
+            "a silent drop expires after the timeout"
+        );
+        assert!(!window.covers(10, 20), "the span is retried next frame");
+    }
+
+    #[test]
+    fn row_window_band_budget_raises_and_prunes() {
+        let mut window = RowWindow::default();
+        window.install_count(1, 10_000);
+        assert_eq!(window.band_budget(), MAX_ROW_BANDS);
+        window.set_band_budget(20);
+        assert_eq!(window.band_budget(), 20);
+        for index in 0..20 {
+            window.claim_band(index * 10, index * 10 + 5, 0.0);
+        }
+        assert_eq!(window.band_count(), 20, "a raised budget holds every band");
+        window.set_band_budget(MAX_ROW_BANDS);
+        assert!(window.prune_bands());
+        assert_eq!(
+            window.band_count(),
+            MAX_ROW_BANDS,
+            "the steady-state budget trims installed bands"
+        );
+        // The hard ceiling clamps absurd requests.
+        window.set_band_budget(usize::MAX);
+        assert_eq!(window.band_budget(), MAX_ROW_BANDS_HARD);
+    }
+
+    #[test]
     fn row_window_abandons_a_failed_band() {
         let mut window = RowWindow::default();
         window.install_count(1, 100);
-        let band = window.claim_band(10, 20);
+        let band = window.claim_band(10, 20, 0.0);
         assert!(window.covers(10, 20));
         assert_eq!(window.abandon_band(band), Some((10, 20)));
         assert!(!window.covers(10, 20), "the failed marker is gone");
@@ -733,7 +874,7 @@ mod tests {
         window.install_count(1, 1000);
         let mut ids = Vec::new();
         for index in 0..(MAX_ROW_BANDS + 4) {
-            ids.push(window.claim_band(index, index));
+            ids.push(window.claim_band(index, index, 0.0));
         }
         assert_eq!(
             window.band_count(),
@@ -756,7 +897,7 @@ mod tests {
         window.install_count(7, 50);
         assert_eq!(window.len(), 50);
         assert!(window.row(0).is_none());
-        let band = window.claim_band(10, 10);
+        let band = window.claim_band(10, 10, 0.0);
         assert!(window.install_band(
             band,
             10,
@@ -782,7 +923,7 @@ mod tests {
         assert_eq!(window.row(10).map(|row| row.id.as_str()), Some("ten"));
         assert!(window.row(11).is_none());
         assert!(!window.covers(0, 10), "loaded rows end at 10");
-        let pending = window.claim_band(0, 30);
+        let pending = window.claim_band(0, 30, 0.0);
         assert!(window.covers(0, 10), "an in-flight request covers");
         assert!(window.install_band(pending, 0, vec![row("zero", "")]));
         window.install_count(8, 4);
@@ -1117,6 +1258,8 @@ impl PageState {
         self.list.selection.set_anchor(anchor);
     }
 
+    /// Restore a logical focus after sections/rows were replaced. Restoring a
+    /// hidden data row unfolds its section so the focus lands on a painted row.
     pub fn restore_focused_slot(&mut self, slot: &FocusedSlot) {
         let cursor = if self.display_projection_current() {
             match slot {
@@ -1564,14 +1707,17 @@ mod page_tests {
     fn view_cover_cache_follows_the_live_window_offset() {
         let mut view = ViewState::default();
         view.rows.install_count(1, 40);
-        let band = view.rows.claim_band(10, 11);
+        let band = view.rows.claim_band(10, 11, 0.0);
         assert!(
             view.rows
                 .install_band(band, 10, vec![test_row(), test_row()])
         );
         view.rebuild_covers();
-        assert_eq!(view.covers.len(), 1, "one cover vector per live band");
-        assert_eq!(view.covers[0].len(), 2);
+        assert_eq!(
+            view.rows.bands()[0].covers.len(),
+            2,
+            "covers live on the band"
+        );
         assert!(view.cover(9).is_none(), "before the live window");
         assert!(view.cover(12).is_none(), "past the live window");
         assert!(view.cover(10).is_none(), "no cover url resolves to none");

@@ -297,6 +297,24 @@ fn library_window_bands_are_optional_on_the_wire() {
     };
     assert_eq!((band, start), (0, 5), "old peers fill the primary band");
 
+    // An old peer's extra-band frame has no id; it decodes as band 0 and is
+    // ignored by the id-matched install path (the handshake rejects old peers).
+    let old_extra = serde_json::json!({
+        "LibraryWindow": {
+            "generation": 1,
+            "scope": "Albums",
+            "order": 0,
+            "start": 40,
+            "rows": [],
+            "extra": true
+        }
+    });
+    let event = serde_json::from_value::<Event>(old_extra).unwrap();
+    let Event::LibraryWindow { band, start, .. } = event else {
+        panic!("expected LibraryWindow");
+    };
+    assert_eq!((band, start), (0, 40));
+
     for band in [0u64, 7] {
         let event = Event::LibraryWindow {
             generation: 2,
@@ -313,6 +331,31 @@ fn library_window_bands_are_optional_on_the_wire() {
         };
         assert_eq!(back, band);
     }
+}
+
+#[test]
+fn library_window_failure_round_trips() {
+    use crate::bridge::Event;
+    use crate::model::Scope;
+
+    let event = Event::LibraryWindowFailed {
+        generation: 3,
+        scope: Scope::Songs,
+        order: 1,
+        band: 9,
+    };
+    let json = serde_json::to_value(&event).unwrap();
+    let restored: Event = serde_json::from_value(json).unwrap();
+    let Event::LibraryWindowFailed {
+        generation,
+        scope,
+        order,
+        band,
+    } = restored
+    else {
+        panic!("expected LibraryWindowFailed");
+    };
+    assert_eq!((generation, scope, order, band), (3, Scope::Songs, 1, 9));
 }
 
 #[test]

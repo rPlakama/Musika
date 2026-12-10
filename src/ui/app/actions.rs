@@ -1163,6 +1163,9 @@ impl AppRoot {
         let cursor = (cursor as i64 + i64::from(delta)).max(0) as usize;
         self.queue_focus = Some(FocusedSlot::Item(cursor));
         self.queue_list.selection.shift(delta);
+        // The block shift already moved the display range; skip the automatic
+        // projection remap for this explicit shift.
+        self.queue_sections_prev = None;
         self.sync_queue_cursor();
         self.follow_queue(true);
         cx.notify();

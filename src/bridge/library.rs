@@ -123,7 +123,15 @@ impl Bridge {
         let tx = self.tx.clone();
         let offline = self.offline();
         crate::app::runtime().spawn(async move {
-            let Some(dbs) = crate::app::dbs() else { return };
+            let Some(dbs) = crate::app::dbs() else {
+                _ = tx.send(Event::LibraryWindowFailed {
+                    generation,
+                    scope,
+                    order,
+                    band,
+                });
+                return;
+            };
             let surface = scope.key();
             match crate::rows::window(
                 &dbs,

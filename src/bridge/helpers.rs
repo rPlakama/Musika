@@ -239,7 +239,7 @@ pub(crate) async fn page_data_with_view(
 /// The page payloads on an explicit database set: the testable core under
 /// [`page_data`] / [`page_data_with_view`], so bridge tests can use in-memory
 /// fixtures instead of the global start-up databases.
-async fn page_data_on(
+pub(crate) async fn page_data_on(
     dbs: &crate::db::Dbs,
     descriptor: &crate::model::PageDescriptor,
     artist_view: Option<crate::model::ArtistView>,

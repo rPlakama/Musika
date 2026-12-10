@@ -12,6 +12,11 @@ use tokio::sync::mpsc::UnboundedSender;
 
 mod helpers;
 use helpers::*;
+/// Page-payload cores re-exported under `cfg(test)` so the full-DB integration
+/// tests (`src/test/artist_page.rs`) can build payloads against their own
+/// fixture [`crate::db::Dbs`] instead of the process-wide start-up databases.
+#[cfg(test)]
+pub(crate) use helpers::{PageData, artist_page_data, page_data_on};
 
 mod actions;
 mod auth;

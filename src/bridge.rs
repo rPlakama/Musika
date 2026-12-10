@@ -19,6 +19,12 @@ use helpers::*;
 pub(crate) use helpers::{PageData, artist_page_data, page_data_on};
 
 mod actions;
+// The scope -> row-kind mapping is shared with the GPUI Alt snapshot: an
+// all-unloaded whole-section selection still has to arm the bulk board with the
+// row kind its scope paints (W1). Gated because only the GPUI front end reads
+// the re-export; the core uses the function through `actions` directly.
+#[cfg(feature = "gpuui")]
+pub(crate) use actions::scope_row_kind;
 mod auth;
 mod covers;
 mod downloads;

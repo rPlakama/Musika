@@ -279,6 +279,30 @@ impl AppRoot {
         }
     }
 
+    /// Toggle one section's fold from its captured Alt target (S6).
+    ///
+    /// The target is re-validated against the live projection first, exactly
+    /// like [`Self::select_section_visual`]: a library reload, page switch or
+    /// queue edit while Alt was held invalidates the captured span, and the
+    /// toggle drops instead of folding whichever section now lives at
+    /// `section_idx`. The per-surface toggles keep their animation, persistence
+    /// and follow behaviour.
+    pub(in crate::ui) fn toggle_section_target(&mut self, target: AltSectionTarget) {
+        let Some(sections) = self.surface_sections(target.surface) else {
+            return;
+        };
+        if !section_target_current(&sections, target) {
+            // The surface reloaded while Alt was held: the captured span no
+            // longer describes this section.
+            return;
+        }
+        match target.surface {
+            FoldSurface::Library => self.toggle_library_fold(target.section_idx, true),
+            FoldSurface::Page => self.toggle_page_fold(target.section_idx, true),
+            FoldSurface::Queue => self.toggle_queue_fold(target.section_idx, true),
+        }
+    }
+
     /// Visual-select a whole section from its Alt target (plan §2.1).
     ///
     /// The target is re-validated against the live projection first: a library
@@ -292,17 +316,14 @@ impl AppRoot {
         let Some(sections) = self.surface_sections(target.surface) else {
             return;
         };
-        let Some(section) = sections.section(target.section_idx) else {
-            return;
-        };
-        if section.count == 0
-            || section.data_start != target.data_start
-            || section.count != target.count
-        {
+        if !section_target_current(&sections, target) {
             // The surface reloaded while Alt was held: the captured span no
             // longer describes this section.
             return;
         }
+        let Some(section) = sections.section(target.section_idx) else {
+            return;
+        };
         let label = section.label.clone();
         let data_start = section.data_start;
         let count = section.count;
@@ -311,11 +332,7 @@ impl AppRoot {
             // Unfold before selecting: the fold toggle re-projects the cursor
             // and visual range, and painted items are only contiguous once the
             // section is open.
-            match target.surface {
-                FoldSurface::Library => self.toggle_library_fold(target.section_idx, true),
-                FoldSurface::Page => self.toggle_page_fold(target.section_idx, true),
-                FoldSurface::Queue => self.toggle_queue_fold(target.section_idx, true),
-            }
+            self.toggle_section_target(target);
         }
         // Project the span again: unfolding shifted the later display indices.
         let Some(sections) = self.surface_sections(target.surface) else {
@@ -470,7 +487,7 @@ impl AppRoot {
         }
         self.push_toast(
             format!(
-                "{} all sections",
+                "{} all foldable sections",
                 if folded { "Folded" } else { "Unfolded" }
             ),
             None,
@@ -1556,6 +1573,14 @@ fn window_requests(
     requests
 }
 
+/// Whether a library scope is served by the windowed row reader. Albums,
+/// Songs and Artists paint through `crate::rows::window`; Playlists are loaded
+/// whole into the UI window, so neither the modest prefetch nor the backend
+/// range resolution applies to them.
+fn is_windowed_scope(scope: Scope) -> bool {
+    matches!(scope, Scope::Albums | Scope::Songs | Scope::Artists)
+}
+
 /// The data range a modest library section should be warmed with so a
 /// follow-up bulk action sees every row loaded (plan §2.2 Stage A), or `None`
 /// when the live window already reaches it.
@@ -1573,7 +1598,7 @@ fn modest_section_prefetch_range(
     if count == 0 || count > AppRoot::MAX_WINDOW_FETCH || rows.generation == 0 {
         return None;
     }
-    if !matches!(scope, Scope::Albums | Scope::Songs | Scope::Artists) {
+    if !is_windowed_scope(scope) {
         return None;
     }
     let end = data_start.saturating_add(count - 1);
@@ -1599,7 +1624,7 @@ pub(in crate::ui) fn selection_section_range(
     selection_anchor: usize,
     cursor: usize,
 ) -> Option<SelectionRange> {
-    if !matches!(scope, Scope::Albums | Scope::Songs | Scope::Artists) {
+    if !is_windowed_scope(scope) {
         return None;
     }
     // A projection that disagrees with the live row count cannot address the
@@ -1635,18 +1660,33 @@ pub(in crate::ui) fn selection_section_range(
     })
 }
 
+/// Whether a captured header Alt target still names the live section span.
+///
+/// A fold toggle or whole-section selection must never act on a section that
+/// reloaded while Alt was held: the captured `section_idx` would then name a
+/// different span.
+fn section_target_current(sections: &SectionIndex, target: AltSectionTarget) -> bool {
+    let Some(section) = sections.section(target.section_idx) else {
+        return false;
+    };
+    section.count > 0 && section.data_start == target.data_start && section.count == target.count
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         AppRoot, cap_window, library_fold_key, marks_signature, modest_section_prefetch_range,
         needs_page_prune, open_page_reuses_current, page_fold_key, page_motion_key,
-        prune_page_emphases, remap_selection_anchor, remember_artist_view, selection_section_range,
-        window_requests,
+        prune_page_emphases, remap_selection_anchor, remember_artist_view, section_target_current,
+        selection_section_range, window_requests,
     };
     use crate::model::{Section, SectionKind};
     use crate::ui::sections::SectionIndex;
     use crate::ui::state::{ArtistScope, ArtistView, Row, RowKind, RowWindow};
-    use crate::ui::{LineSurface, PageDescriptor, PageKind, PageState, RowEmphasis, Scope, Travel};
+    use crate::ui::{
+        AltSectionTarget, FoldSurface, LineSurface, PageDescriptor, PageKind, PageState,
+        RowEmphasis, Scope, Travel,
+    };
     use std::collections::HashMap;
 
     fn rows<'a>(ids: &'a [(&'a str, &'a str)]) -> impl Iterator<Item = (&'a str, &'a str)> + 'a {
@@ -2254,6 +2294,55 @@ mod tests {
                 count: 2,
             })
         );
+    }
+
+    fn library_section_target(
+        section_idx: usize,
+        data_start: usize,
+        count: usize,
+    ) -> AltSectionTarget {
+        AltSectionTarget {
+            surface: FoldSurface::Library,
+            section_idx,
+            data_start,
+            count,
+        }
+    }
+
+    #[test]
+    fn a_captured_section_target_is_only_current_for_its_live_span() {
+        let sections = range_index();
+        assert!(section_target_current(
+            &sections,
+            library_section_target(0, 0, 2)
+        ));
+        assert!(section_target_current(
+            &sections,
+            library_section_target(2, 4, 2)
+        ));
+        // A reload that moved or resized the span invalidates the capture.
+        assert!(!section_target_current(
+            &sections,
+            library_section_target(0, 1, 2)
+        ));
+        assert!(!section_target_current(
+            &sections,
+            library_section_target(0, 0, 3)
+        ));
+        // A section that no longer exists (the projection shrank) invalidates
+        // it too, instead of folding whatever landed at that index.
+        assert!(!section_target_current(
+            &sections,
+            library_section_target(3, 6, 2)
+        ));
+        // Fold state is layout, not span: a folded section keeps its target
+        // valid so the toggle can unfold it again.
+        let mut folded = range_index();
+        assert!(folded.set_folded(1, true));
+        assert!(section_target_current(
+            &folded,
+            library_section_target(1, 2, 2)
+        ));
     }
 
     #[test]

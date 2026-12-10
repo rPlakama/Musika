@@ -240,7 +240,7 @@ impl Bridge {
 ///
 /// The mapping names the canonical [`crate::model::ItemKind`] and reuses
 /// [`RowKind::from_item_kind`] so the row vocabulary stays single-sourced.
-fn scope_row_kind(scope: crate::model::Scope) -> Option<RowKind> {
+pub(crate) fn scope_row_kind(scope: crate::model::Scope) -> Option<RowKind> {
     use crate::model::{ItemKind, Scope};
     let item_kind = match scope {
         Scope::Albums => ItemKind::Album,
@@ -286,10 +286,24 @@ pub(crate) async fn resolve_selection_rows(
     .await
 }
 
-/// Star/unstar a batch of rows: one server call per [`crate::cache::IN_BATCH`]
+/// Ids per `star`/`unstar` request.
+///
+/// This is an HTTP batch bound, not a SQLite one: every id becomes a repeated
+/// `id=` / `albumId=` / `artistId=` query parameter, so a whole-section range
+/// keeps each request well under common server/proxy request-line limits.
+/// [`crate::cache::IN_BATCH`] is sized for SQLite bind counts and is too large
+/// for a URL.
+const FAVORITE_BATCH_IDS: usize = 50;
+
+/// Star/unstar a batch of rows: one server call per [`FAVORITE_BATCH_IDS`]
 /// chunk, then one local setter and one [`Event::RowsPatched`] per id. Shared
 /// by the single-row quick action and the whole-section range dispatch so both
 /// paths write the server, the local row cache and the UI overlay identically.
+///
+/// The local phase only records the chunks the server accepted: a failure in a
+/// later chunk stops the requests but still patches every already-applied id,
+/// so a partial range can never leave applied stars unrecorded. The failed
+/// chunk gets no local write.
 pub(crate) async fn quick_favorite_ids(
     dbs: &crate::db::Dbs,
     tx: &UnboundedSender<Event>,
@@ -297,32 +311,38 @@ pub(crate) async fn quick_favorite_ids(
     ids: &[String],
     on: bool,
 ) {
-    let server = async {
-        let client = crate::session::client(dbs).await?;
-        for chunk in ids.chunks(crate::cache::IN_BATCH) {
-            let chunk: Vec<&str> = chunk.iter().map(String::as_str).collect();
-            let result = match (kind, on) {
-                (RowKind::Song, true) => client.star(&chunk, &[], &[]).await,
-                (RowKind::Album, true) => client.star(&[], &chunk, &[]).await,
-                (RowKind::Artist, true) => client.star(&[], &[], &chunk).await,
-                (RowKind::Song, false) => client.unstar(&chunk, &[], &[]).await,
-                (RowKind::Album, false) => client.unstar(&[], &chunk, &[]).await,
-                (RowKind::Artist, false) => client.unstar(&[], &[], &chunk).await,
-                (RowKind::Playlist, _) => Err(anyhow::anyhow!("playlists cannot be favourited")),
-            };
-            result?;
+    let client = match crate::session::client(dbs).await {
+        Ok(client) => client,
+        Err(err) => {
+            _ = tx.send(Event::Error(format!(
+                "Could not update the favourite: {err:#}"
+            )));
+            return;
         }
-        anyhow::Ok(())
+    };
+    let mut applied: Vec<&String> = Vec::new();
+    let mut server_err = None;
+    for chunk in ids.chunks(FAVORITE_BATCH_IDS) {
+        let chunk_ids: Vec<&str> = chunk.iter().map(String::as_str).collect();
+        let result = match (kind, on) {
+            (RowKind::Song, true) => client.star(&chunk_ids, &[], &[]).await,
+            (RowKind::Album, true) => client.star(&[], &chunk_ids, &[]).await,
+            (RowKind::Artist, true) => client.star(&[], &[], &chunk_ids).await,
+            (RowKind::Song, false) => client.unstar(&chunk_ids, &[], &[]).await,
+            (RowKind::Album, false) => client.unstar(&[], &chunk_ids, &[]).await,
+            (RowKind::Artist, false) => client.unstar(&[], &[], &chunk_ids).await,
+            (RowKind::Playlist, _) => Err(anyhow::anyhow!("playlists cannot be favourited")),
+        };
+        match result {
+            Ok(()) => applied.extend(chunk.iter()),
+            Err(err) => {
+                server_err = Some(err);
+                break;
+            }
+        }
     }
-    .await;
-    if let Err(err) = server {
-        _ = tx.send(Event::Error(format!(
-            "Could not update the favourite: {err:#}"
-        )));
-        return;
-    }
-    let mut first_err = None;
-    for id in ids {
+    let mut local_err = None;
+    for id in applied {
         let local = match kind {
             RowKind::Song => crate::library::set_song_starred(&dbs.library, id, on).await,
             RowKind::Album => crate::library::set_album_starred(&dbs.library, id, on).await,
@@ -341,15 +361,33 @@ pub(crate) async fn quick_favorite_ids(
                 });
             }
             Err(err) => {
-                first_err.get_or_insert(err);
+                local_err.get_or_insert(err);
             }
         }
     }
-    if let Some(err) = first_err {
+    if let Some(err) = server_err {
+        _ = tx.send(Event::Error(format!(
+            "Could not update the favourite: {err:#}"
+        )));
+    }
+    if let Some(err) = local_err {
         _ = tx.send(Event::Error(format!(
             "Could not save the favourite: {err:#}"
         )));
     }
+}
+
+/// The user-facing error for a range whose resolved window does not cover the
+/// requested section span, or `None` when every row resolved.
+///
+/// The window reader returns the intersection of the span with the live
+/// catalog, so a short (or empty) reply means the library changed while the
+/// menu was open. Dispatching that subset would silently under-apply the bulk
+/// action, so the range path refuses it instead.
+fn short_range_error(resolved: usize, count: usize) -> Option<&'static str> {
+    (resolved != count).then_some(
+        "Could not apply the action: the section changed while the menu was open; try again",
+    )
 }
 
 /// One row's download/removal work, shared by the single-row quick action and
@@ -591,6 +629,12 @@ impl Bridge {
                     return;
                 }
             };
+            if let Some(message) = short_range_error(rows.len(), count) {
+                // W2: silently dispatching a subset would apply the verb to
+                // fewer rows than the section the menu named.
+                _ = tx.send(Event::Error(message.to_string()));
+                return;
+            }
             let Some(kind) = scope_row_kind(scope) else {
                 return;
             };
@@ -800,11 +844,30 @@ mod tests {
             "an empty range is invalid"
         );
 
-        // A window past the catalog end is empty, not an error: the library may
-        // have shrunk between the Alt hold and its release.
+        // The window reader itself reports a past-the-end window as empty; the
+        // range dispatch (not the reader) turns that into the "section changed"
+        // error below, so the resolver stays a pure reader.
         let empty = resolve_selection_rows(&dbs, crate::model::Scope::Albums, 1, 10, 4, false)
             .await
             .expect("past-the-end window");
         assert!(empty.is_empty());
+        assert!(
+            short_range_error(empty.len(), 4).is_some(),
+            "the range path must refuse a short resolved span"
+        );
+    }
+
+    /// W2: a whole section must resolve to exactly its painted span; a short
+    /// reply is reported instead of applying the verb to a subset.
+    #[test]
+    fn a_resolved_window_shorter_than_the_section_is_an_error() {
+        assert_eq!(short_range_error(7, 7), None);
+        for (resolved, count) in [(6, 7), (0, 7), (0, 2_000)] {
+            let message = short_range_error(resolved, count).expect("short range must fail");
+            assert!(
+                message.contains("section changed"),
+                "unexpected message: {message}"
+            );
+        }
     }
 }

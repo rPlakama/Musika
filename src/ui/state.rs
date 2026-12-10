@@ -2193,8 +2193,10 @@ mod page_kind_tests {
 }
 
 /// Visual selection over the live virtual window. The cursor is owned by the
-/// view; this remembers only the anchor. (G2: range ids outside the window come
-/// from a backend query in G2's next slice.)
+/// view; this remembers only the anchor. A whole-section range whose rows sit
+/// outside the window is resolved by the core through
+/// `Bridge::quick_selection_range` (AltArm Segment 4), so the anchor plus the
+/// live section projection are enough to act on every row.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Selection {
     anchor: Option<usize>,

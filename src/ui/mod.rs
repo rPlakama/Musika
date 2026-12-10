@@ -350,10 +350,10 @@ struct AltSectionTarget {
     count: usize,
 }
 
-/// The exact library window a whole-section visual selection covers. Carried on
-/// the Alt target so a bulk action over a virtualized section can be resolved
-/// in the core instead of acting on only the loaded row window (AltArm Segment
-/// 4).
+/// The exact section data span in the live library order that a whole-section
+/// visual selection covers. Carried on the Alt target so a bulk action over a
+/// virtualized section can be resolved in the core instead of acting on only
+/// the loaded row window (AltArm Segment 4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct SelectionRange {
     scope: Scope,

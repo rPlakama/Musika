@@ -3,7 +3,7 @@
 use super::super::*;
 
 use super::navigation::selection_section_range;
-use crate::bridge::BulkQuickVerb;
+use crate::bridge::{BulkQuickVerb, scope_row_kind};
 
 impl AppRoot {
     pub(in crate::ui) fn page_alt_menu(
@@ -244,6 +244,23 @@ impl AppRoot {
         }
     }
 
+    /// The whole-section range the live library visual selection covers, if
+    /// any. Recomputed both when the board arms (to carry the span) and again
+    /// when the range verb dispatches (W2), so a projection that changed under
+    /// the menu is never dispatched as a stale span.
+    fn library_selection_range(&self) -> Option<SelectionRange> {
+        self.view.list.selection.anchor().and_then(|anchor| {
+            selection_section_range(
+                &self.view.sections,
+                self.view.rows.count,
+                self.view.scope,
+                self.view.order,
+                anchor,
+                self.view.list.cursor,
+            )
+        })
+    }
+
     pub(in crate::ui) fn alt_selection_target(
         &self,
         rows: Vec<Row>,
@@ -256,7 +273,8 @@ impl AppRoot {
             return None;
         }
         let kind = rows[0].kind;
-        let all_starred = rows.iter().all(|row| row.starred);
+        let all_starred =
+            selection_all_starred(rows.iter().all(|row| row.starred), missing_rows, range);
         let ids: Vec<String> = rows.iter().map(|row| row.id.clone()).collect();
         let target = AltTarget {
             kind,
@@ -608,27 +626,26 @@ impl AppRoot {
                 // and prove whether the selection is exactly one live section
                 // so the core can resolve the whole span in one request.
                 let missing_rows = indices.len().saturating_sub(rows.len());
-                let range = self.view.list.selection.anchor().and_then(|anchor| {
-                    selection_section_range(
-                        &self.view.sections,
-                        self.view.rows.count,
-                        self.view.scope,
-                        self.view.order,
-                        anchor,
-                        self.view.list.cursor,
-                    )
-                });
-                if let Some(hit) = self.alt_selection_target(
-                    rows,
-                    cursor,
-                    missing_rows,
-                    range,
-                    self.alt_scroll_anchor(
-                        &self.library_scroll,
-                        self.view.display_cursor(),
-                        self.view.display_len(),
-                    ),
-                ) {
+                let range = self.library_selection_range();
+                let alt_anchor = self.alt_scroll_anchor(
+                    &self.library_scroll,
+                    self.view.display_cursor(),
+                    self.view.display_len(),
+                );
+                // W1: a whole-section selection can have every row outside the
+                // live window (a section wider than one fetch band). The core
+                // range request still resolves all of them, so the board must
+                // arm even though no row id is loaded.
+                if rows.is_empty()
+                    && let Some(range) = range
+                    && let Some((menu, target)) =
+                        unloaded_section_target(self.view.scope, range, missing_rows)
+                {
+                    return Some((menu, target, alt_anchor));
+                }
+                if let Some(hit) =
+                    self.alt_selection_target(rows, cursor, missing_rows, range, alt_anchor)
+                {
                     return Some(hit);
                 }
             }
@@ -750,17 +767,7 @@ impl AppRoot {
             }
             QuickVerb::ToggleSectionFold { .. } => {
                 if let Some(target) = self.alt_target.as_ref().and_then(|target| target.section) {
-                    match target.surface {
-                        FoldSurface::Library => {
-                            self.toggle_library_fold(target.section_idx, true);
-                        }
-                        FoldSurface::Page => {
-                            self.toggle_page_fold(target.section_idx, true);
-                        }
-                        FoldSurface::Queue => {
-                            self.toggle_queue_fold(target.section_idx, true);
-                        }
-                    }
+                    self.toggle_section_target(target);
                 }
                 return;
             }
@@ -850,6 +857,15 @@ impl AppRoot {
                 && let Some(range) = target.range
                 && let Some(bulk) = bulk_quick_verb(verb, target.kind)
             {
+                // W2: the span captured at arm time is re-proven against the
+                // live projection before it is sent. A library reload, scope or
+                // order switch while the menu was open can retarget
+                // `(scope, order, start, count)`, and a stale span would apply
+                // the verb to a different set of rows.
+                if self.library_selection_range() != Some(range) {
+                    self.push_toast("The section changed; try again".to_string(), None);
+                    return;
+                }
                 self.bridge.quick_selection_range(
                     range.scope,
                     range.order,
@@ -1139,6 +1155,56 @@ pub(in crate::ui) fn alt_target_for_row(row: &Row) -> AltTarget {
     }
 }
 
+/// Whether a whole-section selection can be treated as fully favourite.
+///
+/// The loaded rows can only answer for themselves: when the core range path
+/// will resolve the section and rows are still outside the live window, their
+/// star state is unknown, so the conservative direction (star) wins. Starring
+/// an already-starred row is a no-op, while unstarring an unknown range could
+/// silently clear favourites the user never saw (W4).
+fn selection_all_starred(
+    loaded_all_starred: bool,
+    missing_rows: usize,
+    range: Option<SelectionRange>,
+) -> bool {
+    if missing_rows > 0 && range.is_some() {
+        return false;
+    }
+    loaded_all_starred
+}
+
+/// The Alt target of a whole-section visual selection whose rows are all
+/// outside the live row window (W1).
+///
+/// Segment 4's core request resolves the section from `range`, so the bulk
+/// board must arm even though no row id is loaded. The star direction is the
+/// conservative one because none of the rows' star state is known, and `ids`
+/// stays empty: only the range path may dispatch this target.
+fn unloaded_section_target(
+    scope: Scope,
+    range: SelectionRange,
+    missing_rows: usize,
+) -> Option<(QuickMenu, AltTarget)> {
+    let kind = scope_row_kind(scope)?;
+    Some((
+        QuickMenu::selection(AppRoot::quick_kind(kind), false),
+        AltTarget {
+            kind,
+            id: String::new(),
+            album_id: String::new(),
+            song_id: String::new(),
+            playlist_id: String::new(),
+            radio_seed_kind: String::new(),
+            radio_seed_id: String::new(),
+            ids: Vec::new(),
+            selection: true,
+            section: None,
+            range: Some(range),
+            missing_rows,
+        },
+    ))
+}
+
 /// The range-dispatched form of a bulk quick verb, or `None` when the verb has
 /// no backend range path. Add to Queue and Favorite resolve every row kind the
 /// same way; Download keeps artist rows on the per-id path because their
@@ -1358,6 +1424,64 @@ mod tests {
         assert_eq!(song.album_id, "al");
         assert_eq!(song.ids, vec!["s1".to_string()]);
         assert!(!song.selection);
+    }
+
+    #[test]
+    fn an_all_unloaded_whole_section_selection_arms_the_range_board() {
+        let range = crate::ui::SelectionRange {
+            scope: Scope::Albums,
+            order: 2,
+            start: 40,
+            count: 800,
+        };
+        let (menu, target) =
+            unloaded_section_target(Scope::Albums, range, 800).expect("windowed scope");
+        assert!(target.selection);
+        assert!(target.ids.is_empty(), "only the core range resolves ids");
+        assert_eq!(target.kind, RowKind::Album);
+        assert_eq!(target.range, Some(range));
+        assert_eq!(target.missing_rows, 800);
+        assert!(target.section.is_none());
+        // Conservative direction: none of the unloaded rows' star state is
+        // known, so the south verb stars instead of unstaring.
+        assert_eq!(
+            slot(&menu, Direction::South).actions,
+            vec![QuickVerb::Favorite { on: true }]
+        );
+        // The row kind follows the live scope, not the captured range.
+        let songs = crate::ui::SelectionRange {
+            scope: Scope::Songs,
+            ..range
+        };
+        assert_eq!(
+            unloaded_section_target(Scope::Songs, songs, 3).map(|(_, target)| target.kind),
+            Some(RowKind::Song)
+        );
+        // Playlists are loaded whole in the UI and never range-dispatch.
+        assert!(unloaded_section_target(Scope::Playlists, range, 3).is_none());
+    }
+
+    #[test]
+    fn an_incomplete_range_keeps_the_conservative_star_direction() {
+        let range = crate::ui::SelectionRange {
+            scope: Scope::Songs,
+            order: 0,
+            start: 0,
+            count: 12,
+        };
+        assert!(
+            !selection_all_starred(true, 3, Some(range)),
+            "the unloaded rows may be unstarred"
+        );
+        assert!(
+            selection_all_starred(true, 0, Some(range)),
+            "a fully loaded range trusts its rows"
+        );
+        assert!(
+            selection_all_starred(true, 3, None),
+            "without a range only the loaded ids dispatch"
+        );
+        assert!(!selection_all_starred(false, 0, None));
     }
 
     #[test]

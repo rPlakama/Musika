@@ -239,6 +239,16 @@ pub enum FocusedSlot {
     Item(usize),
 }
 
+/// The data row a painted slot anchors to. Headers (folded or not) anchor on
+/// their section's first row so a display-space selection or scroll anchor can
+/// be re-projected after folds shift the painted indices.
+pub fn anchor_data(slot: Option<DisplaySlot<'_>>) -> Option<usize> {
+    match slot? {
+        DisplaySlot::Item(data_idx) => Some(data_idx),
+        DisplaySlot::Header { section, .. } => Some(section.data_start),
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ViewState {
     pub scope: Scope,
@@ -412,10 +422,25 @@ impl ViewState {
     /// Data index used by scroll memory for the focused row: a header anchors
     /// on its section's first item.
     pub fn focused_data_anchor(&self) -> Option<usize> {
-        match self.cursor_slot()? {
-            DisplaySlot::Header { section, .. } => Some(section.data_start),
-            DisplaySlot::Item(data_idx) => Some(data_idx),
-        }
+        anchor_data(self.cursor_slot())
+    }
+
+    /// Data anchor of the visual-selection start, used to re-project the
+    /// display range when folds or a reload change the projection.
+    pub fn selection_anchor_data(&self) -> Option<usize> {
+        anchor_data(self.display_slot(self.list.selection.anchor()?))
+    }
+
+    /// Re-project the visual-selection anchor after the projection changed.
+    pub fn restore_selection_anchor(&mut self, data_anchor: Option<usize>) {
+        let anchor = data_anchor.map(|data| {
+            if self.display_projection_current() {
+                self.sections.data_to_display(data)
+            } else {
+                data.min(self.rows.len().saturating_sub(1))
+            }
+        });
+        self.list.selection.set_anchor(anchor);
     }
 
     /// Restore a logical focus after sections/rows were replaced.
@@ -704,6 +729,63 @@ mod tests {
         assert_eq!(window.len(), 4);
         assert!(window.row(10).is_none());
     }
+
+    #[test]
+    fn fold_toggle_reprojects_the_selection_anchor() {
+        let mut view = ViewState::default();
+        view.rows.install_count(1, 20);
+        view.sections = SectionIndex::new(
+            20,
+            vec![
+                crate::model::Section {
+                    label: "A".into(),
+                    kind: crate::model::SectionKind::Letter,
+                    data_start: 0,
+                    count: 10,
+                },
+                crate::model::Section {
+                    label: "B".into(),
+                    kind: crate::model::SectionKind::Letter,
+                    data_start: 10,
+                    count: 10,
+                },
+            ],
+        );
+        // Painted: hdr A(0), items 1..=10, hdr B(11), items 12..=21.
+        view.select_display(13);
+        assert_eq!(view.cursor_item(), Some(11));
+        view.list.selection.start(13);
+        view.select_display(12);
+        assert_eq!(view.cursor_item(), Some(10));
+        let focus = view.focused_slot().expect("cursor is a data row");
+        let anchor = view.selection_anchor_data().expect("active selection");
+        assert_eq!(anchor, 11, "anchor display 13 is data row 11");
+
+        assert!(view.sections.toggle_fold(0));
+        view.restore_focused_slot(&focus);
+        view.restore_selection_anchor(Some(anchor));
+        view.select_display(view.list.cursor);
+
+        // Folded A: hdr A(0), hdr B(1), B items data 10..=19 at display 2..=11.
+        assert_eq!(view.list.cursor, 2);
+        assert_eq!(view.cursor_item(), Some(10));
+        assert_eq!(view.list.selection.anchor(), Some(3));
+        let selected: Vec<usize> = view
+            .list
+            .selection
+            .indices(view.list.cursor, false)
+            .into_iter()
+            .filter_map(|display| match view.display_slot(display) {
+                Some(DisplaySlot::Item(data_idx)) => Some(data_idx),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            selected,
+            vec![10, 11],
+            "the selection still covers the same data rows"
+        );
+    }
 }
 
 /// The effective disc a row belongs to: an untagged/zero disc is Disc 1.
@@ -918,10 +1000,25 @@ impl PageState {
     }
 
     pub fn focused_data_anchor(&self) -> Option<usize> {
-        match self.cursor_slot()? {
-            DisplaySlot::Header { section, .. } => Some(section.data_start),
-            DisplaySlot::Item(data_idx) => Some(data_idx),
-        }
+        anchor_data(self.cursor_slot())
+    }
+
+    /// Data anchor of the visual-selection start, used to re-project the
+    /// display range when folds or a reload change the projection.
+    pub fn selection_anchor_data(&self) -> Option<usize> {
+        anchor_data(self.display_slot(self.list.selection.anchor()?))
+    }
+
+    /// Re-project the visual-selection anchor after the projection changed.
+    pub fn restore_selection_anchor(&mut self, data_anchor: Option<usize>) {
+        let anchor = data_anchor.map(|data| {
+            if self.display_projection_current() {
+                self.sections.data_to_display(data)
+            } else {
+                data.min(self.rows.len().saturating_sub(1))
+            }
+        });
+        self.list.selection.set_anchor(anchor);
     }
 
     pub fn restore_focused_slot(&mut self, slot: &FocusedSlot) {
@@ -1030,6 +1127,41 @@ mod page_tests {
             PageDescriptor::new(PageKind::Album, "x").radio_seed_kind,
             None
         );
+    }
+
+    #[test]
+    fn page_selection_anchor_remaps_across_a_fold() {
+        let mut page = PageState::new(PageDescriptor::new(PageKind::Album, "a"));
+        page.rows = vec![test_row(); 20];
+        page.sections = SectionIndex::new(
+            20,
+            vec![
+                crate::model::Section {
+                    label: "Disc 1".into(),
+                    kind: crate::model::SectionKind::Disc,
+                    data_start: 0,
+                    count: 10,
+                },
+                crate::model::Section {
+                    label: "Disc 2".into(),
+                    kind: crate::model::SectionKind::Disc,
+                    data_start: 10,
+                    count: 10,
+                },
+            ],
+        );
+        page.select_display(13);
+        page.list.selection.start(13);
+        page.select_display(12);
+        let focus = page.focused_slot().expect("cursor is a track");
+        let anchor = page.selection_anchor_data().expect("active selection");
+        assert!(page.sections.toggle_fold(0));
+        page.restore_focused_slot(&focus);
+        page.restore_selection_anchor(Some(anchor));
+        page.select_display(page.list.cursor);
+        assert_eq!(page.list.cursor, 2);
+        assert_eq!(page.cursor_item(), Some(10));
+        assert_eq!(page.list.selection.anchor(), Some(3));
     }
 
     fn test_row() -> Row {
@@ -1452,6 +1584,12 @@ impl Selection {
 
     pub fn anchor(&self) -> Option<usize> {
         self.anchor
+    }
+
+    /// Re-project the range start after the display projection changed (a fold
+    /// toggle or a section reload). `None` clears the range.
+    pub fn set_anchor(&mut self, anchor: Option<usize>) {
+        self.anchor = anchor;
     }
 
     pub fn start(&mut self, cursor: usize) {

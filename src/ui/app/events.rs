@@ -110,6 +110,8 @@ impl AppRoot {
                 {
                     return;
                 }
+                let old_focus = self.view.focused_slot();
+                let old_selection = self.view.selection_anchor_data();
                 self.generation = generation;
                 self.view.rows.install_count(generation, count);
                 self.view.sections = SectionIndex::new(count, sections);
@@ -123,8 +125,11 @@ impl AppRoot {
                         self.view.sections.unfold_containing_data(data_idx);
                         self.view
                             .select_display(self.view.sections.data_to_display(data_idx));
+                    } else if let Some(slot) = old_focus {
+                        self.view.restore_focused_slot(&slot);
                     }
                 }
+                self.view.restore_selection_anchor(old_selection);
                 self.view.select_display(self.view.list.cursor);
                 self.remember_library_folds();
                 self.view.loading = false;
@@ -169,6 +174,8 @@ impl AppRoot {
                 {
                     return;
                 }
+                let old_focus = self.view.focused_slot();
+                let old_selection = self.view.selection_anchor_data();
                 self.generation = generation;
                 self.view.rows = RowWindow::full(rows);
                 self.view.rows.generation = generation;
@@ -183,8 +190,11 @@ impl AppRoot {
                         self.view.sections.unfold_containing_data(data_idx);
                         self.view
                             .select_display(self.view.sections.data_to_display(data_idx));
+                    } else if let Some(slot) = old_focus {
+                        self.view.restore_focused_slot(&slot);
                     }
                 }
+                self.view.restore_selection_anchor(old_selection);
                 self.view.select_display(self.view.list.cursor);
                 self.remember_library_folds();
                 self.view.rebuild_covers();
@@ -506,6 +516,7 @@ impl AppRoot {
                     return;
                 };
                 let old_slot = page.focused_slot();
+                let old_selection = page.selection_anchor_data();
                 self.page_generation = generation;
                 crate::debug_log!(
                     "GPUI: page cover={:?} title={}",
@@ -557,6 +568,9 @@ impl AppRoot {
                     reveal_display = Some(display);
                 } else if !pending_cursor_applied && let Some(slot) = old_slot {
                     page.restore_focused_slot(&slot);
+                }
+                if page.list.selection.active() {
+                    page.restore_selection_anchor(old_selection);
                 }
                 page.select_display(page.list.cursor);
                 self.remember_page_folds();

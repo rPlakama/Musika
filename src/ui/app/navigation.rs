@@ -76,6 +76,11 @@ impl AppRoot {
         if self.view.sections.section(section_idx).is_none() {
             return;
         }
+        // Folding shifts every painted index after the header. Keep the
+        // logical focus and the visual range on the same data rows instead of
+        // letting their display indices silently retarget.
+        let focus = self.view.focused_slot();
+        let selection_anchor = self.view.selection_anchor_data();
         self.view.sections.toggle_fold(section_idx);
         let labels = self.view.sections.folded_labels();
         let key = (self.view.scope, self.view.order);
@@ -84,6 +89,10 @@ impl AppRoot {
         } else {
             self.library_folds.insert(key, labels);
         }
+        if let Some(slot) = focus {
+            self.view.restore_focused_slot(&slot);
+        }
+        self.view.restore_selection_anchor(selection_anchor);
         self.view.select_display(self.view.list.cursor);
         self.follow_library(false);
         self.ensure_library_window();
@@ -158,6 +167,7 @@ impl AppRoot {
         if section.label == "Now Playing" {
             return;
         }
+        let selection_anchor = self.queue_selection_anchor_data();
         let mut sections = self.queue_sections();
         sections.toggle_fold(section_idx);
         let labels = sections.folded_labels();
@@ -167,6 +177,7 @@ impl AppRoot {
             self.queue_folds = labels;
         }
         self.sync_queue_cursor();
+        self.restore_queue_selection_anchor(selection_anchor);
         self.follow_queue(false);
     }
 
@@ -256,6 +267,8 @@ impl AppRoot {
             return;
         }
         let key = (page.descriptor.kind, page.descriptor.id.clone());
+        let focus = page.focused_slot();
+        let selection_anchor = page.selection_anchor_data();
         if let Some(page) = self.page.as_mut() {
             page.sections.toggle_fold(section_idx);
             let labels = page.sections.folded_labels();
@@ -264,6 +277,10 @@ impl AppRoot {
             } else {
                 self.page_folds.insert(key, labels);
             }
+            if let Some(slot) = focus {
+                page.restore_focused_slot(&slot);
+            }
+            page.restore_selection_anchor(selection_anchor);
             page.select_display(page.list.cursor);
         }
         self.follow_page(false);
@@ -329,6 +346,19 @@ impl AppRoot {
             DisplaySlot::Item(data_idx) => Some(data_idx),
             DisplaySlot::Header { section, .. } => Some(section.data_start),
         }
+    }
+
+    /// Data anchor of the queue visual-selection start.
+    fn queue_selection_anchor_data(&self) -> Option<usize> {
+        let sections = self.queue_sections();
+        state::anchor_data(sections.display_to_slot(self.queue_list.selection.anchor()?))
+    }
+
+    /// Re-project the queue visual-selection anchor after folds changed.
+    fn restore_queue_selection_anchor(&mut self, data_anchor: Option<usize>) {
+        let sections = self.queue_sections();
+        let anchor = data_anchor.map(|data| sections.data_to_display(data));
+        self.queue_list.selection.set_anchor(anchor);
     }
 
     /// The data row a paste should anchor on for the page cursor.

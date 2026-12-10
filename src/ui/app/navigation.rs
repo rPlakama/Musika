@@ -88,9 +88,9 @@ impl AppRoot {
     }
 
     /// Session fold labels for one page identity/view. The `Event::Page`
-    /// handler passes the payload's view (which can differ from the open
-    /// page's while a switch is in flight); everything else uses the open
-    /// page's view.
+    /// handler passes the payload's view (guaranteed to equal the open page's
+    /// view by its staleness guard); everything else uses the open page's
+    /// view.
     pub(in crate::ui) fn page_fold_labels(
         &self,
         descriptor: &PageDescriptor,
@@ -972,12 +972,18 @@ impl AppRoot {
         // instead of replaying the old view's in-flight fold on shared labels.
         self.page_fold_motion.clear();
         self.pending_fold_follow = None;
+        // A reveal queued for the outgoing view must not land on the new one.
+        self.pending_page_reveal = None;
         let Some(page) = self.page.as_mut() else {
             return;
         };
         // The switch is not navigation: keep the Travel place's view in sync so
         // `[ b`/`] b` returns to the sub-scope/order the user last saw here.
         remember_artist_view(page, &mut self.travel, view);
+        // The container chips describe the old payload until the new one asks
+        // for its state again.
+        page.container_cached = false;
+        page.container_downloading = false;
         page.rows.clear();
         page.backend_sections.clear();
         page.sections = SectionIndex::default();
@@ -1203,6 +1209,20 @@ pub(in crate::ui) fn page_fold_key(
     (descriptor.kind, descriptor.id.clone(), artist_view)
 }
 
+/// Whether an `Event::OpenPage` replay can refresh the already-open page
+/// instead of reopening it.
+///
+/// The core replays the stored page on every UI attach/reconnect. Reopening
+/// builds a fresh `PageState` (which resets an artist page to the default
+/// sub-scope/order) and pushes a duplicate Travel place, so an incoming
+/// descriptor that is already open is refreshed in place instead.
+pub(in crate::ui) fn open_page_reuses_current(
+    current: Option<&PageDescriptor>,
+    incoming: &PageDescriptor,
+) -> bool {
+    current.is_some_and(|descriptor| descriptor == incoming)
+}
+
 /// Animation identity of the open page: the session fold key, so the fold
 /// animation store and the fold memory can never disagree about the surface.
 fn page_motion_key(page: &PageState) -> (PageKind, String, Option<state::ArtistView>) {
@@ -1296,9 +1316,9 @@ fn window_requests(
 #[cfg(test)]
 mod tests {
     use super::{
-        AppRoot, cap_window, library_fold_key, marks_signature, needs_page_prune, page_fold_key,
-        page_motion_key, prune_page_emphases, remap_selection_anchor, remember_artist_view,
-        window_requests,
+        AppRoot, cap_window, library_fold_key, marks_signature, needs_page_prune,
+        open_page_reuses_current, page_fold_key, page_motion_key, prune_page_emphases,
+        remap_selection_anchor, remember_artist_view, window_requests,
     };
     use crate::ui::sections::SectionIndex;
     use crate::ui::state::{ArtistScope, ArtistView};
@@ -1318,6 +1338,24 @@ mod tests {
         .into_iter()
         .map(|(surface, scope)| ((surface, scope, 0), RowEmphasis::new(false)))
         .collect()
+    }
+
+    #[test]
+    fn an_open_page_replay_refreshes_in_place_instead_of_reopening() {
+        // Startup: nothing open yet, so the replayed page opens normally.
+        let artist = PageDescriptor::new(PageKind::Artist, "ar");
+        assert!(!open_page_reuses_current(None, &artist));
+        // Core restart/reconnect while that page is open: refresh it in place
+        // so its artist sub-scope/order and Travel place survive.
+        assert!(open_page_reuses_current(Some(&artist), &artist.clone()));
+        // Replays of a different page still open it: the core owns the place.
+        let album = PageDescriptor::new(PageKind::Album, "al");
+        assert!(!open_page_reuses_current(Some(&artist), &album));
+        // Kind/id both matter.
+        assert!(!open_page_reuses_current(
+            Some(&artist),
+            &PageDescriptor::new(PageKind::Artist, "other")
+        ));
     }
 
     #[test]

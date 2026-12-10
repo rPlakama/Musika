@@ -1932,6 +1932,10 @@ impl AppRoot {
             page.list.selection.clear();
         }
         self.page = None;
+        // The page fold animation belongs to the retired page: do not let it
+        // keep requesting frames for 160 ms over the library.
+        self.page_fold_motion.clear();
+        self.pending_fold_follow = None;
         self.travel = Travel::default();
         self.visual_mode = false;
         self.queue_list.selection.clear();

@@ -1526,6 +1526,12 @@ pub async fn song_sections_filtered(
 /// ended, so `sum(section.count) == songs.len()` and the UI can map a data row
 /// back to its header. An album whose rows are interleaved with a same-titled
 /// album (the order key is the album title) yields one section per run.
+///
+/// Two albums of the same artist may share a title, so two runs may paint the
+/// same label; the UI keys its fold memory and fold animation by label (plan
+/// §1.3), so folding one of them also folds the other. Keeping the labels as
+/// the plan specifies is preferred over inventing a disambiguated label the
+/// header would have to display.
 pub fn song_sections_by_album(songs: &[SongRow]) -> Vec<Section> {
     fn album_id_of(song: &SongRow) -> Option<&str> {
         song.album_id.as_deref().filter(|id| !id.is_empty())

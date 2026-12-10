@@ -470,7 +470,18 @@ impl AppRoot {
                 self.refresh_download_surfaces();
             }
             Event::OpenPage { descriptor } => {
-                self.open_descriptor(descriptor);
+                // The core replays the stored page on every UI attach and
+                // reconnect. Reopening an already-open page would reset the
+                // artist sub-scope/order and push a duplicate Travel place, so
+                // that replay refreshes the page in place instead.
+                if super::navigation::open_page_reuses_current(
+                    self.page.as_ref().map(|page| &page.descriptor),
+                    &descriptor,
+                ) {
+                    self.reload_current_page();
+                } else {
+                    self.open_descriptor(descriptor);
+                }
             }
             Event::OpenPageReveal {
                 descriptor,
@@ -523,9 +534,10 @@ impl AppRoot {
                 if generation < self.page_generation {
                     return;
                 }
-                // The payload's view is authoritative for the fold-memory key:
-                // a reload that switched sub-scope/order must read the folds of
-                // the view it is about to install, not the one being replaced.
+                // The payload's view selects the fold memory for the view it is
+                // about to install; the staleness guard right below requires it
+                // to match the open page, so a reply can never install another
+                // view's payload.
                 let resolved_view = state::artist_view_for(descriptor.kind, artist_view);
                 // Rapid `Shift-J/K/H/L` presses queue several requests; when a
                 // reply for a view the page has already switched away from
@@ -758,6 +770,8 @@ impl AppRoot {
                         page.descriptor.kind == PageKind::Playlist && page.descriptor.id == id
                     }) {
                         self.page = None;
+                        self.page_fold_motion.clear();
+                        self.pending_fold_follow = None;
                         self.travel.clear();
                     }
                     if self.view.scope == Scope::Playlists {

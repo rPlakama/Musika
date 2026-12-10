@@ -332,6 +332,9 @@ impl AppRoot {
                         .h_full()
                         .on_scroll_wheel(cx.listener(|this, _, _, _| {
                             this.queue_scroll_modal.on_wheel();
+                            // A wheel gesture cancels the animated follow, including a
+                            // fold follow still waiting for its post-prepaint frame.
+                            this.pending_fold_follow = None;
                         }))
                         .track_scroll(scroll),
                     )

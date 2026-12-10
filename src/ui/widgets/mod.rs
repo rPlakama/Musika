@@ -6,5 +6,7 @@ pub mod marquee;
 pub mod media;
 pub mod retained_icon;
 pub mod retained_text;
+pub mod section_header;
 
 pub(crate) use empty_space::empty_space_ellipsis;
+pub(crate) use section_header::{SectionSurface, section_header_row};

@@ -20,10 +20,10 @@ impl AppRoot {
 
     pub(in crate::ui) fn follow_library(&mut self, animated: bool) {
         self.clock.tick();
-        state::follow_list(
-            &self.view.list,
+        state::follow_rows(
             &mut self.library_scroll,
-            self.view.rows.count,
+            self.view.display_len(),
+            self.view.display_scroll_target(),
             animated,
             self.clock.now,
         );
@@ -37,8 +37,13 @@ impl AppRoot {
         };
         let count = page.display_len();
         let target = page.display_scroll_target();
-        self.page_scroll_modal
-            .start(count, target, animated, self.clock.now);
+        state::follow_rows(
+            &mut self.page_scroll_modal,
+            count,
+            target,
+            animated,
+            self.clock.now,
+        );
     }
 
     pub(in crate::ui) fn follow_search(&mut self, _animated: bool) {
@@ -58,10 +63,10 @@ impl AppRoot {
     pub(in crate::ui) fn follow_queue(&mut self, animated: bool) {
         self.status_focus = None;
         self.clock.tick();
-        state::follow_list(
-            &self.queue_list,
+        state::follow_rows(
             &mut self.queue_scroll_modal,
             self.player.len(),
+            self.queue_list.cursor,
             animated,
             self.clock.now,
         );
@@ -87,10 +92,15 @@ impl AppRoot {
     pub(in crate::ui) fn land_library(&mut self, index: usize) {
         self.status_focus = None;
         self.reset_row_scales();
-        state::land_list(
+        let data_len = self.view.rows.count;
+        let display_len = self.view.display_len();
+        let target = self.view.display_scroll_target_for(index);
+        state::land_rows(
             &mut self.view.list,
             &mut self.library_scroll,
-            self.view.rows.count,
+            data_len,
+            display_len,
+            target,
             index,
         );
         self.view.rows.requested = None;
@@ -105,23 +115,33 @@ impl AppRoot {
             return;
         };
         // `index` is a data index; only the scroll surface uses the display
-        // projection. Never call `land_list` with a display index here — it
+        // projection. Never call `land_rows` with a display index here — it
         // would overwrite `page.list.cursor` with a coordinate that can point
         // at a disc header.
-        page.select(index);
-        let count = page.display_len();
-        let target = page.display_scroll_target();
-        _ = self.page_scroll_modal.land(count, target);
+        let data_len = page.rows.len();
+        let display_len = page.display_len();
+        let target = page.display_scroll_target_for(index);
+        state::land_rows(
+            &mut page.list,
+            &mut self.page_scroll_modal,
+            data_len,
+            display_len,
+            target,
+            index,
+        );
         self.hovered_page = None;
     }
 
     pub(in crate::ui) fn land_queue(&mut self, index: usize) {
         self.status_focus = None;
         self.reset_row_scales();
-        state::land_list(
+        let data_len = self.player.len();
+        state::land_rows(
             &mut self.queue_list,
             &mut self.queue_scroll_modal,
-            self.player.len(),
+            data_len,
+            data_len,
+            index,
             index,
         );
     }
@@ -253,9 +273,9 @@ impl AppRoot {
         let display_len = page.display_len();
         let lo = top.saturating_sub(10);
         let hi = (top + visible + 10).min(display_len.saturating_sub(1));
-        (lo..=hi).filter_map(|display_index| match page.display_row(display_index) {
-            Some(state::PageDisplayRow::Item(data_index)) => page.rows.get(data_index),
-            Some(state::PageDisplayRow::DiscHeader { .. }) | None => None,
+        (lo..=hi).filter_map(|display_index| match page.display_slot(display_index) {
+            Some(DisplaySlot::Item(data_index)) => page.rows.get(data_index),
+            Some(DisplaySlot::Header(_)) | None => None,
         })
     }
 

@@ -251,3 +251,27 @@ fn row_disc_number_is_optional_on_the_wire() {
     let json = serde_json::to_value(&row).unwrap();
     assert_eq!(json["disc_number"], 2);
 }
+
+#[test]
+fn section_wire_shape_round_trips() {
+    use crate::model::{Section, SectionKind};
+
+    for kind in [
+        SectionKind::Letter,
+        SectionKind::Year,
+        SectionKind::Date,
+        SectionKind::Count,
+        SectionKind::Disc,
+        SectionKind::Queue,
+    ] {
+        let section = Section {
+            label: "A".to_string(),
+            kind,
+            data_start: 3,
+            count: 7,
+        };
+        let json = serde_json::to_value(&section).unwrap();
+        let restored: Section = serde_json::from_value(json).unwrap();
+        assert_eq!(restored, section);
+    }
+}

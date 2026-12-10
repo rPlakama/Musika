@@ -46,6 +46,16 @@ pub struct Fonts {
     pub search_title: f32,
     pub search_subtitle: f32,
     pub search_meta: f32,
+    /// Section header label (`A`, `Disc 1`, `Played`, …).
+    pub section_label: f32,
+    /// Muted item count trailing a section header.
+    pub section_count: f32,
+    /// Compact settings category heading.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "consumed by the settings category segment")
+    )]
+    pub settings_category: f32,
 }
 
 impl Default for Fonts {
@@ -62,6 +72,9 @@ impl Default for Fonts {
             search_title: 15.0,
             search_subtitle: 11.0,
             search_meta: 11.0,
+            section_label: 12.0,
+            section_count: 11.0,
+            settings_category: 10.0,
         }
     }
 }
@@ -168,6 +181,9 @@ mod tests {
         assert_eq!(visuals.fonts.row_title(true), 15.0);
         assert_eq!(visuals.fonts.row_title(false), 18.0);
         assert_eq!(visuals.fonts.row_subtitle(true), 11.0);
+        assert_eq!(visuals.fonts.section_label, 12.0);
+        assert_eq!(visuals.fonts.section_count, 11.0);
+        assert_eq!(visuals.fonts.settings_category, 10.0);
         assert_eq!(visuals.motion.lyrics_scrim, 0.525);
         assert_eq!(visuals.motion.lyrics_line_ms, 400.0);
         assert_eq!(visuals.motion.lyrics_scroll_ms, 300.0);

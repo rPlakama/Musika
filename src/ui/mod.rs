@@ -48,6 +48,7 @@ mod perf;
 mod quick_actions;
 mod remote_images;
 mod scroll_modal;
+mod sections;
 mod state;
 mod text_modal;
 mod views;
@@ -76,10 +77,12 @@ use gpui::{
 use crate::bridge::{Event, SyncMode};
 use daemon_client::{AppPlayer, Client, RemoteBridge, UiUpdate};
 use quick_actions::{AltGesture, Direction, QuickKind, QuickMenu, QuickVerb};
+use sections::DisplaySlot;
 use state::{
     PageDescriptor, PageKind, PageState, Row, RowKind, RowWindow, Scope, Travel, ViewState,
 };
 use visuals::Visuals;
+use widgets::{SectionSurface, section_header_row};
 
 actions!(
     musika,

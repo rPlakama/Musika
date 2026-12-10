@@ -204,21 +204,28 @@ impl AppRoot {
             count,
             cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
                 let row_h = this.page_scroll_modal.row_h;
+                let fonts = this.visuals.fonts;
                 let line_query: gpui::SharedString = this.line_search.query().to_string().into();
                 let mut items = Vec::with_capacity(range.len());
                 for display_index in range {
                     let Some(page) = this.page.as_ref() else {
                         break;
                     };
-                    let Some(display_row) = page.display_row(display_index) else {
+                    let Some(display_slot) = page.display_slot(display_index) else {
                         break;
                     };
-                    let index = match display_row {
-                        state::PageDisplayRow::DiscHeader { disc } => {
-                            items.push(disc_header_row(display_index, disc, row_h));
+                    let index = match display_slot {
+                        DisplaySlot::Header(section) => {
+                            items.push(section_header_row(
+                                display_index,
+                                section,
+                                row_h,
+                                SectionSurface::Page,
+                                fonts,
+                            ));
                             continue;
                         }
-                        state::PageDisplayRow::Item(index) => index,
+                        DisplaySlot::Item(index) => index,
                     };
                     let Some(row) = page.rows.get(index) else {
                         break;
@@ -314,43 +321,4 @@ impl AppRoot {
         }))
         .track_scroll(scroll)
     }
-}
-
-/// A non-interactive `Disc N` separator. It uses the exact track-row slot
-/// geometry (same outer height/margin) so `uniform_list`'s item-0 measurement
-/// and every scroll stride stay identical to track rows.
-fn disc_header_row(display_index: usize, disc: i32, row_h: f32) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(gpui::ElementId::named_usize(
-            "page-disc-header",
-            display_index,
-        ))
-        .w_full()
-        .flex()
-        .items_end()
-        .h(px((row_h - 2.0).max(metrics::MIN_ROW_HEIGHT - 2.0)))
-        .mt(px(1.0))
-        .px_3()
-        .pb(px(6.0))
-        .child(
-            div()
-                .w_full()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(icon("album.svg", 14.0, palette::on_surface_variant()))
-                .child(
-                    div()
-                        .text_size(px(12.0))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(rgb(palette::on_surface_variant()))
-                        .child(format!("Disc {disc}")),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .h(px(1.0))
-                        .bg(rgb(palette::outline_variant())),
-                ),
-        )
 }

@@ -260,8 +260,7 @@ impl AppRoot {
             // Data-indexed so `LineHit.row` stays a cursor/track coordinate.
             let mut lines = vec![None; page.rows.len()];
             for display_index in range {
-                let Some(state::PageDisplayRow::Item(index)) = page.display_row(display_index)
-                else {
+                let Some(DisplaySlot::Item(index)) = page.display_slot(display_index) else {
                     continue;
                 };
                 let Some(row) = page.rows.get(index) else {

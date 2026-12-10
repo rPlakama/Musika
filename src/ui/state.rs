@@ -3,6 +3,8 @@
 use std::sync::Arc;
 
 use super::scroll_modal;
+use super::sections::{DisplaySlot, SectionIndex};
+use crate::model::Section;
 use crate::ui::widgets::media::{CoverSource, cover_sources};
 
 pub use crate::model::{PageDescriptor, PageHeader, PageKind, Row, RowKind, Scope};
@@ -108,29 +110,33 @@ impl ListState {
     }
 }
 
-/// Start the scroll-follow animation for one list surface: the surface's
-/// [`ListState`] owns the cursor, its `ScrollModal` owns the viewport metrics.
-pub fn follow_list(
-    list: &ListState,
+/// Start the scroll-follow animation for one list surface. `count`/`target`
+/// are display coordinates: a sectioned surface paints headers between rows,
+/// so the painted stride is not the data cursor.
+pub fn follow_rows(
     scroll: &mut scroll_modal::ScrollModal,
     count: usize,
+    target: usize,
     animated: bool,
     now: f64,
 ) {
-    scroll.start(count, list.cursor, animated, now);
+    scroll.start(count, target, animated, now);
 }
 
-/// Land the scroll modal on `index`, clamp the shared cursor to the list and
-/// return the landed row. One implementation for every list surface.
-pub fn land_list(
+/// Land the scroll modal on a display target and clamp the shared cursor to
+/// the data length. Returns the landed data cursor; the display target is
+/// computed by the caller from its [`SectionIndex`].
+pub fn land_rows(
     list: &mut ListState,
     scroll: &mut scroll_modal::ScrollModal,
-    count: usize,
+    data_len: usize,
+    display_len: usize,
+    display_target: usize,
     index: usize,
 ) -> usize {
-    let cursor = scroll.land(count, index);
-    list.select(cursor, count);
-    cursor
+    list.select(index, data_len);
+    _ = scroll.land(display_len, display_target);
+    list.cursor
 }
 
 #[derive(Debug, Clone)]
@@ -138,6 +144,9 @@ pub struct ViewState {
     pub scope: Scope,
     pub order: usize,
     pub rows: RowWindow,
+    /// Section projection for the library list. Kept in sync with
+    /// `rows.count`; stale/default sections fall back to the identity.
+    pub sections: SectionIndex,
     pub list: ListState,
     pub loading: bool,
     pub error: Option<String>,
@@ -152,6 +161,7 @@ impl Default for ViewState {
             scope: Scope::Albums,
             order: 0,
             rows: RowWindow::default(),
+            sections: SectionIndex::default(),
             list: ListState::default(),
             loading: true,
             error: None,
@@ -190,6 +200,7 @@ impl ViewState {
         self.scope = scope;
         self.order = 0;
         self.rows.clear();
+        self.sections = SectionIndex::default();
         self.covers.clear();
         self.loading = true;
         self.error = None;
@@ -213,6 +224,86 @@ impl ViewState {
 
     pub fn select(&mut self, index: usize) {
         self.list.select(index, self.rows.len());
+    }
+
+    /// True when the section projection still describes `rows.count`. Direct
+    /// test/staging row assignments leave the default projection in place, so
+    /// every accessor falls back to identity.
+    fn display_projection_current(&self) -> bool {
+        self.sections.data_len() == self.rows.count
+    }
+
+    /// Number of rows `uniform_list` paints (items plus section headers).
+    pub fn display_len(&self) -> usize {
+        if self.display_projection_current() {
+            self.sections.display_len()
+        } else {
+            self.rows.count
+        }
+    }
+
+    /// Painted row at a display index.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "consumed by the library header segment")
+    )]
+    pub fn display_slot(&self, display_idx: usize) -> Option<DisplaySlot<'_>> {
+        if self.display_projection_current() {
+            self.sections.display_to_slot(display_idx)
+        } else {
+            (display_idx < self.rows.count).then_some(DisplaySlot::Item(display_idx))
+        }
+    }
+
+    /// Display index of a data row.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "consumed by the library header segment")
+    )]
+    pub fn display_index_for_row(&self, data_idx: usize) -> usize {
+        if self.display_projection_current() {
+            self.sections.data_to_display(data_idx)
+        } else {
+            data_idx
+        }
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "consumed by the library header segment")
+    )]
+    pub fn display_cursor(&self) -> usize {
+        self.display_index_for_row(self.list.cursor)
+    }
+
+    /// Display scroll target for a data cursor.
+    pub fn display_scroll_target_for(&self, cursor: usize) -> usize {
+        if self.display_projection_current() {
+            self.sections.display_scroll_target(cursor)
+        } else {
+            cursor
+        }
+    }
+
+    pub fn display_scroll_target(&self) -> usize {
+        self.display_scroll_target_for(self.list.cursor)
+    }
+
+    /// Data range covered by a painted display window.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "consumed by the library windowing segment")
+    )]
+    pub fn data_range_for_display(&self, lo: usize, hi: usize) -> Option<(usize, usize)> {
+        if self.display_projection_current() {
+            self.sections.data_range_for_display(lo, hi)
+        } else if self.rows.count == 0 {
+            None
+        } else {
+            let lo = lo.min(self.rows.count - 1);
+            let hi = hi.min(self.rows.count - 1);
+            (lo <= hi).then_some((lo, hi))
+        }
     }
 }
 
@@ -379,37 +470,17 @@ mod tests {
     }
 }
 
-/// One painted row of a page list. `uniform_list` addresses these display
-/// indices, while every persisted/selection/playback coordinate stays a
-/// 0-based track data index ([`PageState::rows`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PageDisplayRow {
-    /// A non-selectable `Disc N` separator emitted before each contiguous
-    /// disc run on a multi-disc album page.
-    DiscHeader { disc: i32 },
-    /// A real track row, by its index in [`PageState::rows`].
-    Item(usize),
-}
-
 /// The effective disc a row belongs to: an untagged/zero disc is Disc 1.
 fn effective_disc(row: &Row) -> i32 {
     row.disc_number.filter(|&disc| disc > 0).unwrap_or(1)
 }
 
-/// Build the visual projection of a page payload. Only multi-disc album
-/// pages synthesize headers; every other page maps one display row per track.
-fn build_page_display(kind: PageKind, rows: &[Row]) -> (Vec<PageDisplayRow>, Vec<usize>) {
-    if rows.is_empty() {
-        return (Vec::new(), Vec::new());
-    }
-    let mut display_rows = Vec::with_capacity(rows.len());
-    let mut row_to_display = vec![0; rows.len()];
-    if kind != PageKind::Album {
-        for (index, display) in row_to_display.iter_mut().enumerate() {
-            *display = index;
-            display_rows.push(PageDisplayRow::Item(index));
-        }
-        return (display_rows, row_to_display);
+/// Build the page section projection. Only multi-disc album pages synthesize
+/// `Disc N` headers; every other page has no sections and paints its tracks
+/// one-to-one.
+fn build_album_sections(kind: PageKind, rows: &[Row]) -> Vec<Section> {
+    if kind != PageKind::Album || rows.is_empty() {
+        return Vec::new();
     }
 
     // Show headers when the album actually uses more than one disc. The max
@@ -422,18 +493,26 @@ fn build_page_display(kind: PageKind, rows: &[Row]) -> (Vec<PageDisplayRow>, Vec
         distinct.insert(disc);
         max_disc = max_disc.max(disc);
     }
-    let show_headers = distinct.len() > 1 || max_disc > 1;
+    if distinct.len() <= 1 && max_disc <= 1 {
+        return Vec::new();
+    }
+    let mut sections: Vec<Section> = Vec::new();
     let mut current_disc = None;
     for (index, row) in rows.iter().enumerate() {
         let disc = effective_disc(row);
-        if show_headers && current_disc != Some(disc) {
-            display_rows.push(PageDisplayRow::DiscHeader { disc });
+        if current_disc != Some(disc) {
+            sections.push(Section {
+                label: format!("Disc {disc}"),
+                kind: crate::model::SectionKind::Disc,
+                data_start: index,
+                count: 1,
+            });
             current_disc = Some(disc);
+        } else if let Some(section) = sections.last_mut() {
+            section.count += 1;
         }
-        row_to_display[index] = display_rows.len();
-        display_rows.push(PageDisplayRow::Item(index));
     }
-    (display_rows, row_to_display)
+    sections
 }
 
 #[derive(Debug, Clone)]
@@ -441,12 +520,9 @@ pub struct PageState {
     pub descriptor: PageDescriptor,
     pub header: PageHeader,
     pub rows: Vec<Row>,
-    /// Visual projection painted by `uniform_list` (possibly with `Disc N`
-    /// separators); `list.cursor` never indexes this vector.
-    pub display_rows: Vec<PageDisplayRow>,
-    /// Data index → display index, identity when the projection is stale
-    /// (tests assign `rows` directly instead of calling `install_payload`).
-    pub row_to_display: Vec<usize>,
+    /// Section projection painted by `uniform_list` (possibly with `Disc N`
+    /// separators); `list.cursor` never indexes this projection.
+    pub sections: SectionIndex,
     pub list: ListState,
     pub loading: bool,
     pub error: Option<String>,
@@ -475,8 +551,7 @@ impl PageState {
                 starred: false,
             },
             rows: Vec::new(),
-            display_rows: Vec::new(),
-            row_to_display: Vec::new(),
+            sections: SectionIndex::default(),
             list: ListState::default(),
             loading: true,
             error: None,
@@ -510,8 +585,8 @@ impl PageState {
             // A repeated payload can still arrive after a direct `rows`
             // assignment in tests/staging; rebuild when the projection no
             // longer matches the data.
-            if self.row_to_display.len() != self.rows.len() {
-                self.rebuild_display();
+            if self.sections.data_len() != self.rows.len() {
+                self.rebuild_sections();
             }
             return;
         }
@@ -540,47 +615,43 @@ impl PageState {
             })
             .collect();
         self.rows = rows;
-        self.rebuild_display();
+        self.rebuild_sections();
     }
 
-    /// Rebuild the display projection from `rows` and the page kind.
-    fn rebuild_display(&mut self) {
-        let (display_rows, row_to_display) = build_page_display(self.descriptor.kind, &self.rows);
-        self.display_rows = display_rows;
-        self.row_to_display = row_to_display;
+    /// Rebuild the section projection from `rows` and the page kind.
+    fn rebuild_sections(&mut self) {
+        let sections = build_album_sections(self.descriptor.kind, &self.rows);
+        self.sections = SectionIndex::new(self.rows.len(), sections);
     }
 
     /// True when the projection can be trusted for the current rows. Tests
     /// assign `rows` directly; every accessor then falls back to identity.
     fn display_projection_current(&self) -> bool {
-        self.row_to_display.len() == self.rows.len() && self.display_rows.len() >= self.rows.len()
+        self.sections.data_len() == self.rows.len()
     }
 
     /// Number of rows `uniform_list` paints (tracks plus disc separators).
     pub fn display_len(&self) -> usize {
         if self.display_projection_current() {
-            self.display_rows.len()
+            self.sections.display_len()
         } else {
             self.rows.len()
         }
     }
 
     /// Painted row at a display index.
-    pub fn display_row(&self, display_idx: usize) -> Option<PageDisplayRow> {
+    pub fn display_slot(&self, display_idx: usize) -> Option<DisplaySlot<'_>> {
         if self.display_projection_current() {
-            self.display_rows.get(display_idx).copied()
+            self.sections.display_to_slot(display_idx)
         } else {
-            (display_idx < self.rows.len()).then_some(PageDisplayRow::Item(display_idx))
+            (display_idx < self.rows.len()).then_some(DisplaySlot::Item(display_idx))
         }
     }
 
     /// Display index of a track data index.
     pub fn display_index_for_row(&self, data_idx: usize) -> usize {
         if self.display_projection_current() {
-            self.row_to_display
-                .get(data_idx)
-                .copied()
-                .unwrap_or(data_idx)
+            self.sections.data_to_display(data_idx)
         } else {
             data_idx
         }
@@ -591,17 +662,19 @@ impl PageState {
         self.display_index_for_row(self.list.cursor)
     }
 
-    /// Scroll target for the cursor. At the head of a page whose first
+    /// Scroll target for a data cursor. At the head of a page whose first
     /// painted row is a disc header, target the header itself so `Disc 1`
     /// stays visible on first open and after `g g`.
-    pub fn display_scroll_target(&self) -> usize {
-        if self.list.cursor == 0
-            && matches!(self.display_row(0), Some(PageDisplayRow::DiscHeader { .. }))
-        {
-            0
+    pub fn display_scroll_target_for(&self, cursor: usize) -> usize {
+        if self.display_projection_current() {
+            self.sections.display_scroll_target(cursor)
         } else {
-            self.display_cursor()
+            cursor
         }
+    }
+
+    pub fn display_scroll_target(&self) -> usize {
+        self.display_scroll_target_for(self.list.cursor)
     }
 
     pub fn cover(&self, index: usize) -> Option<&Arc<CoverSource>> {
@@ -715,13 +788,10 @@ mod page_tests {
         page
     }
 
-    fn headers(page: &PageState) -> Vec<i32> {
-        page.display_rows
+    fn headers(page: &PageState) -> Vec<String> {
+        page.sections
             .iter()
-            .filter_map(|row| match row {
-                PageDisplayRow::DiscHeader { disc } => Some(*disc),
-                PageDisplayRow::Item(_) => None,
-            })
+            .map(|section| section.label.clone())
             .collect()
     }
 
@@ -732,10 +802,12 @@ mod page_tests {
             assert!(headers(&page).is_empty(), "disc {disc:?}");
             assert_eq!(page.display_len(), 3);
             assert_eq!(page.display_cursor(), 0);
-            assert_eq!(
-                page.display_rows,
-                (0..3).map(PageDisplayRow::Item).collect::<Vec<_>>()
-            );
+            for display_index in 0..3 {
+                assert_eq!(
+                    page.display_slot(display_index),
+                    Some(DisplaySlot::Item(display_index))
+                );
+            }
         }
     }
 
@@ -747,21 +819,20 @@ mod page_tests {
             song_row("c", Some(2)),
             song_row("d", Some(2)),
         ]);
-        assert_eq!(headers(&page), vec![1, 2]);
-        assert_eq!(
-            page.display_rows,
-            vec![
-                PageDisplayRow::DiscHeader { disc: 1 },
-                PageDisplayRow::Item(0),
-                PageDisplayRow::Item(1),
-                PageDisplayRow::DiscHeader { disc: 2 },
-                PageDisplayRow::Item(2),
-                PageDisplayRow::Item(3),
-            ]
-        );
+        assert_eq!(headers(&page), vec!["Disc 1", "Disc 2"]);
         assert_eq!(page.display_len(), 6);
         assert_eq!(page.display_index_for_row(0), 1);
         assert_eq!(page.display_index_for_row(3), 5);
+        assert_eq!(
+            page.display_slot(0)
+                .map(|slot| matches!(slot, DisplaySlot::Header(_))),
+            Some(true)
+        );
+        assert_eq!(
+            page.display_slot(3)
+                .map(|slot| matches!(slot, DisplaySlot::Header(_))),
+            Some(true)
+        );
     }
 
     #[test]
@@ -771,14 +842,14 @@ mod page_tests {
             song_row("b", Some(3)),
             song_row("c", Some(3)),
         ]);
-        assert_eq!(headers(&page), vec![1, 3]);
+        assert_eq!(headers(&page), vec!["Disc 1", "Disc 3"]);
         assert_eq!(page.display_len(), 5);
     }
 
     #[test]
     fn disc_two_only_offline_album_shows_its_header() {
         let page = album_page(vec![song_row("a", Some(2)), song_row("b", Some(2))]);
-        assert_eq!(headers(&page), vec![2]);
+        assert_eq!(headers(&page), vec!["Disc 2"]);
         assert_eq!(page.rows[0].title, "a");
     }
 
@@ -789,7 +860,7 @@ mod page_tests {
             song_row("b", Some(1)),
             song_row("c", Some(2)),
         ]);
-        assert_eq!(headers(&page), vec![1, 2]);
+        assert_eq!(headers(&page), vec!["Disc 1", "Disc 2"]);
         assert_eq!(page.display_len(), 5);
         assert_eq!(page.display_index_for_row(0), 1);
         assert_eq!(page.display_index_for_row(1), 2);
@@ -811,8 +882,8 @@ mod page_tests {
     fn empty_album_has_no_display_rows() {
         let page = album_page(Vec::new());
         assert_eq!(page.display_len(), 0);
-        assert!(page.display_rows.is_empty());
-        assert!(page.row_to_display.is_empty());
+        assert!(page.sections.iter().next().is_none());
+        assert_eq!(page.sections.data_len(), 0);
     }
 
     #[test]
@@ -836,19 +907,19 @@ mod page_tests {
         // never on a separator, while keeping data indices intact.
         let mut data_rows = Vec::new();
         for display_index in 0..page.display_len() {
-            if let Some(PageDisplayRow::Item(data_index)) = page.display_row(display_index) {
+            if let Some(DisplaySlot::Item(data_index)) = page.display_slot(display_index) {
                 data_rows.push(data_index);
             }
         }
         assert_eq!(data_rows, vec![0, 1, 2, 3]);
-        assert_eq!(
-            page.display_row(0),
-            Some(PageDisplayRow::DiscHeader { disc: 1 })
-        );
-        assert_eq!(
-            page.display_row(3),
-            Some(PageDisplayRow::DiscHeader { disc: 2 })
-        );
+        assert!(matches!(
+            page.display_slot(0),
+            Some(DisplaySlot::Header(section)) if section.label == "Disc 1"
+        ));
+        assert!(matches!(
+            page.display_slot(3),
+            Some(DisplaySlot::Header(section)) if section.label == "Disc 2"
+        ));
     }
 
     #[test]
@@ -873,7 +944,7 @@ mod page_tests {
         let mut page = PageState::new(PageDescriptor::new(PageKind::Album, "a"));
         page.rows = vec![song_row("a", Some(1)), song_row("b", Some(2))];
         assert_eq!(page.display_len(), 2);
-        assert_eq!(page.display_row(1), Some(PageDisplayRow::Item(1)));
+        assert_eq!(page.display_slot(1), Some(DisplaySlot::Item(1)));
         assert_eq!(page.display_index_for_row(1), 1);
         page.select(1);
         assert_eq!(page.display_scroll_target(), 1);
@@ -882,6 +953,39 @@ mod page_tests {
         page.install_payload(header, page.rows.clone());
         assert_eq!(page.display_len(), 4);
         assert_eq!(page.display_index_for_row(1), 3);
+    }
+
+    #[test]
+    fn view_sections_bridge_data_and_display_coordinates() {
+        let mut view = ViewState::default();
+        view.rows.install_count(1, 4);
+        view.sections = SectionIndex::new(
+            4,
+            vec![
+                crate::model::Section {
+                    label: "A".into(),
+                    kind: crate::model::SectionKind::Letter,
+                    data_start: 0,
+                    count: 2,
+                },
+                crate::model::Section {
+                    label: "B".into(),
+                    kind: crate::model::SectionKind::Letter,
+                    data_start: 2,
+                    count: 2,
+                },
+            ],
+        );
+        assert_eq!(view.display_len(), 6);
+        assert_eq!(view.display_index_for_row(2), 4);
+        assert_eq!(view.display_cursor(), 1);
+        assert!(matches!(
+            view.display_slot(3),
+            Some(DisplaySlot::Header(section)) if section.label == "B"
+        ));
+        assert_eq!(view.display_scroll_target_for(0), 0);
+        assert_eq!(view.display_scroll_target_for(2), 4);
+        assert_eq!(view.data_range_for_display(3, 5), Some((2, 3)));
     }
 
     #[test]

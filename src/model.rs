@@ -257,6 +257,49 @@ impl std::ops::DerefMut for Row {
     }
 }
 
+/// The kind of grouping a [`Section`] describes. The kind decides the header
+/// icon/affordance; the label is always supplied by the backend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    not(any(test, feature = "gpuui")),
+    expect(
+        dead_code,
+        reason = "the backend section queries land with the library UI"
+    )
+)]
+pub enum SectionKind {
+    /// `#` / `A`..`Z` / `Unknown …` alphabetical bucket.
+    Letter,
+    /// `2026`, `2025`, … / `Unknown Year`.
+    Year,
+    /// `December 2026`, … / `Unknown Date`.
+    Date,
+    /// `20+ Albums`, `10–19 Albums`, … / `1 Album`.
+    Count,
+    /// `Disc 1`, `Disc 2`, … on a multi-disc album page.
+    Disc,
+    /// `Played` / `Now Playing` / `Up Next` in the queue drawer.
+    Queue,
+}
+
+/// A non-selectable visual section of a list surface. `data_start`/`count`
+/// describe the contiguous data rows the section covers; the UI derives the
+/// painted header position from the section order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(
+    not(any(test, feature = "gpuui")),
+    expect(
+        dead_code,
+        reason = "the backend section queries land with the library UI"
+    )
+)]
+pub struct Section {
+    pub label: String,
+    pub kind: SectionKind,
+    pub data_start: usize,
+    pub count: usize,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum PageKind {
     Album,

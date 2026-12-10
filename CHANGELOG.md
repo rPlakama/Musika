@@ -3,6 +3,49 @@
 All notable changes to Musika, newest first. `TASKLISTMAJOR.md` tracks the
 open work; this file is the release history.
 
+## 0.8.5 - _Smooth section folds, artist entry orders & Alt section actions_
+
+- **Section fold animation:** folding and unfolding a section now animates.
+  The header chevron rotates and its `Folded` badge fades through a short
+  accent pulse; unfolded rows stagger in with a 12 px fade-and-slide; folding
+  retracts the rows (and later section headers) below the header; and the
+  viewport follow is deferred by one layout pass so a fold near the end glides
+  to the post-fold offset instead of jumping. The projection stays atomic, so
+  cursor, visual range, row-window fetches, scroll stride and the retained
+  row/cover caches never leave the painted rows, and reduced-motion snaps every
+  channel.
+- **Artist entry orders:** artist pages now share the library's sub-scope and
+  ordering model. `Shift-J`/`Shift-K` switch `Albums` ↔ `Songs`; `Shift-H`/
+  `Shift-L` cycle the active scope's orders (Albums: Year, Name, Recent,
+  Downloaded; Songs: Album, Name, Year, Recent, Downloaded). A filter strip
+  above the list names the active scope, the order, the offline badge and the
+  selection count; foldable backend sections group the rows; `Enter` on a song
+  plays the artist's ordered/filtered queue from that row; `[b`/`]b` restore
+  the exact scope and order; and `Shift-*` no longer mutates the hidden library
+  behind pages, overlays or a closed-but-cached search. The bridge carries the
+  artist view and section spans (IPC v9).
+- **Alt section actions:** section headers are Alt targets. `North` selects the
+  whole section (unfolding it first and anchoring the range at its tail so long
+  sections stay under the header), `South` folds/unfolds it, `West` folds all
+  sections and `East` unfolds all of them while preserving the logical focus and
+  the per-surface fold memory. A follow-up Alt hold applies the bulk verbs
+  (Add to Queue, Favorite, Download) to the section: modest sections are warmed
+  in one row-window request, and whole sections larger than the loaded window
+  are resolved and applied in the core (`quick_selection_range`, IPC v10), so
+  every row is reached; selections that still cannot be resolved report
+  "(N not loaded)" instead of silently truncating.
+- **Hardening and polish:** IPC protocol v9 carries the artist page view and
+  backend section spans, and v10 adds the whole-section bulk request; a fold
+  near a list end is clamped with the real stride; the artist page keeps its
+  sub-scope across reconnects and travel; trips to Home and deleted playlists
+  drop their fold state; docs cover the artist orderings and the Alt section
+  board.
+- **Verification:** 1008 default lib tests (1021 total, 13 ignored) and 576
+  headless tests (588 total, 12 ignored) pass,
+  `cargo clippy --all-targets -- -D warnings` is clean in both feature sets,
+  `cargo fmt --check` is clean, `scripts/check-icons.sh` passes, and the Nix
+  release build succeeds.
+
 ## 0.8.4 - _Foldable section headers & categorized settings_
 
 - **Library section headers:** every library scope and ordering (alphabetical,

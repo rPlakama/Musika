@@ -9,4 +9,4 @@ pub mod retained_text;
 pub mod section_header;
 
 pub(crate) use empty_space::empty_space_ellipsis;
-pub(crate) use section_header::{SectionSurface, section_header_row};
+pub(crate) use section_header::{SectionHeaderPaint, SectionSurface, section_header_row};

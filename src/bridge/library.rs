@@ -118,6 +118,7 @@ impl Bridge {
         order: usize,
         start: usize,
         count: usize,
+        extra: bool,
     ) {
         let tx = self.tx.clone();
         let offline = self.offline();
@@ -142,6 +143,7 @@ impl Bridge {
                         order,
                         start,
                         rows,
+                        extra,
                     });
                 }
                 Err(err) => {

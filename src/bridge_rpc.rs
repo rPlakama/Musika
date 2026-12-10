@@ -58,7 +58,8 @@ macro_rules! for_each_bridge_rpc {
                 scope: $crate::model::Scope,
                 order: usize,
                 start: usize,
-                count: usize
+                count: usize,
+                extra: bool
             ),
             preload_library(scope: $crate::model::Scope, order: usize),
             search(query: String),

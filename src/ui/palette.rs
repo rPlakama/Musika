@@ -282,6 +282,7 @@ roles!(
     primary_container,
     on_primary_container,
     secondary_container,
+    on_secondary_container,
     tertiary,
     tertiary_container,
     on_tertiary_container,

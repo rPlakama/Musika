@@ -239,10 +239,10 @@ impl AppRoot {
     /// Alt radial anchor for the queue drawer: display coordinates include
     /// the Played/Now Playing/Up Next headers.
     fn queue_alt_anchor(&self) -> (f32, f32) {
-        let sections = SectionIndex::queue(self.player.len(), self.player.index());
+        let sections = self.queue_sections();
         self.alt_scroll_anchor(
             &self.queue_scroll_modal,
-            sections.data_to_display(self.queue_list.cursor),
+            self.queue_list.cursor,
             sections.display_len(),
         )
     }
@@ -479,21 +479,22 @@ impl AppRoot {
 
         if self.queue_open && self.queue_list.selection.active() {
             let queue = self.player.queue_snapshot();
-            let anchor_index = self
-                .queue_list
-                .selection
-                .anchor()
-                .unwrap_or(self.queue_list.cursor);
-            let last = queue.len().saturating_sub(1);
-            let lo = anchor_index.min(self.queue_list.cursor).min(last);
-            let hi = anchor_index.max(self.queue_list.cursor).min(last);
-            let tracks = queue.get(lo..=hi).unwrap_or_default();
+            let indices = self.queue_selection_data(false);
+            let tracks: Vec<&crate::player::Track> = indices
+                .iter()
+                .filter_map(|index| queue.get(*index))
+                .collect();
             if tracks.is_empty() {
                 return None;
             }
             let all_starred = tracks.iter().all(|track| track.favorite);
             let ids: Vec<String> = tracks.iter().map(|track| track.id.clone()).collect();
-            let track = tracks.get(self.queue_list.cursor.saturating_sub(lo))?;
+            let anchor = self.queue_cursor_data_anchor().unwrap_or(indices[0]);
+            let cursor = indices
+                .iter()
+                .position(|index| *index == anchor)
+                .unwrap_or(0);
+            let track = tracks.get(cursor)?;
             let target = AltTarget {
                 kind: RowKind::Song,
                 id: track.id.clone(),
@@ -513,7 +514,7 @@ impl AppRoot {
         }
         if self.queue_open {
             let queue = self.player.queue_snapshot();
-            let track = queue.get(self.queue_list.cursor)?;
+            let track = queue.get(self.queue_cursor_item()?)?;
             let menu = QuickMenu::song_with(track.favorite);
             let target = AltTarget {
                 kind: RowKind::Song,
@@ -531,16 +532,22 @@ impl AppRoot {
         if let Some(page) = self.page.as_ref()
             && page.list.selection.active()
         {
-            let anchor_index = page.list.selection.anchor().unwrap_or(page.list.cursor);
-            // A selection can outlive the row list for one frame after a page
-            // switch; clamp the band so the slice never overshoots the rows.
-            let last = page.rows.len().saturating_sub(1);
-            let lo = anchor_index.min(page.list.cursor).min(last);
-            let hi = anchor_index.max(page.list.cursor).min(last);
-            let rows = page.rows.get(lo..=hi).unwrap_or_default().to_vec();
+            let indices = self.page_selection_data(false);
+            if indices.is_empty() {
+                return None;
+            }
+            let anchor = self.page_cursor_data_anchor().unwrap_or(indices[0]);
+            let cursor = indices
+                .iter()
+                .position(|index| *index == anchor)
+                .unwrap_or(0);
+            let rows: Vec<Row> = indices
+                .iter()
+                .filter_map(|index| page.rows.get(*index).cloned())
+                .collect();
             if let Some(hit) = self.alt_selection_target(
                 rows,
-                page.list.cursor.saturating_sub(lo),
+                cursor,
                 self.alt_scroll_anchor(
                     &self.page_scroll_modal,
                     page.display_cursor(),
@@ -551,7 +558,7 @@ impl AppRoot {
             }
         }
         if let Some(page) = self.page.as_ref() {
-            let row = page.rows.get(page.list.cursor)?;
+            let row = page.rows.get(page.cursor_item()?)?;
             return Some((
                 self.alt_menu_for_row(row),
                 self.alt_target_for_row(row),
@@ -563,21 +570,22 @@ impl AppRoot {
             ));
         }
         if self.view.list.selection.active() {
-            let anchor_index = self
-                .view
-                .list
-                .selection
-                .anchor()
-                .unwrap_or(self.view.list.cursor);
-            let last = self.view.rows.count.saturating_sub(1);
-            let lo = anchor_index.min(self.view.list.cursor).min(last);
-            let hi = anchor_index.max(self.view.list.cursor).min(last);
-            let rows: Vec<Row> = (lo..=hi)
-                .filter_map(|index| self.view.rows.get(index).cloned())
+            let indices = self.library_selection_data(false);
+            if indices.is_empty() {
+                return None;
+            }
+            let anchor = self.view.focused_data_anchor().unwrap_or(indices[0]);
+            let cursor = indices
+                .iter()
+                .position(|index| *index == anchor)
+                .unwrap_or(0);
+            let rows: Vec<Row> = indices
+                .iter()
+                .filter_map(|index| self.view.rows.get(*index).cloned())
                 .collect();
             if let Some(hit) = self.alt_selection_target(
                 rows,
-                self.view.list.cursor.saturating_sub(lo),
+                cursor,
                 self.alt_scroll_anchor(
                     &self.library_scroll,
                     self.view.display_cursor(),
@@ -587,7 +595,7 @@ impl AppRoot {
                 return Some(hit);
             }
         }
-        let row = self.view.rows.get(self.view.list.cursor)?;
+        let row = self.view.rows.get(self.view.cursor_item()?)?;
         Some((
             self.alt_menu_for_row(row),
             self.alt_target_for_row(row),

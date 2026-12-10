@@ -164,11 +164,8 @@ impl AppRoot {
             return;
         }
         if self.queue_open {
-            self.queue_list.cursor = self
-                .queue_list
-                .cursor
-                .saturating_add(1)
-                .min(self.player.len().saturating_sub(1));
+            let len = self.queue_sections().display_len();
+            self.select_queue_display((self.queue_list.cursor + 1).min(len.saturating_sub(1)));
             self.follow_queue(true);
             cx.notify();
             return;
@@ -182,11 +179,14 @@ impl AppRoot {
             if !self.visual_mode {
                 page.list.selection.clear();
             }
-            page.select(page.list.cursor.saturating_add(1));
+            let len = page.display_len();
+            page.select_display((page.list.cursor + 1).min(len.saturating_sub(1)));
             self.hovered_page = None;
             self.follow_page(true);
         } else {
-            self.select(self.view.list.cursor.saturating_add(1));
+            self.select_library_display(
+                (self.view.list.cursor + 1).min(self.view.display_len().saturating_sub(1)),
+            );
         }
         cx.notify();
     }
@@ -214,7 +214,7 @@ impl AppRoot {
             return;
         }
         if self.queue_open {
-            self.queue_list.cursor = self.queue_list.cursor.saturating_sub(1);
+            self.select_queue_display(self.queue_list.cursor.saturating_sub(1));
             self.follow_queue(true);
             cx.notify();
             return;
@@ -228,11 +228,11 @@ impl AppRoot {
             if !self.visual_mode {
                 page.list.selection.clear();
             }
-            page.select(page.list.cursor.saturating_sub(1));
+            page.select_display(page.list.cursor.saturating_sub(1));
             self.hovered_page = None;
             self.follow_page(true);
         } else {
-            self.select(self.view.list.cursor.saturating_sub(1));
+            self.select_library_display(self.view.list.cursor.saturating_sub(1));
         }
         cx.notify();
     }
@@ -263,13 +263,13 @@ impl AppRoot {
         } else if self.lyrics_scroll_focused() && !self.queue_open {
             self.lyrics_bottom(cx);
         } else if self.queue_open {
-            let last = self.player.len().saturating_sub(1);
+            let last = self.queue_sections().display_len().saturating_sub(1);
             self.land_queue(last);
         } else if let Some(page) = self.page.as_ref() {
-            let last = page.rows.len().saturating_sub(1);
+            let last = page.display_len().saturating_sub(1);
             self.land_page(last);
         } else {
-            let last = self.view.rows.len().saturating_sub(1);
+            let last = self.view.display_len().saturating_sub(1);
             self.land_library(last);
         }
         cx.notify();
@@ -412,7 +412,7 @@ impl AppRoot {
                 albums.insert(row.album_id.clone());
             }
         };
-        for row in &mut self.view.rows.live {
+        for row in self.view.rows.iter_live_mut() {
             patch(row, false);
         }
         if let Some(search) = self.search.as_mut() {
@@ -748,9 +748,10 @@ impl AppRoot {
         cx: &mut Context<Self>,
     ) {
         self.status_focus = None;
+        self.hovered_section = None;
         self.queue_open = !self.queue_open;
         if self.queue_open {
-            self.land_queue(self.player.index());
+            self.land_queue_data(self.player.index());
         }
         cx.notify();
     }
@@ -820,9 +821,7 @@ impl AppRoot {
         if self.queue_open {
             let queue = self.player.queue_snapshot();
             let ids: Vec<String> = self
-                .queue_list
-                .selection
-                .indices(self.queue_list.cursor, false)
+                .queue_selection_data(false)
                 .into_iter()
                 .filter_map(|index| queue.get(index).map(|track| track.id.clone()))
                 .filter(|id| !id.is_empty())
@@ -830,17 +829,12 @@ impl AppRoot {
             return (!ids.is_empty()).then_some(("song", ids));
         }
         let rows: Vec<Row> = if let Some(page) = self.page.as_ref() {
-            page.list
-                .selection
-                .indices(page.list.cursor, false)
+            self.page_selection_data(false)
                 .into_iter()
                 .filter_map(|index| page.rows.get(index).cloned())
                 .collect()
         } else {
-            self.view
-                .list
-                .selection
-                .indices(self.view.list.cursor, false)
+            self.library_selection_data(false)
                 .into_iter()
                 .filter_map(|index| self.view.rows.row(index).cloned())
                 .collect()
@@ -872,10 +866,7 @@ impl AppRoot {
         }
         if self.queue_open {
             let queue = self.player.queue_snapshot();
-            let indices = self
-                .queue_list
-                .selection
-                .indices(self.queue_list.cursor, row_only);
+            let indices = self.queue_selection_data(row_only);
             let ids: Vec<String> = indices
                 .iter()
                 .filter_map(|index| queue.get(*index).map(|track| track.id.clone()))
@@ -887,10 +878,9 @@ impl AppRoot {
             return count;
         }
         let page_rows = self.page.as_ref().map(|page| {
-            let indices = page.list.selection.indices(page.list.cursor, row_only);
-            indices
-                .iter()
-                .filter_map(|index| page.rows.get(*index).cloned())
+            self.page_selection_data(row_only)
+                .into_iter()
+                .filter_map(|index| page.rows.get(index).cloned())
                 .collect::<Vec<Row>>()
         });
         if let Some(rows) = page_rows {
@@ -902,11 +892,7 @@ impl AppRoot {
             self.announce_yank(count, 0);
             return count;
         }
-        let indices = self
-            .view
-            .list
-            .selection
-            .indices(self.view.list.cursor, row_only);
+        let indices = self.library_selection_data(row_only);
         let selected = indices.len();
         let rows: Vec<Row> = indices
             .iter()
@@ -979,16 +965,16 @@ impl AppRoot {
             return;
         }
         let target = if self.queue_open {
-            Some(PasteTarget::Queue(paste_at(self.queue_list.cursor, above)))
+            self.queue_cursor_data_anchor()
+                .map(|cursor| PasteTarget::Queue(paste_at(cursor, above)))
         } else {
             self.page
                 .as_ref()
                 .filter(|page| page.descriptor.kind == PageKind::Playlist)
-                .map(|page| {
-                    PasteTarget::Playlist(
-                        page.descriptor.id.clone(),
-                        paste_at(page.list.cursor, above),
-                    )
+                .and_then(|page| {
+                    self.page_cursor_data_anchor().map(|cursor| {
+                        PasteTarget::Playlist(page.descriptor.id.clone(), paste_at(cursor, above))
+                    })
                 })
         };
         let Some(target) = target else {
@@ -1039,9 +1025,7 @@ impl AppRoot {
 
     fn delete_queue_range(&mut self, cx: &mut Context<Self>) {
         let indices: Vec<usize> = self
-            .queue_list
-            .selection
-            .indices(self.queue_list.cursor, false)
+            .queue_selection_data(false)
             .into_iter()
             .filter(|index| *index < self.player.len())
             .collect();
@@ -1054,7 +1038,8 @@ impl AppRoot {
         // Clamp against the expected remaining length so the cursor never
         // parks past the end in the meantime.
         let remaining = self.player.len().saturating_sub(count);
-        self.queue_list.cursor = first.min(remaining.saturating_sub(1));
+        self.queue_focus = Some(FocusedSlot::Item(first.min(remaining.saturating_sub(1))));
+        self.sync_queue_cursor();
         self.queue_list.selection.clear();
         self.visual_mode = false;
         self.follow_queue(true);
@@ -1063,21 +1048,20 @@ impl AppRoot {
     }
 
     fn delete_playlist_range(&mut self, cx: &mut Context<Self>) {
-        let Some(page) = self.page.as_mut() else {
-            return;
-        };
-        let indices: Vec<usize> = page
-            .list
-            .selection
-            .indices(page.list.cursor, false)
+        let indices: Vec<usize> = self
+            .page_selection_data(false)
             .into_iter()
-            .filter(|index| *index < page.rows.len())
+            .filter(|index| *index < self.page.as_ref().map_or(0, |page| page.rows.len()))
             .collect();
         if indices.is_empty() {
             return;
         }
         let first = indices[0];
-        page.list.cursor = first;
+        let Some(page) = self.page.as_mut() else {
+            return;
+        };
+        let display = page.sections.data_to_display(first);
+        page.select_display(display);
         page.list.selection.clear();
         let playlist_id = page.descriptor.id.clone();
         self.visual_mode = false;
@@ -1118,10 +1102,12 @@ impl AppRoot {
         if self.queue_open {
             if self.queue_list.selection.active() {
                 self.move_queue_block(-1, cx);
-            } else if self.queue_list.cursor > 0 {
-                self.player
-                    .move_item(self.queue_list.cursor, self.queue_list.cursor - 1);
-                self.queue_list.cursor -= 1;
+            } else if let Some(data_idx) = self.queue_cursor_item()
+                && data_idx > 0
+            {
+                self.player.move_item(data_idx, data_idx - 1);
+                self.queue_focus = Some(FocusedSlot::Item(data_idx - 1));
+                self.sync_queue_cursor();
                 self.follow_queue(true);
                 cx.notify();
             }
@@ -1132,19 +1118,19 @@ impl AppRoot {
 
     /// Queue `Ctrl-Shift-K/J` with a visual selection: move the whole block.
     fn move_queue_block(&mut self, delta: i32, cx: &mut Context<Self>) {
-        let anchor = self
-            .queue_list
-            .selection
-            .anchor()
-            .unwrap_or(self.queue_list.cursor);
-        let start = anchor.min(self.queue_list.cursor);
-        let end = anchor.max(self.queue_list.cursor);
+        let indices = self.queue_selection_data(false);
+        let (Some(&start), Some(&end)) = (indices.first(), indices.last()) else {
+            return;
+        };
         let len = end - start + 1;
+        let cursor = self.queue_cursor_data_anchor().unwrap_or(start);
         if !self.player.move_block(start, len, delta) {
             return;
         }
-        self.queue_list.cursor = (self.queue_list.cursor as i64 + i64::from(delta)) as usize;
+        let cursor = (cursor as i64 + i64::from(delta)).max(0) as usize;
+        self.queue_focus = Some(FocusedSlot::Item(cursor));
         self.queue_list.selection.shift(delta);
+        self.sync_queue_cursor();
         self.follow_queue(true);
         cx.notify();
     }
@@ -1152,29 +1138,36 @@ impl AppRoot {
     /// Playlist-page `Ctrl-Shift-K/J`: move the cursor entry or the whole
     /// selected block one position.
     fn move_playlist_rows(&mut self, delta: i32, cx: &mut Context<Self>) {
-        let Some(page) = self.page.as_mut() else {
-            return;
-        };
-        if page.descriptor.kind != PageKind::Playlist {
-            return;
-        }
-        let indices = page.list.selection.indices(page.list.cursor, false);
-        let Some(&start) = indices.first() else {
-            return;
-        };
-        let len = indices.len();
-        let new_start = start as i64 + i64::from(delta);
-        if new_start < 0
-            || new_start as usize + len > page.rows.len()
-            || new_start as usize == start
+        if self
+            .page
+            .as_ref()
+            .is_none_or(|page| page.descriptor.kind != PageKind::Playlist)
         {
             return;
         }
-        let cursor = (page.list.cursor as i64 + i64::from(delta)) as usize;
+        let indices = self.page_selection_data(false);
+        let (Some(&start), Some(&end)) = (indices.first(), indices.last()) else {
+            return;
+        };
+        let len = end - start + 1;
+        let row_count = self.page.as_ref().map_or(0, |page| page.rows.len());
+        let new_start = start as i64 + i64::from(delta);
+        if new_start < 0 || new_start as usize + len > row_count || new_start as usize == start {
+            return;
+        }
+        let cursor = self
+            .page_cursor_data_anchor()
+            .unwrap_or(start)
+            .saturating_add_signed(delta as isize)
+            .min(row_count.saturating_sub(1));
+        let Some(page) = self.page.as_mut() else {
+            return;
+        };
+        let display = page.sections.data_to_display(cursor);
         if page.list.selection.active() {
             page.list.selection.shift(delta);
         }
-        page.list.cursor = cursor;
+        page.select_display(display);
         let playlist_id = page.descriptor.id.clone();
         self.visual_mode = page.list.selection.active();
         self.bridge
@@ -1191,10 +1184,12 @@ impl AppRoot {
         if self.queue_open {
             if self.queue_list.selection.active() {
                 self.move_queue_block(1, cx);
-            } else if self.queue_list.cursor + 1 < self.player.len() {
-                self.player
-                    .move_item(self.queue_list.cursor, self.queue_list.cursor + 1);
-                self.queue_list.cursor += 1;
+            } else if let Some(data_idx) = self.queue_cursor_item()
+                && data_idx + 1 < self.player.len()
+            {
+                self.player.move_item(data_idx, data_idx + 1);
+                self.queue_focus = Some(FocusedSlot::Item(data_idx + 1));
+                self.sync_queue_cursor();
                 self.follow_queue(true);
                 cx.notify();
             }
@@ -1255,7 +1250,7 @@ impl AppRoot {
         if self.queue_open
             && let Some(index) = target
         {
-            self.land_queue(index);
+            self.land_queue_data(index);
         }
         cx.notify();
     }
@@ -1282,7 +1277,7 @@ impl AppRoot {
         if self.queue_open
             && let Some(index) = target
         {
-            self.land_queue(index);
+            self.land_queue_data(index);
         }
         cx.notify();
     }
@@ -1368,21 +1363,25 @@ impl AppRoot {
         // surface (U-24: it used to page the list hidden behind it). The step
         // is the number of queue rows the measured viewport paints.
         if self.queue_open {
-            self.queue_list.cursor = self
-                .queue_list
-                .cursor
-                .saturating_add(queue_page_rows(&self.queue_scroll_modal))
-                .min(self.player.len().saturating_sub(1));
+            let len = self.queue_sections().display_len();
+            self.select_queue_display(
+                (self.queue_list.cursor + queue_page_rows(&self.queue_scroll_modal))
+                    .min(len.saturating_sub(1)),
+            );
             self.hovered_row = None;
             self.follow_queue(true);
             cx.notify();
             return;
         }
         if let Some(page) = self.page.as_mut() {
-            page.select(page.list.cursor.saturating_add(LIST_PAGE_ROWS));
+            let len = page.display_len();
+            page.select_display((page.list.cursor + LIST_PAGE_ROWS).min(len.saturating_sub(1)));
             self.follow_page(true);
         } else {
-            self.select(self.view.list.cursor.saturating_add(LIST_PAGE_ROWS));
+            self.select_library_display(
+                (self.view.list.cursor + LIST_PAGE_ROWS)
+                    .min(self.view.display_len().saturating_sub(1)),
+            );
         }
         cx.notify();
     }
@@ -1404,20 +1403,21 @@ impl AppRoot {
             return;
         }
         if self.queue_open {
-            self.queue_list.cursor = self
-                .queue_list
-                .cursor
-                .saturating_sub(queue_page_rows(&self.queue_scroll_modal));
+            self.select_queue_display(
+                self.queue_list
+                    .cursor
+                    .saturating_sub(queue_page_rows(&self.queue_scroll_modal)),
+            );
             self.hovered_row = None;
             self.follow_queue(true);
             cx.notify();
             return;
         }
         if let Some(page) = self.page.as_mut() {
-            page.select(page.list.cursor.saturating_sub(LIST_PAGE_ROWS));
+            page.select_display(page.list.cursor.saturating_sub(LIST_PAGE_ROWS));
             self.follow_page(true);
         } else {
-            self.select(self.view.list.cursor.saturating_sub(LIST_PAGE_ROWS));
+            self.select_library_display(self.view.list.cursor.saturating_sub(LIST_PAGE_ROWS));
         }
         cx.notify();
     }
@@ -1469,19 +1469,20 @@ impl AppRoot {
         self.visual_mode = true;
         if self.queue_open {
             self.queue_list.selection.select_all();
-            self.queue_list.cursor = self.player.len().saturating_sub(1);
+            let last = self.queue_sections().display_len().saturating_sub(1);
+            self.select_queue_display(last);
             self.follow_queue(false);
             cx.notify();
             return;
         }
         if let Some(page) = self.page.as_mut() {
             page.list.selection.select_all();
-            let last = page.rows.len().saturating_sub(1);
-            page.select(last);
+            let last = page.display_len().saturating_sub(1);
+            page.select_display(last);
         } else {
             self.view.list.selection.select_all();
-            let last = self.view.rows.len().saturating_sub(1);
-            self.select(last);
+            let last = self.view.display_len().saturating_sub(1);
+            self.select_library_display(last);
         }
         cx.notify();
     }
@@ -1534,18 +1535,34 @@ impl AppRoot {
             return;
         }
         if self.queue_open {
-            let index = self.queue_list.cursor;
-            self.player.jump(index);
-            self.queue_open = false;
+            let sections = self.queue_sections();
+            match sections.display_to_slot(self.queue_list.cursor) {
+                Some(DisplaySlot::Header { section_idx, .. }) => {
+                    self.toggle_queue_fold(section_idx);
+                }
+                Some(DisplaySlot::Item(data_idx)) => {
+                    self.player.jump(data_idx);
+                    self.queue_open = false;
+                }
+                None => {}
+            }
             cx.notify();
             return;
         }
         if self.page.is_some() {
             self.activate_page_cursor();
         } else {
-            let row = self.view.rows.get(self.view.list.cursor).cloned();
-            if let Some(row) = row {
-                self.activate_row(&row);
+            match self.view.cursor_slot() {
+                Some(DisplaySlot::Header { section_idx, .. }) => {
+                    self.toggle_library_fold(section_idx);
+                }
+                Some(DisplaySlot::Item(data_idx)) => {
+                    let row = self.view.rows.get(data_idx).cloned();
+                    if let Some(row) = row {
+                        self.activate_row(&row);
+                    }
+                }
+                None => {}
             }
         }
         cx.notify();

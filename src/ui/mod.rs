@@ -79,10 +79,11 @@ use daemon_client::{AppPlayer, Client, RemoteBridge, UiUpdate};
 use quick_actions::{AltGesture, Direction, QuickKind, QuickMenu, QuickVerb};
 use sections::{DisplaySlot, SectionIndex};
 use state::{
-    PageDescriptor, PageKind, PageState, Row, RowKind, RowWindow, Scope, Travel, ViewState,
+    FocusedSlot, PageDescriptor, PageKind, PageState, Row, RowKind, RowWindow, Scope, Travel,
+    ViewState,
 };
 use visuals::Visuals;
-use widgets::{SectionSurface, section_header_row};
+use widgets::{SectionHeaderPaint, SectionSurface, section_header_row};
 
 actions!(
     musika,
@@ -972,6 +973,19 @@ pub(in crate::ui) fn row_hover_fill(
     }
 }
 
+/// Convert a row's `0x00RRGGBB` palette/hover fill into an opaque `gpui::Rgba`.
+///
+/// Using `rgb(...)` rather than `gpui::rgba(...)` is essential because palette
+/// and `ColorBehavior` colors are stored as `0x00RRGGBB` `u32` values (not
+/// `0xRRGGBBAA`).
+pub(in crate::ui) fn row_bg_color(selected: bool, hover_fill: u32) -> gpui::Rgba {
+    rgb(if selected {
+        palette::secondary_container()
+    } else {
+        hover_fill
+    })
+}
+
 /// Retarget the hover fill for a row (the row's `on_hover` path).
 pub(in crate::ui) fn target_row_hover_fill(
     behavior: &mut anim::ColorBehavior,
@@ -1301,6 +1315,16 @@ struct AppRoot {
     resize_recenter: bool,
     marks: MarksState,
     warm: std::collections::HashMap<(Scope, usize), WarmPayload>,
+    /// Session fold memory per library scope/order, page identity and queue.
+    library_folds: std::collections::HashMap<(Scope, usize), std::collections::HashSet<String>>,
+    page_folds: std::collections::HashMap<(PageKind, String), std::collections::HashSet<String>>,
+    queue_folds: std::collections::HashSet<String>,
+    /// Logical queue cursor across section/queue changes.
+    queue_focus: Option<FocusedSlot>,
+    /// Library focus captured across a reload so a sync does not jump home.
+    pending_library_focus: Option<FocusedSlot>,
+    /// Header display index under the pointer (headers are not data rows).
+    hovered_section: Option<usize>,
     preloaded: bool,
     scale_factor: f32,
     trace: bool,
@@ -1611,6 +1635,12 @@ impl AppRoot {
             resize_recenter: false,
             marks: MarksState::default(),
             warm: std::collections::HashMap::new(),
+            library_folds: std::collections::HashMap::new(),
+            page_folds: std::collections::HashMap::new(),
+            queue_folds: std::collections::HashSet::new(),
+            queue_focus: None,
+            pending_library_focus: None,
+            hovered_section: None,
             preloaded: false,
             scale_factor: window.scale_factor(),
             trace: std::env::var_os("MUSIKA_GPUUI_TRACE").is_some(),
@@ -1629,7 +1659,7 @@ impl AppRoot {
         }
         if std::env::var_os("MUSIKA_GPUUI_QUEUE").is_some() {
             app.queue_open = true;
-            app.queue_list.cursor = app.player.index();
+            app.land_queue_data(app.player.index());
         }
         if let Ok(song_id) = std::env::var("MUSIKA_GPUUI_PLAY")
             && !song_id.is_empty()
@@ -1675,10 +1705,9 @@ impl AppRoot {
 
     /// Keeps the queue cursor inside the row window the core reported.
     fn clamp_queue(&mut self) {
-        self.queue_list.cursor = self
-            .queue_list
-            .cursor
-            .min(self.player.len().saturating_sub(1));
+        let display_len = self.queue_sections().display_len();
+        self.queue_list.select(self.queue_list.cursor, display_len);
+        self.sync_queue_cursor();
     }
 
     /// Schedules the deferred drain of the IPC command queue (A-02).

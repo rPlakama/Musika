@@ -1,17 +1,18 @@
-//! Shared non-selectable section header row for every list surface.
+//! Shared focusable section header row for every list surface.
 //!
 //! GPUI's `uniform_list` measures item 0 and paints every item at that
 //! height, so each surface's header must match its row box exactly. Headers
-//! deliberately carry no pointer handlers: they are decoration, never a
-//! cursor/selection/playback target.
+//! are real cursor targets: the views attach hover/click handlers, and the
+//! widget paints the selected/hovered/folded state.
 
 use gpui::{Div, Stateful, div, prelude::*, px, rgb};
 
 use crate::model::{Section, SectionKind};
 use crate::ui::metrics;
 use crate::ui::palette;
+use crate::ui::row_bg_color;
 use crate::ui::visuals::Fonts;
-use crate::ui::widgets::media::icon;
+use crate::ui::widgets::media::{icon, icon_rotated};
 
 /// Which list surface paints the header. Decides the exact outer box and the
 /// element id namespace.
@@ -63,20 +64,32 @@ fn header_geometry(surface: SectionSurface, row_h: f32) -> HeaderGeometry {
     }
 }
 
-/// A non-interactive section separator matching its surface's row geometry.
-pub(crate) fn section_header_row(
-    display_index: usize,
-    section: &Section,
-    row_h: f32,
-    surface: SectionSurface,
-    fonts: Fonts,
-) -> Stateful<Div> {
-    let geometry = header_geometry(surface, row_h);
-    let label_color = rgb(palette::on_surface_variant());
+/// Everything a view knows about one painted header.
+#[derive(Clone, Copy)]
+pub(crate) struct SectionHeaderPaint<'a> {
+    pub section_idx: usize,
+    pub section: &'a Section,
+    pub folded: bool,
+    pub selected: bool,
+    pub hovered: bool,
+    pub hover_fill: u32,
+    pub row_h: f32,
+    pub surface: SectionSurface,
+    pub fonts: Fonts,
+}
+
+/// A focusable section separator matching its surface's row geometry.
+pub(crate) fn section_header_row(paint: SectionHeaderPaint<'_>) -> Stateful<Div> {
+    let geometry = header_geometry(paint.surface, paint.row_h);
+    let label_color = if paint.selected {
+        palette::on_secondary_container()
+    } else {
+        palette::on_surface_variant()
+    };
     let mut row = div()
         .id(gpui::ElementId::named_usize(
-            surface.id_name(),
-            display_index,
+            paint.surface.id_name(),
+            paint.section_idx,
         ))
         .w_full()
         .flex()
@@ -84,33 +97,58 @@ pub(crate) fn section_header_row(
         .h(px(geometry.height))
         .px(px(geometry.padding_x))
         .pb(px(geometry.padding_bottom))
+        .cursor_pointer()
+        .rounded_sm()
+        .when(paint.selected, |row| {
+            row.bg(rgb(palette::secondary_container()))
+        })
+        .when(paint.hovered && !paint.selected, |row| {
+            row.bg(row_bg_color(false, paint.hover_fill))
+        })
         .child(
             div()
                 .w_full()
                 .flex()
                 .items_center()
                 .gap_2()
-                .when(section.kind == SectionKind::Disc, |row| {
-                    row.child(icon("album.svg", 14.0, palette::on_surface_variant()))
+                .child(icon_rotated(
+                    "down-fill.svg",
+                    10.0,
+                    label_color,
+                    if paint.folded { -90.0 } else { 0.0 },
+                ))
+                .when(paint.section.kind == SectionKind::Disc, |row| {
+                    row.child(icon("album.svg", 14.0, label_color))
                 })
                 .child(
                     div()
-                        .text_size(px(fonts.section_label))
+                        .text_size(px(paint.fonts.section_label))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(label_color)
-                        .child(section.label.clone()),
+                        .text_color(rgb(label_color))
+                        .child(paint.section.label.clone()),
                 )
+                .when(paint.folded, |row| {
+                    row.child(
+                        div()
+                            .px(px(6.0))
+                            .py(px(2.0))
+                            .rounded_sm()
+                            .bg(rgb(palette::surface_container_high()))
+                            .text_size(px(paint.fonts.section_count))
+                            .text_color(rgb(palette::on_surface_variant()))
+                            .child("Folded"),
+                    )
+                })
+                .child(div().flex_1().h(px(1.0)).bg(rgb(if paint.selected {
+                    palette::on_secondary_container()
+                } else {
+                    palette::outline_variant()
+                })))
                 .child(
                     div()
-                        .flex_1()
-                        .h(px(1.0))
-                        .bg(rgb(palette::outline_variant())),
-                )
-                .child(
-                    div()
-                        .text_size(px(fonts.section_count))
-                        .text_color(label_color)
-                        .child(section.count.to_string()),
+                        .text_size(px(paint.fonts.section_count))
+                        .text_color(rgb(label_color))
+                        .child(paint.section.count.to_string()),
                 ),
         );
     if geometry.margin_top > 0.0 {

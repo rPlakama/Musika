@@ -113,13 +113,22 @@ impl AppRoot {
                 self.generation = generation;
                 self.view.rows.install_count(generation, count);
                 self.view.sections = SectionIndex::new(count, sections);
+                self.apply_library_folds();
+                if let Some(slot) = self.pending_library_focus.take() {
+                    self.view.restore_focused_slot(&slot);
+                } else {
+                    let saved = crate::scroll_memory::saved_index(scope.key());
+                    if saved >= 0 {
+                        let data_idx = saved as usize;
+                        self.view.sections.unfold_containing_data(data_idx);
+                        self.view
+                            .select_display(self.view.sections.data_to_display(data_idx));
+                    }
+                }
+                self.view.select_display(self.view.list.cursor);
+                self.remember_library_folds();
                 self.view.loading = false;
                 self.view.error = None;
-                let saved = crate::scroll_memory::saved_index(scope.key());
-                if saved >= 0 {
-                    self.view.list.cursor = saved as usize;
-                }
-                self.view.list.cursor = self.view.list.cursor.min(count.saturating_sub(1));
                 self.follow_library(false);
                 self.ensure_library_window();
             }
@@ -129,6 +138,7 @@ impl AppRoot {
                 order,
                 start,
                 rows,
+                extra,
             } => {
                 if generation < self.generation
                     || scope != self.view.scope
@@ -136,7 +146,11 @@ impl AppRoot {
                 {
                     return;
                 }
-                self.view.rows.install_window(start, rows);
+                if extra {
+                    self.view.rows.install_extra_window(start, rows);
+                } else {
+                    self.view.rows.install_window(start, rows);
+                }
                 self.view.rebuild_covers();
                 self.view.loading = false;
                 self.view.error = None;
@@ -159,19 +173,24 @@ impl AppRoot {
                 self.view.rows = RowWindow::full(rows);
                 self.view.rows.generation = generation;
                 self.view.sections = SectionIndex::new(self.view.rows.count, sections);
+                self.apply_library_folds();
+                if let Some(slot) = self.pending_library_focus.take() {
+                    self.view.restore_focused_slot(&slot);
+                } else {
+                    let saved = crate::scroll_memory::saved_index(scope.key());
+                    if saved >= 0 {
+                        let data_idx = saved as usize;
+                        self.view.sections.unfold_containing_data(data_idx);
+                        self.view
+                            .select_display(self.view.sections.data_to_display(data_idx));
+                    }
+                }
+                self.view.select_display(self.view.list.cursor);
+                self.remember_library_folds();
                 self.view.rebuild_covers();
                 self.view.loading = false;
                 self.ensure_marks();
                 self.view.error = None;
-                let saved = crate::scroll_memory::saved_index(scope.key());
-                if saved >= 0 {
-                    self.view.list.cursor = saved as usize;
-                }
-                self.view.list.cursor = self
-                    .view
-                    .list
-                    .cursor
-                    .min(self.view.rows.len().saturating_sub(1));
                 self.follow_library(false);
             }
             Event::CommandSuggestions {
@@ -215,7 +234,7 @@ impl AppRoot {
                         }
                     }
                 };
-                for row in &mut self.view.rows.live {
+                for row in self.view.rows.iter_live_mut() {
                     patch(row);
                 }
                 if let Some(page) = self.page.as_mut() {
@@ -478,6 +497,7 @@ impl AppRoot {
                 if generation < self.page_generation {
                     return;
                 }
+                let fold_labels = self.page_fold_labels();
                 let Some(page) = self
                     .page
                     .as_mut()
@@ -485,6 +505,7 @@ impl AppRoot {
                 else {
                     return;
                 };
+                let old_slot = page.focused_slot();
                 self.page_generation = generation;
                 crate::debug_log!(
                     "GPUI: page cover={:?} title={}",
@@ -492,8 +513,11 @@ impl AppRoot {
                     header.title
                 );
                 page.install_payload(header, rows);
+                page.apply_folds(&fold_labels);
                 page.loading = false;
                 page.error = None;
+                let mut reveal_display = None;
+                let mut pending_cursor_applied = false;
                 if let Some((id, row, keep_selection)) = self.pending_playlist_cursor.as_ref()
                     && page.descriptor.kind == PageKind::Playlist
                     && &page.descriptor.id == id
@@ -501,13 +525,14 @@ impl AppRoot {
                     let row = *row;
                     let keep_selection = *keep_selection;
                     self.pending_playlist_cursor = None;
-                    page.list.cursor = row.min(page.rows.len().saturating_sub(1));
+                    pending_cursor_applied = true;
+                    page.sections.unfold_containing_data(row);
+                    page.select_display(page.sections.data_to_display(row));
                     if !keep_selection {
                         page.list.selection.clear();
                         self.visual_mode = false;
                     }
                 }
-                page.list.cursor = page.list.cursor.min(page.rows.len().saturating_sub(1));
                 let reveal_index = self.pending_page_reveal.as_ref().and_then(|pending| {
                     if page.descriptor.kind != pending.page_kind
                         || page.descriptor.id != pending.page_id
@@ -525,12 +550,19 @@ impl AppRoot {
                 });
                 if let Some(index) = reveal_index {
                     self.pending_page_reveal = None;
-                    page.list.cursor = index;
+                    page.sections.unfold_containing_data(index);
+                    let display = page.sections.data_to_display(index);
+                    page.select_display(display);
                     page.list.selection.clear();
+                    reveal_display = Some(display);
+                } else if !pending_cursor_applied && let Some(slot) = old_slot {
+                    page.restore_focused_slot(&slot);
                 }
+                page.select_display(page.list.cursor);
+                self.remember_page_folds();
                 self.follow_page(false);
-                if let Some(index) = reveal_index {
-                    self.land_page(index);
+                if let Some(display) = reveal_display {
+                    self.land_page(display);
                 }
                 self.marks.signature = None;
                 self.ensure_marks();
@@ -957,6 +989,12 @@ impl AppRoot {
         self.queue_open = false;
         self.queue_list.cursor = 0;
         self.queue_list.selection.clear();
+        self.queue_focus = None;
+        self.queue_folds.clear();
+        self.library_folds.clear();
+        self.page_folds.clear();
+        self.pending_library_focus = None;
+        self.hovered_section = None;
         self.queue_anim = anim::Behavior::new(0.0);
         self.repeat = crate::player::Repeat::Off;
         self.clipboard_kind = None;

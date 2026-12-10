@@ -32,7 +32,7 @@ impl AppRoot {
     ) -> gpui::AnyElement {
         let count = self.player.len();
         let current = self.player.index();
-        let sections = SectionIndex::queue(count, current);
+        let sections = self.queue_sections();
         let display_len = sections.display_len();
         let cursor = self.queue_list.cursor;
         let scroll = self.queue_scroll_modal.handle.clone();
@@ -94,14 +94,53 @@ impl AppRoot {
                                             break;
                                         };
                                         let index = match display_slot {
-                                            DisplaySlot::Header(section) => {
-                                                items.push(section_header_row(
-                                                    display_index,
-                                                    section,
-                                                    row_h,
-                                                    SectionSurface::Queue,
-                                                    fonts,
-                                                ));
+                                            DisplaySlot::Header {
+                                                section_idx,
+                                                section,
+                                                folded,
+                                            } => {
+                                                let selected =
+                                                    display_index == this.queue_list.cursor;
+                                                let hovered =
+                                                    this.hovered_section == Some(display_index);
+                                                let header =
+                                                    section_header_row(SectionHeaderPaint {
+                                                        section_idx,
+                                                        section,
+                                                        folded,
+                                                        selected,
+                                                        hovered,
+                                                        hover_fill: palette::surface_container_high(
+                                                        ),
+                                                        row_h,
+                                                        surface: SectionSurface::Queue,
+                                                        fonts,
+                                                    });
+                                                items.push(
+                                                    header
+                                                        .on_hover(cx.listener(
+                                                            move |this, hovered: &bool, _, cx| {
+                                                                if *hovered {
+                                                                    this.hovered_section =
+                                                                        Some(display_index);
+                                                                } else if this.hovered_section
+                                                                    == Some(display_index)
+                                                                {
+                                                                    this.hovered_section = None;
+                                                                }
+                                                                cx.notify();
+                                                            },
+                                                        ))
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.select_queue_display(
+                                                                    display_index,
+                                                                );
+                                                                this.toggle_queue_fold(section_idx);
+                                                                cx.notify();
+                                                            },
+                                                        )),
+                                                );
                                                 continue;
                                             }
                                             DisplaySlot::Item(index) => index,
@@ -114,13 +153,16 @@ impl AppRoot {
                                             &track.cover_remote,
                                         )
                                         .map(std::sync::Arc::new);
-                                        let active = index == cursor;
+                                        let active = display_index == cursor;
                                         let selected = active
-                                            || this.queue_list.selection.contains(cursor, index)
                                             || this
                                                 .queue_list
                                                 .selection
-                                                .contains(this.queue_list.cursor, index);
+                                                .contains(cursor, display_index)
+                                            || this
+                                                .queue_list
+                                                .selection
+                                                .contains(this.queue_list.cursor, display_index);
                                         let playing = index == this.player.index();
                                         let pending =
                                             this.marks.pending(&track.id, &track.album_id);
@@ -174,7 +216,7 @@ impl AppRoot {
                                                     if !this.visual_mode {
                                                         this.queue_list.selection.clear();
                                                     }
-                                                    this.queue_list.cursor = index;
+                                                    this.select_queue_display(display_index);
                                                     this.player.jump(index);
                                                     cx.notify();
                                                 }))

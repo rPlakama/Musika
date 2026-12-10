@@ -165,7 +165,7 @@ pub(crate) fn record_frame(started: Instant, root: &AppRoot) {
     } else {
         0.0
     };
-    let rows = root.view.rows.live.len();
+    let rows = root.view.rows.live_len();
     let page_rows = root.page.as_ref().map_or(0, |page| page.rows.len());
     let scales = root.row_scales.borrow().len();
     let toasts = root.toasts.len();

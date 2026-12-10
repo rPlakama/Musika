@@ -3,11 +3,21 @@
 use super::super::*;
 
 impl AppRoot {
+    /// Upper bound for one library window fetch. A viewport can span a folded
+    /// 5,000-row section between two unfolded sections; fetching the whole raw
+    /// span would make one LibraryWindow frame needlessly huge.
+    const MAX_WINDOW_FETCH: usize = 400;
+
     pub(in crate::ui) fn reload(&mut self) {
         if let Some(covers) = COVERS.get()
             && let Ok(mut covers) = covers.lock()
         {
             covers.clear();
+        }
+        // A sync/reconnect reload keeps the logical focus; scope/order
+        // changes clear the pending anchor before calling this.
+        if self.pending_library_focus.is_none() {
+            self.pending_library_focus = self.view.focused_slot();
         }
         self.view.loading = true;
         self.view.rows.clear();
@@ -19,6 +29,64 @@ impl AppRoot {
         // The core owns the generation counter; it arrives with the events.
         self.generation = 0;
         self.bridge.load_library(self.view.scope, self.view.order);
+    }
+
+    /// Session fold labels for the current library scope/order.
+    pub(in crate::ui) fn library_fold_labels(&self) -> std::collections::HashSet<String> {
+        self.library_folds
+            .get(&(self.view.scope, self.view.order))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Re-apply session fold memory to a freshly installed projection.
+    pub(in crate::ui) fn apply_library_folds(&mut self) {
+        let labels = self.library_fold_labels();
+        self.view.apply_folds(&labels);
+    }
+
+    /// Persist the current library projection's fold labels after a restore
+    /// or reveal unfolded a section.
+    pub(in crate::ui) fn remember_library_folds(&mut self) {
+        let labels = self.view.sections.folded_labels();
+        let key = (self.view.scope, self.view.order);
+        if labels.is_empty() {
+            self.library_folds.remove(&key);
+        } else {
+            self.library_folds.insert(key, labels);
+        }
+    }
+
+    /// Persist the open page's fold labels after a restore/reveal.
+    pub(in crate::ui) fn remember_page_folds(&mut self) {
+        let Some(page) = self.page.as_ref() else {
+            return;
+        };
+        let key = (page.descriptor.kind, page.descriptor.id.clone());
+        let labels = page.sections.folded_labels();
+        if labels.is_empty() {
+            self.page_folds.remove(&key);
+        } else {
+            self.page_folds.insert(key, labels);
+        }
+    }
+
+    /// Toggle one library section and remember it for this scope/order.
+    pub(in crate::ui) fn toggle_library_fold(&mut self, section_idx: usize) {
+        if self.view.sections.section(section_idx).is_none() {
+            return;
+        }
+        self.view.sections.toggle_fold(section_idx);
+        let labels = self.view.sections.folded_labels();
+        let key = (self.view.scope, self.view.order);
+        if labels.is_empty() {
+            self.library_folds.remove(&key);
+        } else {
+            self.library_folds.insert(key, labels);
+        }
+        self.view.select_display(self.view.list.cursor);
+        self.follow_library(false);
+        self.ensure_library_window();
     }
 
     pub(in crate::ui) fn follow_library(&mut self, animated: bool) {
@@ -38,12 +106,10 @@ impl AppRoot {
         let Some(page) = self.page.as_ref() else {
             return;
         };
-        let count = page.display_len();
-        let target = page.display_scroll_target();
         state::follow_rows(
             &mut self.page_scroll_modal,
-            count,
-            target,
+            page.display_len(),
+            page.display_scroll_target(),
             animated,
             self.clock.now,
         );
@@ -63,14 +129,55 @@ impl AppRoot {
             .start(count, cursor, false, self.clock.now);
     }
 
+    /// The queue projection with session fold memory applied.
+    pub(in crate::ui) fn queue_sections(&self) -> SectionIndex {
+        let mut sections = SectionIndex::queue(self.player.len(), self.player.index());
+        sections.apply_folded_labels(&self.queue_folds);
+        sections
+    }
+
+    /// Re-project the logical queue focus after the queue/sections changed.
+    pub(in crate::ui) fn sync_queue_cursor(&mut self) {
+        let sections = self.queue_sections();
+        let cursor = match &self.queue_focus {
+            Some(FocusedSlot::Header(label)) => {
+                sections.header_display_for_label(label).unwrap_or(0)
+            }
+            Some(FocusedSlot::Item(data_idx)) => sections.data_to_display(*data_idx),
+            None => self.queue_list.cursor,
+        };
+        self.queue_list.select(cursor, sections.display_len());
+    }
+
+    pub(in crate::ui) fn toggle_queue_fold(&mut self, section_idx: usize) {
+        let sections = self.queue_sections();
+        let Some(section) = sections.section(section_idx) else {
+            return;
+        };
+        // The active track must always stay visible.
+        if section.label == "Now Playing" {
+            return;
+        }
+        let mut sections = self.queue_sections();
+        sections.toggle_fold(section_idx);
+        let labels = sections.folded_labels();
+        if labels.is_empty() {
+            self.queue_folds.clear();
+        } else {
+            self.queue_folds = labels;
+        }
+        self.sync_queue_cursor();
+        self.follow_queue(false);
+    }
+
     pub(in crate::ui) fn follow_queue(&mut self, animated: bool) {
         self.status_focus = None;
         self.clock.tick();
-        let sections = SectionIndex::queue(self.player.len(), self.player.index());
+        let sections = self.queue_sections();
         state::follow_rows(
             &mut self.queue_scroll_modal,
             sections.display_len(),
-            sections.display_scroll_target(self.queue_list.cursor),
+            self.queue_list.cursor,
             animated,
             self.clock.now,
         );
@@ -93,21 +200,157 @@ impl AppRoot {
         }
     }
 
+    pub(in crate::ui) fn select_library_display(&mut self, display_idx: usize) {
+        self.status_focus = None;
+        if !self.visual_mode {
+            self.view.list.selection.clear();
+        }
+        self.view.select(display_idx);
+        self.hovered_row = None;
+        self.follow_library(true);
+        self.remember_current();
+    }
+
+    pub(in crate::ui) fn select_page_display(&mut self, display_idx: usize) {
+        self.status_focus = None;
+        if let Some(page) = self.page.as_mut() {
+            if !self.visual_mode {
+                page.list.selection.clear();
+            }
+            page.select(display_idx);
+        }
+        self.hovered_page = None;
+        self.follow_page(true);
+    }
+
+    pub(in crate::ui) fn select_queue_display(&mut self, display_idx: usize) {
+        let sections = self.queue_sections();
+        self.queue_list.select(display_idx, sections.display_len());
+        self.queue_focus =
+            sections
+                .display_to_slot(self.queue_list.cursor)
+                .map(|slot| match slot {
+                    DisplaySlot::Header { section, .. } => {
+                        FocusedSlot::Header(section.label.clone())
+                    }
+                    DisplaySlot::Item(data_idx) => FocusedSlot::Item(data_idx),
+                });
+    }
+
+    /// Session fold labels for the open page.
+    pub(in crate::ui) fn page_fold_labels(&self) -> std::collections::HashSet<String> {
+        let Some(page) = self.page.as_ref() else {
+            return std::collections::HashSet::new();
+        };
+        self.page_folds
+            .get(&(page.descriptor.kind, page.descriptor.id.clone()))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub(in crate::ui) fn toggle_page_fold(&mut self, section_idx: usize) {
+        let Some(page) = self.page.as_ref() else {
+            return;
+        };
+        if page.sections.section(section_idx).is_none() {
+            return;
+        }
+        let key = (page.descriptor.kind, page.descriptor.id.clone());
+        if let Some(page) = self.page.as_mut() {
+            page.sections.toggle_fold(section_idx);
+            let labels = page.sections.folded_labels();
+            if labels.is_empty() {
+                self.page_folds.remove(&key);
+            } else {
+                self.page_folds.insert(key, labels);
+            }
+            page.select_display(page.list.cursor);
+        }
+        self.follow_page(false);
+    }
+
+    /// Data rows covered by the library selection (headers skipped).
+    pub(in crate::ui) fn library_selection_data(&self, row_only: bool) -> Vec<usize> {
+        self.view
+            .list
+            .selection
+            .indices(self.view.list.cursor, row_only)
+            .into_iter()
+            .filter_map(|display| match self.view.display_slot(display) {
+                Some(DisplaySlot::Item(data_idx)) => Some(data_idx),
+                Some(DisplaySlot::Header { .. }) | None => None,
+            })
+            .collect()
+    }
+
+    /// Data rows covered by the page selection (disc headers skipped).
+    pub(in crate::ui) fn page_selection_data(&self, row_only: bool) -> Vec<usize> {
+        let Some(page) = self.page.as_ref() else {
+            return Vec::new();
+        };
+        page.list
+            .selection
+            .indices(page.list.cursor, row_only)
+            .into_iter()
+            .filter_map(|display| match page.display_slot(display) {
+                Some(DisplaySlot::Item(data_idx)) => Some(data_idx),
+                Some(DisplaySlot::Header { .. }) | None => None,
+            })
+            .collect()
+    }
+
+    /// Data rows covered by the queue selection (section headers skipped).
+    pub(in crate::ui) fn queue_selection_data(&self, row_only: bool) -> Vec<usize> {
+        let sections = self.queue_sections();
+        self.queue_list
+            .selection
+            .indices(self.queue_list.cursor, row_only)
+            .into_iter()
+            .filter_map(|display| match sections.display_to_slot(display) {
+                Some(DisplaySlot::Item(data_idx)) => Some(data_idx),
+                Some(DisplaySlot::Header { .. }) | None => None,
+            })
+            .collect()
+    }
+
+    /// The data track under the queue cursor, `None` on a section header.
+    pub(in crate::ui) fn queue_cursor_item(&self) -> Option<usize> {
+        let sections = self.queue_sections();
+        match sections.display_to_slot(self.queue_list.cursor)? {
+            DisplaySlot::Item(data_idx) => Some(data_idx),
+            DisplaySlot::Header { .. } => None,
+        }
+    }
+
+    /// The data row a paste should anchor on for the queue cursor.
+    pub(in crate::ui) fn queue_cursor_data_anchor(&self) -> Option<usize> {
+        let sections = self.queue_sections();
+        match sections.display_to_slot(self.queue_list.cursor)? {
+            DisplaySlot::Item(data_idx) => Some(data_idx),
+            DisplaySlot::Header { section, .. } => Some(section.data_start),
+        }
+    }
+
+    /// The data row a paste should anchor on for the page cursor.
+    pub(in crate::ui) fn page_cursor_data_anchor(&self) -> Option<usize> {
+        let page = self.page.as_ref()?;
+        match page.display_slot(page.list.cursor)? {
+            DisplaySlot::Item(data_idx) => Some(data_idx),
+            DisplaySlot::Header { section, .. } => Some(section.data_start),
+        }
+    }
+
     pub(in crate::ui) fn land_library(&mut self, index: usize) {
         self.status_focus = None;
         self.reset_row_scales();
-        let data_len = self.view.rows.count;
         let display_len = self.view.display_len();
-        let target = self.view.display_scroll_target_for(index);
         state::land_rows(
             &mut self.view.list,
             &mut self.library_scroll,
-            data_len,
             display_len,
-            target,
             index,
         );
-        self.view.rows.requested = None;
+        self.view.rows.invalidate();
         self.ensure_library_window();
         self.remember_current();
     }
@@ -118,19 +361,11 @@ impl AppRoot {
         let Some(page) = self.page.as_mut() else {
             return;
         };
-        // `index` is a data index; only the scroll surface uses the display
-        // projection. Never call `land_rows` with a display index here — it
-        // would overwrite `page.list.cursor` with a coordinate that can point
-        // at a disc header.
-        let data_len = page.rows.len();
         let display_len = page.display_len();
-        let target = page.display_scroll_target_for(index);
         state::land_rows(
             &mut page.list,
             &mut self.page_scroll_modal,
-            data_len,
             display_len,
-            target,
             index,
         );
         self.hovered_page = None;
@@ -139,17 +374,28 @@ impl AppRoot {
     pub(in crate::ui) fn land_queue(&mut self, index: usize) {
         self.status_focus = None;
         self.reset_row_scales();
-        let data_len = self.player.len();
-        let sections = SectionIndex::queue(data_len, self.player.index());
-        let target = sections.display_scroll_target(index);
+        let sections = self.queue_sections();
         state::land_rows(
             &mut self.queue_list,
             &mut self.queue_scroll_modal,
-            data_len,
             sections.display_len(),
-            target,
             index,
         );
+        self.queue_focus =
+            sections
+                .display_to_slot(self.queue_list.cursor)
+                .map(|slot| match slot {
+                    DisplaySlot::Header { section, .. } => {
+                        FocusedSlot::Header(section.label.clone())
+                    }
+                    DisplaySlot::Item(data_idx) => FocusedSlot::Item(data_idx),
+                });
+    }
+
+    /// Land the queue on a data track (playback/index callers).
+    pub(in crate::ui) fn land_queue_data(&mut self, data_idx: usize) {
+        let display_idx = self.queue_sections().data_to_display(data_idx);
+        self.land_queue(display_idx);
     }
 
     pub(in crate::ui) fn ensure_library_window(&mut self) {
@@ -179,38 +425,83 @@ impl AppRoot {
         let row_h = self.library_scroll.row_h;
         let visible = ((viewport / row_h).ceil() as usize).max(1);
         let overscan = 10;
-        let cursor = self.view.list.cursor.min(count - 1);
+        let cursor_item = self.view.cursor_item();
         let display_first = top.saturating_sub(overscan);
         let display_last = (top + visible + overscan).min(display_len.saturating_sub(1));
-        let (mut first, mut last) = self
+        let mut clusters = self
             .view
-            .data_range_for_display(display_first, display_last)
-            .unwrap_or((cursor, cursor));
-        first = first.min(cursor);
-        last = last.max(cursor);
-        let start = first.saturating_sub(20);
-        let end = (last + 20).min(count - 1);
-        if self.view.rows.covers(start, end) {
+            .data_clusters_for_display(display_first, display_last);
+        // While a keyboard follow animation is in flight the cursor can sit
+        // just outside the current painted band; keep its rows warm too. A
+        // plain wheel scroll leaves the cursor where it was, so it must not
+        // drag the fetch away from the rows the user is actually looking at.
+        if self.library_scroll.follow.active
+            && let Some(cursor) = cursor_item
+            && !clusters
+                .iter()
+                .any(|(lo, hi)| cursor >= *lo && cursor <= *hi)
+        {
+            clusters.push((cursor, cursor));
+        }
+        if clusters.is_empty() {
             return;
         }
-        self.view.rows.set_requested(start, end);
-        if self.trace {
-            crate::debug_log!(
-                "GPUI trace: row window {}..{} cursor {} count {} row_h {:.1}",
+        // Cap each visible data cluster. A folded section can split the
+        // viewport into two disjoint clusters; requesting both keeps the rows
+        // below the fold from staying holes, while a single raw span could
+        // cover thousands of hidden rows.
+        let mut bands: Vec<(usize, usize)> = clusters
+            .into_iter()
+            .map(|(lo, hi)| {
+                let anchor = cursor_item
+                    .filter(|cursor| *cursor >= lo && *cursor <= hi)
+                    .unwrap_or((lo + hi) / 2);
+                cap_window(
+                    lo.saturating_sub(20),
+                    (hi + 20).min(count - 1),
+                    anchor,
+                    Self::MAX_WINDOW_FETCH,
+                )
+            })
+            .collect();
+        bands.sort_unstable();
+        bands.dedup();
+        let mut merged: Vec<(usize, usize)> = Vec::with_capacity(2);
+        for (lo, hi) in bands {
+            match merged.last_mut() {
+                Some((_, end)) if lo <= end.saturating_add(1) => *end = (*end).max(hi),
+                _ => merged.push((lo, hi)),
+            }
+        }
+        for (index, (start, end)) in merged.iter().copied().take(2).enumerate() {
+            if self.view.rows.covers(start, end) {
+                continue;
+            }
+            if index == 0 {
+                self.view.rows.set_requested(start, end);
+            } else {
+                self.view.rows.set_extra_requested(start, end);
+            }
+            if self.trace {
+                crate::debug_log!(
+                    "GPUI trace: row window {}..{} extra={} cursor {} count {} row_h {:.1}",
+                    start,
+                    end,
+                    index > 0,
+                    self.view.list.cursor,
+                    count,
+                    row_h
+                );
+            }
+            self.bridge.request_library_window(
+                self.view.rows.generation,
+                self.view.scope,
+                self.view.order,
                 start,
-                end,
-                self.view.list.cursor,
-                count,
-                row_h
+                end - start + 1,
+                index > 0,
             );
         }
-        self.bridge.request_library_window(
-            self.view.rows.generation,
-            self.view.scope,
-            self.view.order,
-            start,
-            end - start + 1,
-        );
     }
 
     fn ensure_library_metrics(&mut self, viewport: f32) {
@@ -218,7 +509,7 @@ impl AppRoot {
             .library_scroll
             .ensure_metrics_for_rows(viewport, self.view.display_len())
         {
-            self.view.rows.requested = None;
+            self.view.rows.invalidate();
             self.follow_library(false);
         }
     }
@@ -238,7 +529,7 @@ impl AppRoot {
             (height > 0.0).then_some(height)
         };
         let Some(viewport) = measured else { return };
-        let display_len = SectionIndex::queue(self.player.len(), self.player.index()).display_len();
+        let display_len = self.queue_sections().display_len();
         if self
             .queue_scroll_modal
             .ensure_metrics_for_rows(viewport, display_len)
@@ -296,7 +587,7 @@ impl AppRoot {
         let hi = (top + visible + 10).min(display_len.saturating_sub(1));
         (lo..=hi).filter_map(|display_index| match page.display_slot(display_index) {
             Some(DisplaySlot::Item(data_index)) => page.rows.get(data_index),
-            Some(DisplaySlot::Header(_)) | None => None,
+            Some(DisplaySlot::Header { .. }) | None => None,
         })
     }
 
@@ -359,7 +650,7 @@ impl AppRoot {
                 push(row, &mut songs, &mut albums);
             }
         } else {
-            for row in &self.view.rows.live {
+            for row in self.view.rows.iter_live() {
                 push(row, &mut songs, &mut albums);
             }
         }
@@ -423,14 +714,18 @@ impl AppRoot {
         }
         self.remember_current();
         self.hovered_row = None;
+        self.hovered_section = None;
+        self.pending_library_focus = None;
         let wanted = (scope, 0);
         if let Some((count, sections, rows)) = self.warm.remove(&wanted) {
             self.view.clear_for(scope);
             self.view.rows = RowWindow::full(rows);
             self.view.rows.count = count;
             self.view.sections = SectionIndex::new(count, sections);
+            self.apply_library_folds();
             self.view.rebuild_covers();
             self.view.loading = false;
+            self.view.select_display(0);
             self.generation = 0;
             self.follow_library(false);
             self.bridge.load_library(scope, 0);
@@ -479,17 +774,6 @@ impl AppRoot {
         (cover, text)
     }
 
-    pub(in crate::ui) fn select(&mut self, index: usize) {
-        self.status_focus = None;
-        if !self.visual_mode {
-            self.view.list.selection.clear();
-        }
-        self.view.select(index);
-        self.hovered_row = None;
-        self.follow_library(true);
-        self.remember_current();
-    }
-
     pub(in crate::ui) fn open_row_page(&mut self, row: &Row) {
         let kind = match row.kind {
             state::RowKind::Album => PageKind::Album,
@@ -504,6 +788,7 @@ impl AppRoot {
         self.retract_playback();
         self.status_focus = None;
         self.pending_page_reveal = None;
+        self.hovered_section = None;
         self.request_page_notes(&descriptor);
         self.remember_current();
         self.hovered_page = None;
@@ -594,23 +879,31 @@ impl AppRoot {
         } else {
             (self.view.order + len - 1) % len
         };
+        // An order switch starts at the top of the new order.
+        self.pending_library_focus = Some(FocusedSlot::Item(0));
         self.reload();
     }
 
     pub(in crate::ui) fn remember_current(&self) {
         if let Some(page) = self.page.as_ref() {
             let key = page_key(&page.descriptor);
+            let Some(anchor) = page.focused_data_anchor() else {
+                return;
+            };
             crate::scroll_memory::remember(
                 &key,
-                page.list.cursor as i64,
+                anchor as i64,
                 0.0,
                 page.descriptor.kind as i64,
                 "list",
             );
         } else {
+            let Some(anchor) = self.view.focused_data_anchor() else {
+                return;
+            };
             crate::scroll_memory::remember(
                 self.view.scope.key(),
-                self.view.list.cursor as i64,
+                anchor as i64,
                 0.0,
                 self.view.scope as i64,
                 "list",
@@ -622,12 +915,18 @@ impl AppRoot {
         let Some(page) = self.page.as_ref() else {
             return;
         };
-        let Some(row) = page.rows.get(page.list.cursor) else {
+        let Some(index) = page.cursor_item() else {
+            // A disc header toggles instead of activating a track.
+            if let Some(DisplaySlot::Header { section_idx, .. }) = page.cursor_slot() {
+                self.toggle_page_fold(section_idx);
+            }
+            return;
+        };
+        let Some(row) = page.rows.get(index) else {
             return;
         };
         let profile = page_profile::PageProfile::for_descriptor(&page.descriptor);
         let action = profile.row_action(row);
-        let index = page.list.cursor;
         let descriptor = page.descriptor.clone();
         let album_id = row.album_id.clone();
         match action {
@@ -638,8 +937,7 @@ impl AppRoot {
             }
             page_profile::PageAction::PlayAlbum => {
                 if let Some(page) = self.page.as_ref() {
-                    self.bridge
-                        .play_album(page.descriptor.id.clone(), page.list.cursor);
+                    self.bridge.play_album(page.descriptor.id.clone(), index);
                 }
             }
             page_profile::PageAction::PlayPlaylist => {
@@ -715,9 +1013,24 @@ where
     hasher.finish()
 }
 
+/// Clamp one window fetch to `limit` rows, keeping `anchor` inside it.
+fn cap_window(start: usize, end: usize, anchor: usize, limit: usize) -> (usize, usize) {
+    if end.saturating_sub(start).saturating_add(1) <= limit {
+        return (start, end);
+    }
+    let anchor = anchor.clamp(start, end);
+    let mut first = anchor.saturating_sub(limit / 2);
+    let mut last = first.saturating_add(limit - 1);
+    if last > end {
+        last = end;
+        first = last.saturating_sub(limit - 1);
+    }
+    (first, last)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{marks_signature, needs_page_prune, prune_page_emphases};
+    use super::{cap_window, marks_signature, needs_page_prune, prune_page_emphases};
     use crate::ui::{LineSurface, RowEmphasis};
     use std::collections::HashMap;
 
@@ -734,6 +1047,15 @@ mod tests {
         .into_iter()
         .map(|(surface, scope)| ((surface, scope, 0), RowEmphasis::new(false)))
         .collect()
+    }
+
+    #[test]
+    fn cap_window_keeps_the_anchor_and_the_limit() {
+        assert_eq!(cap_window(0, 9, 4, 400), (0, 9));
+        assert_eq!(cap_window(0, 999, 500, 400), (300, 699));
+        assert_eq!(cap_window(0, 999, 0, 400), (0, 399));
+        assert_eq!(cap_window(0, 999, 999, 400), (600, 999));
+        assert_eq!(cap_window(10, 20, 12, 5), (10, 14));
     }
 
     #[test]

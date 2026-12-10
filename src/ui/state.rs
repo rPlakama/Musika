@@ -19,8 +19,14 @@ pub struct RowWindow {
     pub count: usize,
     pub live_start: usize,
     pub live: Vec<Row>,
+    /// Second disjoint live range. A viewport can show the tail of one
+    /// section and the head of the next while a large folded section sits
+    /// between them; one contiguous window cannot cover both clusters.
+    pub extra_start: usize,
+    pub extra: Vec<Row>,
     /// The absolute range of the latest request, used to dedupe band changes.
     pub requested: Option<(usize, usize)>,
+    pub extra_requested: Option<(usize, usize)>,
 }
 
 impl RowWindow {
@@ -30,7 +36,10 @@ impl RowWindow {
             count: rows.len(),
             live_start: 0,
             live: rows,
+            extra_start: 0,
+            extra: Vec::new(),
             requested: None,
+            extra_requested: None,
         }
     }
 
@@ -39,14 +48,20 @@ impl RowWindow {
         self.count = 0;
         self.live_start = 0;
         self.live.clear();
+        self.extra_start = 0;
+        self.extra.clear();
         self.requested = None;
+        self.extra_requested = None;
     }
 
     pub fn install_count(&mut self, generation: u64, count: usize) {
         if generation != self.generation {
             self.live.clear();
             self.live_start = 0;
+            self.extra.clear();
+            self.extra_start = 0;
             self.requested = None;
+            self.extra_requested = None;
         }
         self.generation = generation;
         self.count = count;
@@ -57,22 +72,58 @@ impl RowWindow {
         self.live = rows;
     }
 
+    pub fn install_extra_window(&mut self, start: usize, rows: Vec<Row>) {
+        self.extra_start = start;
+        self.extra = rows;
+    }
+
     pub fn row(&self, index: usize) -> Option<&Row> {
-        if index < self.live_start {
-            return None;
+        if index >= self.live_start
+            && let Some(row) = self.live.get(index - self.live_start)
+        {
+            return Some(row);
         }
-        self.live.get(index - self.live_start)
+        if index >= self.extra_start
+            && let Some(row) = self.extra.get(index - self.extra_start)
+        {
+            return Some(row);
+        }
+        None
     }
 
     pub fn covers(&self, start: usize, end: usize) -> bool {
-        match self.requested {
+        let covers = |requested: Option<(usize, usize)>| match requested {
             Some((lo, hi)) => lo <= start && end <= hi,
             None => false,
-        }
+        };
+        covers(self.requested) || covers(self.extra_requested)
     }
 
     pub fn set_requested(&mut self, start: usize, end: usize) {
         self.requested = Some((start, end));
+    }
+
+    pub fn set_extra_requested(&mut self, start: usize, end: usize) {
+        self.extra_requested = Some((start, end));
+    }
+
+    /// Drop both request markers so the next ensure re-fetches the visible
+    /// bands.
+    pub fn invalidate(&mut self) {
+        self.requested = None;
+        self.extra_requested = None;
+    }
+
+    pub fn iter_live(&self) -> impl Iterator<Item = &Row> {
+        self.live.iter().chain(self.extra.iter())
+    }
+
+    pub fn iter_live_mut(&mut self) -> impl Iterator<Item = &mut Row> {
+        self.live.iter_mut().chain(self.extra.iter_mut())
+    }
+
+    pub fn live_len(&self) -> usize {
+        self.live.len() + self.extra.len()
     }
 
     pub fn len(&self) -> usize {
@@ -129,14 +180,22 @@ pub fn follow_rows(
 pub fn land_rows(
     list: &mut ListState,
     scroll: &mut scroll_modal::ScrollModal,
-    data_len: usize,
     display_len: usize,
-    display_target: usize,
     index: usize,
 ) -> usize {
-    list.select(index, data_len);
-    _ = scroll.land(display_len, display_target);
+    list.select(index, display_len);
+    _ = scroll.land(display_len, list.cursor);
     list.cursor
+}
+
+/// The logical row under the cursor on a sectioned surface. Fold/reload
+/// restoration uses this because display indices shift when sections fold.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FocusedSlot {
+    /// A section header, by its stable label.
+    Header(String),
+    /// A data row, by its data index.
+    Item(usize),
 }
 
 #[derive(Debug, Clone)]
@@ -153,6 +212,8 @@ pub struct ViewState {
     /// Resolved cover per live row (offset by `rows.live_start`), built when a
     /// window/payload is installed instead of per frame.
     pub covers: Vec<Option<Arc<CoverSource>>>,
+    /// Covers for the second disjoint live range.
+    pub extra_covers: Vec<Option<Arc<CoverSource>>>,
 }
 
 impl Default for ViewState {
@@ -166,6 +227,7 @@ impl Default for ViewState {
             loading: true,
             error: None,
             covers: Vec::new(),
+            extra_covers: Vec::new(),
         }
     }
 }
@@ -202,6 +264,7 @@ impl ViewState {
         self.rows.clear();
         self.sections = SectionIndex::default();
         self.covers.clear();
+        self.extra_covers.clear();
         self.loading = true;
         self.error = None;
     }
@@ -214,16 +277,37 @@ impl ViewState {
                 .iter()
                 .map(|row| (row.cover_url.as_str(), row.cover_remote.as_str())),
         );
+        self.extra_covers = cover_sources(
+            self.rows
+                .extra
+                .iter()
+                .map(|row| (row.cover_url.as_str(), row.cover_remote.as_str())),
+        );
     }
 
-    /// Cover for an absolute row index; `None` outside the live window.
+    /// Cover for an absolute row index; `None` outside the live windows.
     pub fn cover(&self, index: usize) -> Option<&Arc<CoverSource>> {
-        let offset = index.checked_sub(self.rows.live_start)?;
-        self.covers.get(offset).and_then(|cover| cover.as_ref())
+        if index >= self.rows.live_start
+            && let Some(cover) = self.covers.get(index - self.rows.live_start)
+        {
+            return cover.as_ref();
+        }
+        if index >= self.rows.extra_start
+            && let Some(cover) = self.extra_covers.get(index - self.rows.extra_start)
+        {
+            return cover.as_ref();
+        }
+        None
     }
 
+    /// Select a painted row (headers included).
+    pub fn select_display(&mut self, index: usize) {
+        self.list.select(index, self.display_len());
+    }
+
+    /// Display-space selection alias kept for the list-state tests.
     pub fn select(&mut self, index: usize) {
-        self.list.select(index, self.rows.len());
+        self.select_display(index);
     }
 
     /// True when the section projection still describes `rows.count`. Direct
@@ -238,7 +322,7 @@ impl ViewState {
         if self.display_projection_current() {
             self.sections.display_len()
         } else {
-            self.rows.count
+            self.rows.len()
         }
     }
 
@@ -251,33 +335,96 @@ impl ViewState {
         }
     }
 
-    /// Display index of a data row.
-    pub fn display_index_for_row(&self, data_idx: usize) -> usize {
-        if self.display_projection_current() {
-            self.sections.data_to_display(data_idx)
-        } else {
-            data_idx
-        }
-    }
-
+    /// The cursor is already a painted-row index.
     pub fn display_cursor(&self) -> usize {
-        self.display_index_for_row(self.list.cursor)
-    }
-
-    /// Display scroll target for a data cursor.
-    pub fn display_scroll_target_for(&self, cursor: usize) -> usize {
-        if self.display_projection_current() {
-            self.sections.display_scroll_target(cursor)
-        } else {
-            cursor
-        }
+        self.list.cursor
     }
 
     pub fn display_scroll_target(&self) -> usize {
-        self.display_scroll_target_for(self.list.cursor)
+        if self.display_projection_current() {
+            self.sections.display_scroll_target(self.list.cursor)
+        } else {
+            self.list.cursor
+        }
+    }
+
+    /// The painted slot under the cursor.
+    pub fn cursor_slot(&self) -> Option<DisplaySlot<'_>> {
+        self.display_slot(self.list.cursor)
+    }
+
+    /// The data row under the cursor, `None` when a header is focused.
+    pub fn cursor_item(&self) -> Option<usize> {
+        match self.cursor_slot()? {
+            DisplaySlot::Item(data_idx) => Some(data_idx),
+            DisplaySlot::Header { .. } => None,
+        }
+    }
+
+    pub fn focused_slot(&self) -> Option<FocusedSlot> {
+        match self.cursor_slot()? {
+            DisplaySlot::Header { section, .. } => Some(FocusedSlot::Header(section.label.clone())),
+            DisplaySlot::Item(data_idx) => Some(FocusedSlot::Item(data_idx)),
+        }
+    }
+
+    /// Data index used by scroll memory for the focused row: a header anchors
+    /// on its section's first item.
+    pub fn focused_data_anchor(&self) -> Option<usize> {
+        match self.cursor_slot()? {
+            DisplaySlot::Header { section, .. } => Some(section.data_start),
+            DisplaySlot::Item(data_idx) => Some(data_idx),
+        }
+    }
+
+    /// Restore a logical focus after sections/rows were replaced.
+    pub fn restore_focused_slot(&mut self, slot: &FocusedSlot) {
+        let cursor = if self.display_projection_current() {
+            match slot {
+                FocusedSlot::Header(label) => {
+                    self.sections.header_display_for_label(label).unwrap_or(0)
+                }
+                FocusedSlot::Item(data_idx) => {
+                    self.sections.unfold_containing_data(*data_idx);
+                    self.sections.data_to_display(*data_idx)
+                }
+            }
+        } else {
+            match slot {
+                FocusedSlot::Header(_) => 0,
+                FocusedSlot::Item(data_idx) => *data_idx,
+            }
+        };
+        self.select_display(cursor);
+    }
+
+    /// Apply session fold memory to the current projection and clamp the
+    /// cursor into the new display length.
+    pub fn apply_folds(&mut self, folded: &std::collections::HashSet<String>) {
+        if self.display_projection_current() {
+            self.sections.apply_folded_labels(folded);
+        }
+        self.select_display(self.list.cursor);
+    }
+
+    /// Contiguous data clusters painted by a display window.
+    pub fn data_clusters_for_display(&self, lo: usize, hi: usize) -> Vec<(usize, usize)> {
+        if self.display_projection_current() {
+            self.sections.data_clusters_for_display(lo, hi)
+        } else if self.rows.count == 0 {
+            Vec::new()
+        } else {
+            let lo = lo.min(self.rows.count - 1);
+            let hi = hi.min(self.rows.count - 1);
+            if lo <= hi { vec![(lo, hi)] } else { Vec::new() }
+        }
     }
 
     /// Data range covered by a painted display window.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the tests cover the single-band helper")
+    )]
     pub fn data_range_for_display(&self, lo: usize, hi: usize) -> Option<(usize, usize)> {
         if self.display_projection_current() {
             self.sections.data_range_for_display(lo, hi)
@@ -414,6 +561,33 @@ mod tests {
         view.order = 1;
         assert_eq!(view.order_label(), crate::library::DOWNLOADED_ORDER);
         assert_eq!(view.order_len(), 2);
+    }
+
+    #[test]
+    fn row_window_holds_a_second_disjoint_band() {
+        let mut window = RowWindow::default();
+        window.install_count(1, 100);
+        window.install_window(10, vec![row("ten", ""), row("eleven", "")]);
+        window.set_requested(10, 11);
+        window.install_extra_window(90, vec![row("ninety", "")]);
+        window.set_extra_requested(90, 90);
+        assert_eq!(window.row(10).map(|row| row.id.as_str()), Some("ten"));
+        assert_eq!(window.row(11).map(|row| row.id.as_str()), Some("eleven"));
+        assert_eq!(window.row(90).map(|row| row.id.as_str()), Some("ninety"));
+        assert!(window.row(50).is_none());
+        assert!(window.covers(90, 90));
+        assert_eq!(window.live_len(), 3);
+        assert_eq!(
+            window
+                .iter_live()
+                .map(|row| row.id.as_str())
+                .collect::<Vec<_>>(),
+            ["ten", "eleven", "ninety"]
+        );
+        window.invalidate();
+        assert!(!window.covers(90, 90));
+        window.install_count(2, 100);
+        assert!(window.extra.is_empty());
     }
 
     #[test]
@@ -632,41 +806,85 @@ impl PageState {
         }
     }
 
-    /// Display index of a track data index.
-    pub fn display_index_for_row(&self, data_idx: usize) -> usize {
-        if self.display_projection_current() {
-            self.sections.data_to_display(data_idx)
-        } else {
-            data_idx
-        }
-    }
-
-    /// Display index of the cursor row.
+    /// The cursor is already a painted-row index.
     pub fn display_cursor(&self) -> usize {
-        self.display_index_for_row(self.list.cursor)
-    }
-
-    /// Scroll target for a data cursor. At the head of a page whose first
-    /// painted row is a disc header, target the header itself so `Disc 1`
-    /// stays visible on first open and after `g g`.
-    pub fn display_scroll_target_for(&self, cursor: usize) -> usize {
-        if self.display_projection_current() {
-            self.sections.display_scroll_target(cursor)
-        } else {
-            cursor
-        }
+        self.list.cursor
     }
 
     pub fn display_scroll_target(&self) -> usize {
-        self.display_scroll_target_for(self.list.cursor)
+        if self.display_projection_current() {
+            self.sections.display_scroll_target(self.list.cursor)
+        } else {
+            self.list.cursor
+        }
+    }
+
+    /// The painted slot under the cursor.
+    pub fn cursor_slot(&self) -> Option<DisplaySlot<'_>> {
+        self.display_slot(self.list.cursor)
+    }
+
+    /// The data track under the cursor, `None` when a header is focused.
+    pub fn cursor_item(&self) -> Option<usize> {
+        match self.cursor_slot()? {
+            DisplaySlot::Item(data_idx) => Some(data_idx),
+            DisplaySlot::Header { .. } => None,
+        }
+    }
+
+    pub fn focused_slot(&self) -> Option<FocusedSlot> {
+        match self.cursor_slot()? {
+            DisplaySlot::Header { section, .. } => Some(FocusedSlot::Header(section.label.clone())),
+            DisplaySlot::Item(data_idx) => Some(FocusedSlot::Item(data_idx)),
+        }
+    }
+
+    pub fn focused_data_anchor(&self) -> Option<usize> {
+        match self.cursor_slot()? {
+            DisplaySlot::Header { section, .. } => Some(section.data_start),
+            DisplaySlot::Item(data_idx) => Some(data_idx),
+        }
+    }
+
+    pub fn restore_focused_slot(&mut self, slot: &FocusedSlot) {
+        let cursor = if self.display_projection_current() {
+            match slot {
+                FocusedSlot::Header(label) => {
+                    self.sections.header_display_for_label(label).unwrap_or(0)
+                }
+                FocusedSlot::Item(data_idx) => {
+                    self.sections.unfold_containing_data(*data_idx);
+                    self.sections.data_to_display(*data_idx)
+                }
+            }
+        } else {
+            match slot {
+                FocusedSlot::Header(_) => 0,
+                FocusedSlot::Item(data_idx) => *data_idx,
+            }
+        };
+        self.select_display(cursor);
+    }
+
+    pub fn apply_folds(&mut self, folded: &std::collections::HashSet<String>) {
+        if self.display_projection_current() {
+            self.sections.apply_folded_labels(folded);
+        }
+        self.select_display(self.list.cursor);
     }
 
     pub fn cover(&self, index: usize) -> Option<&Arc<CoverSource>> {
         self.covers.get(index).and_then(|cover| cover.as_ref())
     }
 
+    /// Select a painted row (disc headers included).
+    pub fn select_display(&mut self, index: usize) {
+        self.list.select(index, self.display_len());
+    }
+
+    /// Display-space selection alias kept for the list-state tests.
     pub fn select(&mut self, index: usize) {
-        self.list.select(index, self.rows.len());
+        self.select_display(index);
     }
 }
 
@@ -805,18 +1023,16 @@ mod page_tests {
         ]);
         assert_eq!(headers(&page), vec!["Disc 1", "Disc 2"]);
         assert_eq!(page.display_len(), 6);
-        assert_eq!(page.display_index_for_row(0), 1);
-        assert_eq!(page.display_index_for_row(3), 5);
-        assert_eq!(
-            page.display_slot(0)
-                .map(|slot| matches!(slot, DisplaySlot::Header(_))),
-            Some(true)
-        );
-        assert_eq!(
-            page.display_slot(3)
-                .map(|slot| matches!(slot, DisplaySlot::Header(_))),
-            Some(true)
-        );
+        assert_eq!(page.sections.data_to_display(0), 1);
+        assert_eq!(page.sections.data_to_display(3), 5);
+        assert!(matches!(
+            page.display_slot(0),
+            Some(DisplaySlot::Header { .. })
+        ));
+        assert!(matches!(
+            page.display_slot(3),
+            Some(DisplaySlot::Header { .. })
+        ));
     }
 
     #[test]
@@ -846,9 +1062,9 @@ mod page_tests {
         ]);
         assert_eq!(headers(&page), vec!["Disc 1", "Disc 2"]);
         assert_eq!(page.display_len(), 5);
-        assert_eq!(page.display_index_for_row(0), 1);
-        assert_eq!(page.display_index_for_row(1), 2);
-        assert_eq!(page.display_index_for_row(2), 4);
+        assert_eq!(page.sections.data_to_display(0), 1);
+        assert_eq!(page.sections.data_to_display(1), 2);
+        assert_eq!(page.sections.data_to_display(2), 4);
     }
 
     #[test]
@@ -871,10 +1087,10 @@ mod page_tests {
     }
 
     #[test]
-    fn display_scroll_target_keeps_a_leading_disc_header_visible() {
+    fn display_scroll_target_is_the_display_cursor() {
         let mut page = album_page(vec![song_row("a", Some(1)), song_row("b", Some(2))]);
         assert_eq!(page.display_scroll_target(), 0);
-        page.select(1);
+        page.select(3);
         assert_eq!(page.display_cursor(), 3);
         assert_eq!(page.display_scroll_target(), 3);
     }
@@ -898,11 +1114,11 @@ mod page_tests {
         assert_eq!(data_rows, vec![0, 1, 2, 3]);
         assert!(matches!(
             page.display_slot(0),
-            Some(DisplaySlot::Header(section)) if section.label == "Disc 1"
+            Some(DisplaySlot::Header { section, .. }) if section.label == "Disc 1"
         ));
         assert!(matches!(
             page.display_slot(3),
-            Some(DisplaySlot::Header(section)) if section.label == "Disc 2"
+            Some(DisplaySlot::Header { section, .. }) if section.label == "Disc 2"
         ));
     }
 
@@ -913,14 +1129,10 @@ mod page_tests {
             song_row("d2a", Some(2)),
             song_row("d2b", Some(2)),
         ]);
-        page.select(1);
-        assert_eq!(page.list.cursor, 1, "cursor stays a data index");
-        assert_eq!(
-            page.display_cursor(),
-            3,
-            "display index accounts for headers"
-        );
-        assert_eq!(page.rows[page.list.cursor].title, "d2a");
+        page.select(3);
+        assert_eq!(page.list.cursor, 3, "cursor is a display index");
+        assert_eq!(page.cursor_item(), Some(1));
+        assert_eq!(page.rows[page.cursor_item().unwrap()].title, "d2a");
     }
 
     #[test]
@@ -929,14 +1141,13 @@ mod page_tests {
         page.rows = vec![song_row("a", Some(1)), song_row("b", Some(2))];
         assert_eq!(page.display_len(), 2);
         assert_eq!(page.display_slot(1), Some(DisplaySlot::Item(1)));
-        assert_eq!(page.display_index_for_row(1), 1);
         page.select(1);
         assert_eq!(page.display_scroll_target(), 1);
         // A subsequent payload install repairs the projection.
         let header = page.header.clone();
         page.install_payload(header, page.rows.clone());
         assert_eq!(page.display_len(), 4);
-        assert_eq!(page.display_index_for_row(1), 3);
+        assert_eq!(page.sections.data_to_display(1), 3);
     }
 
     #[test]
@@ -961,15 +1172,86 @@ mod page_tests {
             ],
         );
         assert_eq!(view.display_len(), 6);
-        assert_eq!(view.display_index_for_row(2), 4);
+        assert_eq!(view.sections.data_to_display(2), 4);
+        view.select_display(1);
         assert_eq!(view.display_cursor(), 1);
+        assert_eq!(view.cursor_item(), Some(0));
         assert!(matches!(
             view.display_slot(3),
-            Some(DisplaySlot::Header(section)) if section.label == "B"
+            Some(DisplaySlot::Header { section, .. }) if section.label == "B"
         ));
-        assert_eq!(view.display_scroll_target_for(0), 0);
-        assert_eq!(view.display_scroll_target_for(2), 4);
         assert_eq!(view.data_range_for_display(3, 5), Some((2, 3)));
+    }
+
+    #[test]
+    fn folded_sections_keep_the_header_focusable() {
+        let mut page = album_page(vec![
+            song_row("d1a", Some(1)),
+            song_row("d1b", Some(1)),
+            song_row("d2a", Some(2)),
+        ]);
+        page.sections.toggle_fold(0);
+        page.select_display(0);
+        assert_eq!(page.display_len(), 3);
+        assert!(matches!(
+            page.cursor_slot(),
+            Some(DisplaySlot::Header { folded: true, .. })
+        ));
+        assert_eq!(page.cursor_item(), None);
+        assert_eq!(
+            page.focused_slot(),
+            Some(FocusedSlot::Header("Disc 1".into()))
+        );
+        // An item hidden by the fold maps back to its header.
+        assert_eq!(page.sections.data_to_display(1), 0);
+    }
+
+    #[test]
+    fn focused_slot_restore_unfolds_hidden_items() {
+        let mut page = album_page(vec![
+            song_row("d1", Some(1)),
+            song_row("d2a", Some(2)),
+            song_row("d2b", Some(2)),
+        ]);
+        page.sections.set_folded(1, true);
+        page.restore_focused_slot(&FocusedSlot::Item(1));
+        assert!(!page.sections.is_folded(1));
+        assert_eq!(page.cursor_item(), Some(1));
+        page.restore_focused_slot(&FocusedSlot::Header("Disc 2".into()));
+        assert_eq!(page.cursor_item(), None);
+        assert!(matches!(
+            page.cursor_slot(),
+            Some(DisplaySlot::Header { section, .. }) if section.label == "Disc 2"
+        ));
+    }
+
+    #[test]
+    fn view_apply_folds_clamps_the_display_cursor() {
+        let mut view = ViewState::default();
+        view.rows.install_count(1, 4);
+        view.sections = SectionIndex::new(
+            4,
+            vec![
+                crate::model::Section {
+                    label: "A".into(),
+                    kind: crate::model::SectionKind::Letter,
+                    data_start: 0,
+                    count: 2,
+                },
+                crate::model::Section {
+                    label: "B".into(),
+                    kind: crate::model::SectionKind::Letter,
+                    data_start: 2,
+                    count: 2,
+                },
+            ],
+        );
+        view.select_display(4);
+        view.apply_folds(&std::collections::HashSet::from(["A".to_string()]));
+        assert_eq!(view.display_len(), 4);
+        assert_eq!(view.list.cursor, 3);
+        assert_eq!(view.cursor_item(), Some(3));
+        assert_eq!(view.focused_data_anchor(), Some(3));
     }
 
     #[test]

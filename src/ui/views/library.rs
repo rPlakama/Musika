@@ -123,24 +123,68 @@ impl AppRoot {
                                 break;
                             };
                             let index = match display_slot {
-                                DisplaySlot::Header(section) => {
-                                    items.push(section_header_row(
+                                DisplaySlot::Header {
+                                    section_idx,
+                                    section,
+                                    folded,
+                                } => {
+                                    let selected = display_index == this.view.list.cursor;
+                                    let hovered = this.hovered_section == Some(display_index);
+                                    let hover_fill = row_hover_fill(
+                                        &this.library_hover_fill,
+                                        &this.clock,
                                         display_index,
+                                        selected,
+                                        hovered,
+                                    );
+                                    let header = section_header_row(SectionHeaderPaint {
+                                        section_idx,
                                         section,
+                                        folded,
+                                        selected,
+                                        hovered,
+                                        hover_fill,
                                         row_h,
-                                        SectionSurface::Library,
+                                        surface: SectionSurface::Library,
                                         fonts,
-                                    ));
+                                    });
+                                    items.push(
+                                        header
+                                            .on_hover(cx.listener(
+                                                move |this, hovered: &bool, _, cx| {
+                                                    target_row_hover_fill(
+                                                        &mut this.library_hover_fill,
+                                                        &this.clock,
+                                                        display_index,
+                                                        selected,
+                                                        *hovered,
+                                                    );
+                                                    if *hovered {
+                                                        this.hovered_section = Some(display_index);
+                                                    } else if this.hovered_section
+                                                        == Some(display_index)
+                                                    {
+                                                        this.hovered_section = None;
+                                                    }
+                                                    cx.notify();
+                                                },
+                                            ))
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.select_library_display(display_index);
+                                                this.toggle_library_fold(section_idx);
+                                                cx.notify();
+                                            })),
+                                    );
                                     continue;
                                 }
                                 DisplaySlot::Item(index) => index,
                             };
-                            let selected = index == this.view.list.cursor
+                            let selected = display_index == this.view.list.cursor
                                 || this
                                     .view
                                     .list
                                     .selection
-                                    .contains(this.view.list.cursor, index);
+                                    .contains(this.view.list.cursor, display_index);
                             let hovered = this.hovered_row == Some(index);
                             let Some(row) = this.view.rows.get(index) else {
                                 // RowWindow blank slot: a waving grey placeholder
@@ -213,7 +257,7 @@ impl AppRoot {
                                         cx.notify();
                                     }))
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.select(index);
+                                        this.select_library_display(display_index);
                                         cx.notify();
                                     }))
                                     .child(this.row_content(
@@ -353,19 +397,6 @@ impl AppRoot {
         }
         body.child(trailing).into_element()
     }
-}
-
-/// Convert a row's `0x00RRGGBB` palette/hover fill into an opaque `gpui::Rgba`.
-///
-/// Using `rgb(...)` rather than `gpui::rgba(...)` is essential because palette
-/// and `ColorBehavior` colors are stored as `0x00RRGGBB` `u32` values (not
-/// `0xRRGGBBAA`).
-pub(super) fn row_bg_color(selected: bool, hover_fill: u32) -> gpui::Rgba {
-    rgb(if selected {
-        palette::secondary_container()
-    } else {
-        hover_fill
-    })
 }
 
 #[cfg(test)]

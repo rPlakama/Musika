@@ -215,14 +215,55 @@ impl AppRoot {
                         break;
                     };
                     let index = match display_slot {
-                        DisplaySlot::Header(section) => {
-                            items.push(section_header_row(
+                        DisplaySlot::Header {
+                            section_idx,
+                            section,
+                            folded,
+                        } => {
+                            let selected = display_index == page.list.cursor;
+                            let hovered = this.hovered_section == Some(display_index);
+                            let hover_fill = row_hover_fill(
+                                &this.page_hover_fill,
+                                &this.clock,
                                 display_index,
+                                selected,
+                                hovered,
+                            );
+                            let header = section_header_row(SectionHeaderPaint {
+                                section_idx,
                                 section,
+                                folded,
+                                selected,
+                                hovered,
+                                hover_fill,
                                 row_h,
-                                SectionSurface::Page,
+                                surface: SectionSurface::Page,
                                 fonts,
-                            ));
+                            });
+                            items.push(
+                                header
+                                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                        target_row_hover_fill(
+                                            &mut this.page_hover_fill,
+                                            &this.clock,
+                                            display_index,
+                                            selected,
+                                            *hovered,
+                                        );
+                                        if *hovered {
+                                            this.hovered_section = Some(display_index);
+                                        } else if this.hovered_section == Some(display_index) {
+                                            this.hovered_section = None;
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.status_focus = None;
+                                        this.select_page_display(display_index);
+                                        this.toggle_page_fold(section_idx);
+                                        cx.notify();
+                                    })),
+                            );
                             continue;
                         }
                         DisplaySlot::Item(index) => index,
@@ -230,8 +271,11 @@ impl AppRoot {
                     let Some(row) = page.rows.get(index) else {
                         break;
                     };
-                    let selected = index == page.list.cursor
-                        || page.list.selection.contains(page.list.cursor, index);
+                    let selected = display_index == page.list.cursor
+                        || page
+                            .list
+                            .selection
+                            .contains(page.list.cursor, display_index);
                     let cover = page.cover(index);
                     let hovered = this.hovered_page == Some(index);
                     let hover_fill = row_hover_fill(
@@ -267,7 +311,7 @@ impl AppRoot {
                             .px_3()
                             .rounded_sm()
                             .cursor_pointer()
-                            .bg(super::library::row_bg_color(selected, hover_fill))
+                            .bg(row_bg_color(selected, hover_fill))
                             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                                 target_row_hover_fill(
                                     &mut this.page_hover_fill,
@@ -285,9 +329,7 @@ impl AppRoot {
                             }))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.status_focus = None;
-                                if let Some(page) = this.page.as_mut() {
-                                    page.select(index);
-                                }
+                                this.select_page_display(display_index);
                                 this.follow_page(true);
                                 this.activate_page_cursor();
                                 cx.notify();

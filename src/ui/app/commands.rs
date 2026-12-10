@@ -20,7 +20,7 @@ impl AppRoot {
                 if self.queue_open {
                     self.queue_list.selection.clear();
                     self.visual_mode = false;
-                    self.land_queue(self.player.index());
+                    self.land_queue_data(self.player.index());
                 }
             }
             ShuffleTarget::Album(Some(query)) => {
@@ -145,7 +145,7 @@ impl AppRoot {
     fn current_song_id(&self) -> Option<String> {
         self.page
             .as_ref()
-            .and_then(|page| page.rows.get(page.list.cursor))
+            .and_then(|page| page.cursor_item().and_then(|index| page.rows.get(index)))
             .filter(|row| row.kind == state::RowKind::Song)
             .map(|row| row.song_id.clone())
             .filter(|id| !id.is_empty())
@@ -162,8 +162,8 @@ impl AppRoot {
             })
             .or_else(|| {
                 self.view
-                    .rows
-                    .row(self.view.list.cursor)
+                    .cursor_item()
+                    .and_then(|index| self.view.rows.row(index))
                     .filter(|row| row.kind == state::RowKind::Song)
                     .map(|row| row.song_id.clone())
                     .filter(|id| !id.is_empty())

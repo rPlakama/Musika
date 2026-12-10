@@ -16,17 +16,27 @@ impl AppRoot {
                 }
             }
             LineSurface::Queue => {
-                self.queue_list.cursor = hit.row.min(self.player.len().saturating_sub(1));
+                let mut sections = self.queue_sections();
+                sections.unfold_containing_data(hit.row);
+                let display = sections.data_to_display(hit.row);
+                self.queue_folds = sections.folded_labels();
+                self.select_queue_display(display);
                 self.follow_queue(true);
             }
             LineSurface::Page => {
                 if let Some(page) = self.page.as_mut() {
-                    page.select(hit.row);
+                    page.sections.unfold_containing_data(hit.row);
+                    let display = page.sections.data_to_display(hit.row);
+                    page.select_display(display);
                 }
+                self.remember_page_folds();
                 self.follow_page(true);
             }
             LineSurface::Library => {
-                self.select(hit.row);
+                self.view.sections.unfold_containing_data(hit.row);
+                let display = self.view.sections.data_to_display(hit.row);
+                self.remember_library_folds();
+                self.select_library_display(display);
             }
             LineSurface::Lyrics => {
                 self.lyrics_window_start = hit.row.saturating_sub(2);
@@ -202,7 +212,7 @@ impl AppRoot {
 
         if self.queue_open {
             let queue = self.player.queue_snapshot();
-            let sections = SectionIndex::queue(queue.len(), self.player.index());
+            let sections = self.queue_sections();
             let range = self
                 .queue_scroll_modal
                 .visible_range(sections.display_len());
@@ -399,21 +409,13 @@ impl AppRoot {
                 });
             }
         } else {
-            for index in self.view.rows.live_start
-                ..self
-                    .view
-                    .rows
-                    .live_start
-                    .saturating_add(self.view.rows.live.len())
-            {
-                if let Some(row) = self.view.rows.row(index) {
-                    rows.push(ContextRow {
-                        kind: kind_name(row.kind),
-                        id: row.id.clone(),
-                        title: row.title.clone(),
-                        subtitle: row.subtitle.clone(),
-                    });
-                }
+            for row in self.view.rows.iter_live() {
+                rows.push(ContextRow {
+                    kind: kind_name(row.kind),
+                    id: row.id.clone(),
+                    title: row.title.clone(),
+                    subtitle: row.subtitle.clone(),
+                });
             }
         }
         SuggestionContext { current, rows }

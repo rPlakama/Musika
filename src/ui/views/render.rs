@@ -6,6 +6,7 @@ impl Render for AppRoot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let frame_started = std::time::Instant::now();
         self.frames = self.frames.wrapping_add(1);
+        self.sync_queue_cursor();
         let viewport = window.viewport_size();
         let viewport_w = f32::from(viewport.width);
         let viewport_h = f32::from(viewport.height);
@@ -120,7 +121,7 @@ impl Render for AppRoot {
         if playback_index != self.last_player_index {
             self.last_player_index = playback_index;
             if self.queue_open {
-                self.land_queue(playback_index);
+                self.land_queue_data(playback_index);
             }
         }
         self.refresh_lyrics_emphasis();

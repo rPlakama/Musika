@@ -1,25 +1,40 @@
 //! Shared section projection for every list surface.
 //!
-//! A list can paint non-selectable headers between groups of data rows. The
+//! A list can paint section headers between groups of data rows. The
 //! projection is kept as a compact span table (`G` sections, not one entry per
 //! row) so a virtualized library with 100k rows never materializes a display
-//! vector. `data_idx` remains the only cursor/selection/playback coordinate;
-//! `display_idx` only ever names a painted row (header or item).
+//! vector. Sections can be folded: their items disappear from the painted
+//! list while the header stays, and the projection recomputes its offsets in
+//! `O(G)`.
+//!
+//! The cursor/selection of a sectioned surface live in display space
+//! (`0..display_len`), because headers are focusable rows. Data/playback
+//! coordinates stay in data space and are reached through
+//! [`SectionIndex::display_to_slot`].
+
+use std::collections::HashSet;
 
 use crate::model::{Section, SectionKind};
 
-/// One section together with the display index of its header.
+/// One section together with its precomputed display offsets.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IndexedSection {
     pub section: Section,
     pub header_display: usize,
+    pub folded: bool,
+    /// Number of hidden data rows in all earlier folded sections.
+    pub hidden_before: usize,
 }
 
 /// One painted row of a sectioned list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DisplaySlot<'a> {
-    /// A non-selectable section header.
-    Header(&'a Section),
+    /// A focusable section header.
+    Header {
+        section_idx: usize,
+        section: &'a Section,
+        folded: bool,
+    },
     /// A real data row, by its data index.
     Item(usize),
 }
@@ -28,18 +43,20 @@ pub enum DisplaySlot<'a> {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SectionIndex {
     data_len: usize,
+    total_hidden: usize,
     entries: Vec<IndexedSection>,
 }
 
 impl SectionIndex {
     /// Build a projection from a section list. Malformed/stale lists (a zero
-    /// count, non-increasing starts, or a span past `data_len`) fall back to
-    /// no sections at all: the surface then paints the data rows one-to-one
-    /// instead of showing headers that disagree with the rows.
+    /// count, non-increasing/overlapping starts, or a span past `data_len`)
+    /// fall back to no sections at all: the surface then paints the data rows
+    /// one-to-one instead of showing headers that disagree with the rows.
     pub fn new(data_len: usize, sections: Vec<Section>) -> Self {
         if sections.is_empty() {
             return Self {
                 data_len,
+                total_hidden: 0,
                 entries: Vec::new(),
             };
         }
@@ -75,35 +92,87 @@ impl SectionIndex {
         if !valid {
             return Self {
                 data_len,
+                total_hidden: 0,
                 entries: Vec::new(),
             };
         }
         let entries = sections
             .into_iter()
-            .enumerate()
-            .map(|(index, section)| IndexedSection {
-                header_display: section.data_start + index,
+            .map(|section| IndexedSection {
                 section,
+                header_display: 0,
+                folded: false,
+                hidden_before: 0,
             })
             .collect();
-        Self { data_len, entries }
+        let mut index = Self {
+            data_len,
+            total_hidden: 0,
+            entries,
+        };
+        index.recompute_offsets();
+        index
+    }
+
+    /// Recompute every header position and hidden-row prefix in `O(G)`.
+    fn recompute_offsets(&mut self) {
+        let mut hidden = 0usize;
+        for (index, entry) in self.entries.iter_mut().enumerate() {
+            entry.hidden_before = hidden;
+            entry.header_display = entry
+                .section
+                .data_start
+                .saturating_sub(hidden)
+                .saturating_add(index);
+            if entry.folded {
+                hidden = hidden.saturating_add(entry.section.count);
+            }
+        }
+        self.total_hidden = hidden;
     }
 
     pub fn data_len(&self) -> usize {
         self.data_len
     }
 
-    /// Number of rows `uniform_list` paints (items plus headers).
+    /// Number of rows `uniform_list` paints (visible items plus headers).
     pub fn display_len(&self) -> usize {
-        self.data_len + self.entries.len()
+        self.data_len
+            .saturating_sub(self.total_hidden)
+            .saturating_add(self.entries.len())
     }
 
-    /// Data index → display index.
+    /// Number of sections in the projection.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "fold API used by tests and future keybindings")
+    )]
+    pub fn section_count(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Data index → display index. A hidden item maps to its folded header so
+    /// callers that only need a visible anchor (scroll memory, reveal) land on
+    /// the fold instead of a row that is not painted.
     pub fn data_to_display(&self, data_idx: usize) -> usize {
-        data_idx
-            + self
-                .entries
-                .partition_point(|entry| entry.section.data_start <= data_idx)
+        if self.data_len == 0 {
+            return 0;
+        }
+        let data_idx = data_idx.min(self.data_len - 1);
+        let p = self
+            .entries
+            .partition_point(|entry| entry.section.data_start <= data_idx);
+        if p == 0 {
+            return data_idx;
+        }
+        let entry = &self.entries[p - 1];
+        let section_end = entry.section.data_start.saturating_add(entry.section.count);
+        if entry.folded && data_idx < section_end {
+            return entry.header_display;
+        }
+        let hidden_so_far =
+            entry.hidden_before + if entry.folded { entry.section.count } else { 0 };
+        data_idx.saturating_sub(hidden_so_far).saturating_add(p)
     }
 
     /// Display index → painted slot, `None` past the end.
@@ -119,50 +188,288 @@ impl SectionIndex {
         }
         let entry = &self.entries[p - 1];
         if display_idx == entry.header_display {
-            Some(DisplaySlot::Header(&entry.section))
-        } else {
-            Some(DisplaySlot::Item(display_idx - p))
+            return Some(DisplaySlot::Header {
+                section_idx: p - 1,
+                section: &entry.section,
+                folded: entry.folded,
+            });
+        }
+        let hidden_so_far =
+            entry.hidden_before + if entry.folded { entry.section.count } else { 0 };
+        Some(DisplaySlot::Item(
+            display_idx.saturating_sub(p).saturating_add(hidden_so_far),
+        ))
+    }
+
+    /// First data index painted at or after `display_idx`; folded headers are
+    /// skipped. Used to keep window fetches tied to visible items.
+    fn first_data_at_or_after(&self, display_idx: usize) -> Option<usize> {
+        let mut index = display_idx;
+        while index < self.display_len() {
+            match self.display_to_slot(index)? {
+                DisplaySlot::Item(data_idx) => return Some(data_idx),
+                DisplaySlot::Header {
+                    section, folded, ..
+                } => {
+                    if !folded {
+                        return Some(section.data_start);
+                    }
+                }
+            }
+            index += 1;
+        }
+        None
+    }
+
+    /// Last data index painted at or before `display_idx`; folded headers are
+    /// skipped.
+    fn last_data_at_or_before(&self, display_idx: usize) -> Option<usize> {
+        let mut index = display_idx.min(self.display_len().checked_sub(1)?);
+        loop {
+            match self.display_to_slot(index)? {
+                DisplaySlot::Item(data_idx) => return Some(data_idx),
+                DisplaySlot::Header {
+                    section, folded, ..
+                } => {
+                    if !folded {
+                        return section.data_start.checked_sub(1);
+                    }
+                }
+            }
+            if index == 0 {
+                return None;
+            }
+            index -= 1;
         }
     }
 
     /// Data range covered by the painted display window `disp_lo..=disp_hi`.
-    /// Header-only windows return `None` when they have no item before them.
+    /// Folded headers are skipped; a window made only of folded headers
+    /// returns `None` (nothing to fetch). The window reader uses
+    /// [`Self::data_clusters_for_display`] when a fold can split the window.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "kept for the tests and single-band callers")
+    )]
     pub fn data_range_for_display(&self, disp_lo: usize, disp_hi: usize) -> Option<(usize, usize)> {
         if self.data_len == 0 {
             return None;
         }
-        let lo = match self.display_to_slot(disp_lo)? {
-            DisplaySlot::Header(section) => section.data_start,
-            DisplaySlot::Item(data_idx) => data_idx,
-        };
-        let hi = match self.display_to_slot(disp_hi.min(self.display_len() - 1))? {
-            DisplaySlot::Header(section) => section.data_start.checked_sub(1)?,
-            DisplaySlot::Item(data_idx) => data_idx,
-        };
-        let lo = lo.min(self.data_len - 1);
-        let hi = hi.min(self.data_len - 1);
+        let display_len = self.display_len();
+        if display_len == 0 || disp_lo >= display_len {
+            return None;
+        }
+        let hi = disp_hi.min(display_len - 1);
+        if disp_lo > hi {
+            return None;
+        }
+        let lo = self.first_data_at_or_after(disp_lo)?;
+        let hi = self.last_data_at_or_before(hi)?;
         (lo <= hi).then_some((lo, hi))
     }
 
-    /// Scroll target for a data cursor. At the head of a sectioned list the
-    /// leading header is kept visible instead of centering the first item
-    /// below it.
-    pub fn display_scroll_target(&self, cursor: usize) -> usize {
-        if cursor == 0
-            && let Some(DisplaySlot::Header(_)) = self.display_to_slot(0)
-        {
-            return 0;
+    /// Contiguous data clusters painted by the display window. A folded
+    /// section splits the window into separate clusters (its hidden items are
+    /// not painted), so the window reader can fetch each visible cluster
+    /// independently instead of one huge raw span.
+    pub fn data_clusters_for_display(&self, disp_lo: usize, disp_hi: usize) -> Vec<(usize, usize)> {
+        let display_len = self.display_len();
+        if display_len == 0 {
+            return Vec::new();
         }
-        self.data_to_display(cursor)
+        let lo = disp_lo.min(display_len - 1);
+        let hi = disp_hi.min(display_len - 1);
+        if lo > hi {
+            return Vec::new();
+        }
+        let mut clusters: Vec<(usize, usize)> = Vec::new();
+        let mut current: Option<(usize, usize)> = None;
+        for display_idx in lo..=hi {
+            match self.display_to_slot(display_idx) {
+                Some(DisplaySlot::Item(data_idx)) => {
+                    push_cluster(&mut clusters, &mut current, data_idx, data_idx);
+                }
+                Some(DisplaySlot::Header {
+                    section, folded, ..
+                }) => {
+                    if folded {
+                        if let Some(cluster) = current.take() {
+                            clusters.push(cluster);
+                        }
+                    } else {
+                        // The header itself has no data; following items extend
+                        // the cluster only when they are painted in the window.
+                        push_cluster(
+                            &mut clusters,
+                            &mut current,
+                            section.data_start,
+                            section.data_start,
+                        );
+                    }
+                }
+                None => break,
+            }
+        }
+        if let Some(cluster) = current {
+            clusters.push(cluster);
+        }
+        clusters
+    }
+
+    /// Scroll target for a display-space cursor. The cursor is already the
+    /// painted row, so the target is the cursor itself (clamped).
+    pub fn display_scroll_target(&self, cursor: usize) -> usize {
+        if self.display_len() == 0 {
+            0
+        } else {
+            cursor.min(self.display_len() - 1)
+        }
     }
 
     /// The sections in painted order.
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "consumed by the library and queue segments")
+        expect(dead_code, reason = "fold API used by tests and future keybindings")
     )]
     pub fn iter(&self) -> impl Iterator<Item = &Section> {
         self.entries.iter().map(|entry| &entry.section)
+    }
+
+    pub fn section(&self, section_idx: usize) -> Option<&Section> {
+        self.entries.get(section_idx).map(|entry| &entry.section)
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "fold API used by tests and future keybindings")
+    )]
+    pub fn is_folded(&self, section_idx: usize) -> bool {
+        self.entries
+            .get(section_idx)
+            .is_some_and(|entry| entry.folded)
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "fold API used by tests and future keybindings")
+    )]
+    pub fn any_folded(&self) -> bool {
+        self.entries.iter().any(|entry| entry.folded)
+    }
+
+    /// Toggle one section's fold state. Returns true when the index exists.
+    pub fn toggle_fold(&mut self, section_idx: usize) -> bool {
+        let Some(entry) = self.entries.get_mut(section_idx) else {
+            return false;
+        };
+        entry.folded = !entry.folded;
+        self.recompute_offsets();
+        true
+    }
+
+    /// Set one section's fold state. Returns true when the state changed.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "fold API used by tests and the optional keybindings"
+        )
+    )]
+    pub fn set_folded(&mut self, section_idx: usize, folded: bool) -> bool {
+        let Some(entry) = self.entries.get_mut(section_idx) else {
+            return false;
+        };
+        if entry.folded == folded {
+            return false;
+        }
+        entry.folded = folded;
+        self.recompute_offsets();
+        true
+    }
+
+    /// Unfold the section that contains `data_idx`. Returns true when a folded
+    /// section was opened; already-unfolded/unsectioned rows are a no-op.
+    pub fn unfold_containing_data(&mut self, data_idx: usize) -> bool {
+        let Some(entry) = self.entries.iter_mut().find(|entry| {
+            data_idx >= entry.section.data_start
+                && data_idx < entry.section.data_start.saturating_add(entry.section.count)
+        }) else {
+            return false;
+        };
+        if !entry.folded {
+            return false;
+        }
+        entry.folded = false;
+        self.recompute_offsets();
+        true
+    }
+
+    /// Fold/unfold every section at once. Returns true when anything changed.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "fold API used by tests and the optional keybindings"
+        )
+    )]
+    pub fn set_all_folded(&mut self, folded: bool) -> bool {
+        let mut changed = false;
+        for entry in &mut self.entries {
+            if entry.folded != folded {
+                entry.folded = folded;
+                changed = true;
+            }
+        }
+        if changed {
+            self.recompute_offsets();
+        }
+        changed
+    }
+
+    /// Apply a persisted label set (session fold memory). Returns true when a
+    /// section's state changed.
+    pub fn apply_folded_labels(&mut self, folded: &HashSet<String>) -> bool {
+        let mut changed = false;
+        for entry in &mut self.entries {
+            let wanted = folded.contains(&entry.section.label);
+            if entry.folded != wanted {
+                entry.folded = wanted;
+                changed = true;
+            }
+        }
+        if changed {
+            self.recompute_offsets();
+        }
+        changed
+    }
+
+    pub fn folded_labels(&self) -> HashSet<String> {
+        self.entries
+            .iter()
+            .filter(|entry| entry.folded)
+            .map(|entry| entry.section.label.clone())
+            .collect()
+    }
+
+    /// Display index of the first section with this label.
+    pub fn header_display_for_label(&self, label: &str) -> Option<usize> {
+        self.entries
+            .iter()
+            .find(|entry| entry.section.label == label)
+            .map(|entry| entry.header_display)
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "fold API used by tests and the optional keybindings"
+        )
+    )]
+    pub fn section_index_for_label(&self, label: &str) -> Option<usize> {
+        self.entries
+            .iter()
+            .position(|entry| entry.section.label == label)
     }
 
     /// `Played` / `Now Playing` / `Up Next` projection for the queue drawer.
@@ -199,6 +506,27 @@ impl SectionIndex {
     }
 }
 
+fn push_cluster(
+    clusters: &mut Vec<(usize, usize)>,
+    current: &mut Option<(usize, usize)>,
+    lo: usize,
+    hi: usize,
+) {
+    if lo > hi {
+        return;
+    }
+    match *current {
+        Some((start, end)) if lo <= end.saturating_add(1) => {
+            *current = Some((start, end.max(hi)));
+        }
+        Some((start, end)) => {
+            clusters.push((start, end));
+            *current = Some((lo, hi));
+        }
+        None => *current = Some((lo, hi)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -216,6 +544,14 @@ mod tests {
         index.iter().map(|section| section.label.as_str()).collect()
     }
 
+    fn header(section_idx: usize, section: &Section, folded: bool) -> DisplaySlot<'_> {
+        DisplaySlot::Header {
+            section_idx,
+            section,
+            folded,
+        }
+    }
+
     #[test]
     fn empty_index_is_the_identity() {
         let index = SectionIndex::new(0, Vec::new());
@@ -224,6 +560,7 @@ mod tests {
         assert_eq!(index.display_to_slot(0), None);
         assert_eq!(index.data_range_for_display(0, 0), None);
         assert_eq!(index.display_scroll_target(0), 0);
+        assert_eq!(index.section_count(), 0);
     }
 
     #[test]
@@ -235,15 +572,17 @@ mod tests {
         assert_eq!(index.data_to_display(2), 4);
         assert_eq!(index.data_to_display(5), 7);
         assert_eq!(labels(&index), vec!["A", "B"]);
+        let a = section("A", 0, 2);
+        let b = section("B", 2, 4);
         assert_eq!(
             (0..index.display_len())
                 .map(|display| index.display_to_slot(display))
                 .collect::<Vec<_>>(),
             vec![
-                Some(DisplaySlot::Header(&section("A", 0, 2))),
+                Some(header(0, &a, false)),
                 Some(DisplaySlot::Item(0)),
                 Some(DisplaySlot::Item(1)),
-                Some(DisplaySlot::Header(&section("B", 2, 4))),
+                Some(header(1, &b, false)),
                 Some(DisplaySlot::Item(2)),
                 Some(DisplaySlot::Item(3)),
                 Some(DisplaySlot::Item(4)),
@@ -259,10 +598,8 @@ mod tests {
         assert_eq!(index.display_len(), 6);
         assert_eq!(index.display_to_slot(0), Some(DisplaySlot::Item(0)));
         assert_eq!(index.display_to_slot(1), Some(DisplaySlot::Item(1)));
-        assert_eq!(
-            index.display_to_slot(2),
-            Some(DisplaySlot::Header(&section("A", 2, 2)))
-        );
+        let a = section("A", 2, 2);
+        assert_eq!(index.display_to_slot(2), Some(header(0, &a, false)));
         assert_eq!(index.display_to_slot(3), Some(DisplaySlot::Item(2)));
         assert_eq!(index.display_to_slot(4), Some(DisplaySlot::Item(3)));
         assert_eq!(index.display_to_slot(5), Some(DisplaySlot::Item(4)));
@@ -285,10 +622,8 @@ mod tests {
             );
         }
         assert_eq!(index.display_to_slot(3), Some(DisplaySlot::Item(2)));
-        assert_eq!(
-            index.display_to_slot(6),
-            Some(DisplaySlot::Header(&section("B", 5, 2)))
-        );
+        let b = section("B", 5, 2);
+        assert_eq!(index.display_to_slot(6), Some(header(1, &b, false)));
     }
 
     #[test]
@@ -308,26 +643,164 @@ mod tests {
     }
 
     #[test]
-    fn data_range_for_display_maps_headers_and_items() {
-        let index = SectionIndex::new(6, vec![section("A", 0, 2), section("B", 2, 4)]);
+    fn folding_hides_items_and_keeps_headers_focusable() {
+        let mut index = SectionIndex::new(6, vec![section("A", 0, 2), section("B", 2, 4)]);
+        assert!(index.toggle_fold(0));
+        assert_eq!(index.display_len(), 6);
+        let a = section("A", 0, 2);
+        let b = section("B", 2, 4);
+        assert_eq!(
+            (0..index.display_len())
+                .map(|display| index.display_to_slot(display))
+                .collect::<Vec<_>>(),
+            vec![
+                Some(header(0, &a, true)),
+                Some(header(1, &b, false)),
+                Some(DisplaySlot::Item(2)),
+                Some(DisplaySlot::Item(3)),
+                Some(DisplaySlot::Item(4)),
+                Some(DisplaySlot::Item(5)),
+            ]
+        );
+        // Hidden items map back to their folded header.
+        assert_eq!(index.data_to_display(0), 0);
+        assert_eq!(index.data_to_display(1), 0);
+        assert_eq!(index.data_to_display(2), 2);
+        // A window made only of the folded header has no items to fetch.
         assert_eq!(index.data_range_for_display(0, 0), None);
-        assert_eq!(index.data_range_for_display(0, 2), Some((0, 1)));
-        assert_eq!(index.data_range_for_display(3, 5), Some((2, 3)));
-        // A window ending on a header stops at the item before it.
-        assert_eq!(index.data_range_for_display(2, 3), Some((1, 1)));
-        assert_eq!(index.data_range_for_display(3, 3), None);
+        assert_eq!(index.data_range_for_display(0, 2), Some((2, 2)));
+        // Unfold restores the original projection.
+        assert!(index.toggle_fold(0));
+        assert_eq!(index.display_len(), 8);
+        assert_eq!(index.data_to_display(1), 2);
+    }
+
+    #[test]
+    fn folding_middle_and_last_sections_shifts_later_offsets() {
+        let mut index = SectionIndex::new(
+            9,
+            vec![section("A", 0, 3), section("B", 3, 3), section("C", 6, 3)],
+        );
+        assert!(index.toggle_fold(1));
+        let a = section("A", 0, 3);
+        let b = section("B", 3, 3);
+        let c = section("C", 6, 3);
+        assert_eq!(index.display_len(), 9);
+        assert_eq!(
+            (0..index.display_len())
+                .map(|display| index.display_to_slot(display))
+                .collect::<Vec<_>>(),
+            vec![
+                Some(header(0, &a, false)),
+                Some(DisplaySlot::Item(0)),
+                Some(DisplaySlot::Item(1)),
+                Some(DisplaySlot::Item(2)),
+                Some(header(1, &b, true)),
+                Some(header(2, &c, false)),
+                Some(DisplaySlot::Item(6)),
+                Some(DisplaySlot::Item(7)),
+                Some(DisplaySlot::Item(8)),
+            ]
+        );
+        assert_eq!(index.data_to_display(4), 4);
+        assert_eq!(index.data_to_display(6), 6);
+        assert_eq!(index.data_range_for_display(4, 4), None);
+        assert_eq!(index.data_range_for_display(4, 6), Some((6, 6)));
+
+        assert!(index.toggle_fold(2));
+        assert_eq!(index.display_len(), 6);
+        assert_eq!(index.data_range_for_display(0, 5), Some((0, 2)));
+    }
+
+    #[test]
+    fn folding_all_sections_leaves_only_headers() {
+        let mut index = SectionIndex::new(
+            9,
+            vec![section("A", 0, 3), section("B", 3, 3), section("C", 6, 3)],
+        );
+        assert!(index.set_all_folded(true));
+        assert_eq!(index.display_len(), 3);
+        assert!(index.any_folded());
+        for display in 0..3 {
+            assert!(matches!(
+                index.display_to_slot(display),
+                Some(DisplaySlot::Header { folded: true, .. })
+            ));
+        }
+        assert_eq!(index.data_range_for_display(0, 2), None);
+        assert!(index.set_all_folded(false));
+        assert_eq!(index.display_len(), 12);
+    }
+
+    #[test]
+    fn unfold_containing_data_only_opens_the_owning_section() {
+        let mut index = SectionIndex::new(6, vec![section("A", 0, 2), section("B", 2, 4)]);
+        index.set_folded(0, true);
+        index.set_folded(1, true);
+        assert!(index.unfold_containing_data(3));
+        assert!(!index.is_folded(1));
+        assert!(index.is_folded(0));
+        assert!(!index.unfold_containing_data(3));
+        assert!(!index.unfold_containing_data(99));
+        assert!(index.unfold_containing_data(1));
+        assert!(!index.any_folded());
+    }
+
+    #[test]
+    fn folded_label_round_trip_and_header_lookup() {
+        let mut index = SectionIndex::new(6, vec![section("A", 0, 2), section("B", 2, 4)]);
+        index.set_folded(1, true);
+        let labels = index.folded_labels();
+        assert_eq!(labels, HashSet::from(["B".to_string()]));
+        assert_eq!(index.header_display_for_label("B"), Some(3));
+        assert_eq!(index.header_display_for_label("nope"), None);
+        assert_eq!(index.section_index_for_label("B"), Some(1));
+
+        let mut fresh = SectionIndex::new(6, vec![section("A", 0, 2), section("B", 2, 4)]);
+        assert!(fresh.apply_folded_labels(&labels));
+        assert!(fresh.is_folded(1));
+        assert!(!fresh.apply_folded_labels(&labels));
+    }
+
+    #[test]
+    fn data_range_skips_folded_endpoints_and_spans_visible_items() {
+        let mut index = SectionIndex::new(
+            9,
+            vec![section("A", 0, 3), section("B", 3, 3), section("C", 6, 3)],
+        );
+        index.set_folded(1, true);
+        // A window from the folded B header to C's first item.
+        assert_eq!(index.data_range_for_display(4, 6), Some((6, 6)));
+        // A window ending on a folded header returns the last visible item.
+        assert_eq!(index.data_range_for_display(0, 4), Some((0, 2)));
+        // A window entirely past the end.
         assert_eq!(index.data_range_for_display(99, 99), None);
     }
 
     #[test]
-    fn scroll_target_keeps_a_leading_header_visible() {
+    fn display_clusters_split_at_a_folded_section() {
+        let mut index = SectionIndex::new(
+            9,
+            vec![section("A", 0, 3), section("B", 3, 3), section("C", 6, 3)],
+        );
+        index.set_folded(1, true);
+        // hA0 i0=1 i1=2 i2=3 hB4 hC5 i6=6 i7=7 i8=8
+        assert_eq!(index.data_clusters_for_display(0, 8), vec![(0, 2), (6, 8)]);
+        // A window that only paints the folded header has no data to fetch.
+        assert!(index.data_clusters_for_display(4, 4).is_empty());
+        // An unfolded header alone contributes only its first item, not the
+        // whole section (the window may end on the header).
+        assert_eq!(index.data_clusters_for_display(5, 5), vec![(6, 6)]);
+        assert_eq!(index.data_clusters_for_display(5, 6), vec![(6, 6)]);
+    }
+
+    #[test]
+    fn scroll_target_is_the_display_cursor() {
         let index = SectionIndex::new(4, vec![section("A", 0, 4)]);
         assert_eq!(index.display_scroll_target(0), 0);
-        assert_eq!(index.display_scroll_target(1), 2);
-        // No leading header: the cursor row itself is the target.
-        let index = SectionIndex::new(4, Vec::new());
-        assert_eq!(index.display_scroll_target(0), 0);
-        assert_eq!(index.display_scroll_target(3), 3);
+        assert_eq!(index.display_scroll_target(2), 2);
+        assert_eq!(index.display_scroll_target(99), 4);
+        assert_eq!(SectionIndex::default().display_scroll_target(9), 0);
     }
 
     #[test]

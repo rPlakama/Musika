@@ -225,8 +225,8 @@ pub fn follow_rows(
 }
 
 /// Land the scroll modal on a display target and clamp the shared cursor to
-/// the data length. Returns the landed data cursor; the display target is
-/// computed by the caller from its [`SectionIndex`].
+/// the display length. Returns the landed display cursor; the caller computes
+/// the display target from its [`SectionIndex`].
 pub fn land_rows(
     list: &mut ListState,
     scroll: &mut scroll_modal::ScrollModal,
@@ -246,6 +246,16 @@ pub enum FocusedSlot {
     Header(String),
     /// A data row, by its data index.
     Item(usize),
+}
+
+impl FocusedSlot {
+    /// The logical slot painted at `display_idx` by this projection.
+    pub fn at(sections: &SectionIndex, display_idx: usize) -> Option<Self> {
+        match sections.display_to_slot(display_idx)? {
+            DisplaySlot::Header { section, .. } => Some(Self::Header(section.label.clone())),
+            DisplaySlot::Item(data_idx) => Some(Self::Item(data_idx)),
+        }
+    }
 }
 
 /// The data row a painted slot anchors to. Headers (folded or not) anchor on
@@ -365,7 +375,7 @@ impl ViewState {
         self.list.select(index, self.display_len());
     }
 
-    /// Display-space selection alias kept for the list-state tests.
+    /// Display-space selection alias; the navigation surface helpers call it.
     pub fn select(&mut self, index: usize) {
         self.select_display(index);
     }
@@ -422,9 +432,11 @@ impl ViewState {
     }
 
     pub fn focused_slot(&self) -> Option<FocusedSlot> {
-        match self.cursor_slot()? {
-            DisplaySlot::Header { section, .. } => Some(FocusedSlot::Header(section.label.clone())),
-            DisplaySlot::Item(data_idx) => Some(FocusedSlot::Item(data_idx)),
+        if self.display_projection_current() {
+            FocusedSlot::at(&self.sections, self.list.cursor)
+        } else {
+            self.cursor_slot()?;
+            Some(FocusedSlot::Item(self.list.cursor))
         }
     }
 
@@ -518,7 +530,7 @@ impl ViewState {
     /// Data range covered by a painted display window.
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "the tests cover the single-band helper")
+        expect(dead_code, reason = "only the list-state tests exercise this helper")
     )]
     pub fn data_range_for_display(&self, lo: usize, hi: usize) -> Option<(usize, usize)> {
         if self.display_projection_current() {
@@ -678,6 +690,13 @@ mod tests {
                 .map(|row| row.id.as_str())
                 .collect::<Vec<_>>(),
             ["ten", "eleven", "ninety"]
+        );
+        for row in window.iter_live_mut() {
+            row.starred = true;
+        }
+        assert!(
+            window.iter_live().all(|row| row.starred),
+            "patch passes visit every live band"
         );
         assert!(
             !window.install_band(first, 10, vec![row("late", "")]),
@@ -868,11 +887,6 @@ mod tests {
     }
 }
 
-/// The effective disc a row belongs to: an untagged/zero disc is Disc 1.
-fn effective_disc(row: &Row) -> i32 {
-    row.disc_number.filter(|&disc| disc > 0).unwrap_or(1)
-}
-
 /// Build the page section projection. Only multi-disc album pages synthesize
 /// `Disc N` headers; every other page has no sections and paints its tracks
 /// one-to-one.
@@ -887,7 +901,7 @@ fn build_album_sections(kind: PageKind, rows: &[Row]) -> Vec<Section> {
     let mut distinct = std::collections::BTreeSet::new();
     let mut max_disc = 0;
     for row in rows {
-        let disc = effective_disc(row);
+        let disc = crate::sections::effective_disc(row.disc_number);
         distinct.insert(disc);
         max_disc = max_disc.max(disc);
     }
@@ -897,7 +911,7 @@ fn build_album_sections(kind: PageKind, rows: &[Row]) -> Vec<Section> {
     let mut sections: Vec<Section> = Vec::new();
     let mut current_disc = None;
     for (index, row) in rows.iter().enumerate() {
-        let disc = effective_disc(row);
+        let disc = crate::sections::effective_disc(row.disc_number);
         if current_disc != Some(disc) {
             sections.push(Section {
                 label: format!("Disc {disc}"),
@@ -919,7 +933,7 @@ pub struct PageState {
     pub header: PageHeader,
     pub rows: Vec<Row>,
     /// Section projection painted by `uniform_list` (possibly with `Disc N`
-    /// separators); `list.cursor` never indexes this projection.
+    /// separators); `list.cursor` is a display index into it.
     pub sections: SectionIndex,
     pub list: ListState,
     pub loading: bool,
@@ -1073,9 +1087,11 @@ impl PageState {
     }
 
     pub fn focused_slot(&self) -> Option<FocusedSlot> {
-        match self.cursor_slot()? {
-            DisplaySlot::Header { section, .. } => Some(FocusedSlot::Header(section.label.clone())),
-            DisplaySlot::Item(data_idx) => Some(FocusedSlot::Item(data_idx)),
+        if self.display_projection_current() {
+            FocusedSlot::at(&self.sections, self.list.cursor)
+        } else {
+            self.cursor_slot()?;
+            Some(FocusedSlot::Item(self.list.cursor))
         }
     }
 
@@ -1137,7 +1153,7 @@ impl PageState {
         self.list.select(index, self.display_len());
     }
 
-    /// Display-space selection alias kept for the list-state tests.
+    /// Display-space selection alias; the navigation surface helpers call it.
     pub fn select(&mut self, index: usize) {
         self.select_display(index);
     }

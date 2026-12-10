@@ -275,9 +275,10 @@ pub enum SectionKind {
     Queue,
 }
 
-/// A non-selectable visual section of a list surface. `data_start`/`count`
-/// describe the contiguous data rows the section covers; the UI derives the
-/// painted header position from the section order.
+/// A visual section of a list surface; the UI paints a focusable, foldable
+/// header for it. `data_start`/`count` describe the contiguous data rows the
+/// section covers; the UI derives the painted header position from the section
+/// order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Section {
     pub label: String,

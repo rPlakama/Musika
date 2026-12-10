@@ -1,6 +1,7 @@
 //! Library list, rows and selected-row rendering.
 
 use super::super::*;
+use crate::ui::widgets::row_box;
 
 impl AppRoot {
     pub(in crate::ui) fn list(&self, cx: &Context<Self>, window: &Window) -> impl IntoElement {
@@ -204,7 +205,7 @@ impl AppRoot {
                                         .w_full()
                                         .flex()
                                         .items_center()
-                                        .h(px(row_h))
+                                        .h(px(row_box(SectionSurface::Library, row_h).height))
                                         .px_1()
                                         .rounded_sm()
                                         .bg(rgb(if selected {
@@ -244,7 +245,7 @@ impl AppRoot {
                                     .w_full()
                                     .flex()
                                     .items_center()
-                                    .h(px(row_h))
+                                    .h(px(row_box(SectionSurface::Library, row_h).height))
                                     .px_1()
                                     .rounded_sm()
                                     .bg(row_bg_color(selected, hover_fill))

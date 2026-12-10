@@ -204,16 +204,14 @@ pub(crate) async fn songs_of_albums(
     // each album's rows keep their disc/track order while all albums share
     // one statement; the loop below restores the caller's album order.
     let mut by_album: HashMap<String, Vec<String>> = HashMap::with_capacity(albums.len());
+    let effective_disc = crate::sections::effective_disc_sql("disc_number");
     for chunk in albums.chunks(crate::cache::IN_BATCH) {
         let mut builder =
             sqlx::QueryBuilder::new("SELECT id, album_id FROM songs WHERE album_id IN (");
         crate::cache::push_in_list(&mut builder, chunk);
-        builder.push(
-            " ORDER BY album_id,
-                       CASE WHEN disc_number IS NULL OR disc_number <= 0 THEN 1
-                            ELSE disc_number END,
-                       track, title",
-        );
+        builder.push(format!(
+            " ORDER BY album_id, {effective_disc}, track, title"
+        ));
         let rows: Vec<(String, Option<String>)> = builder.build_query_as().fetch_all(pool).await?;
         for (song_id, album_id) in rows {
             let Some(album_id) = album_id else {

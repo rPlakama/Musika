@@ -33,6 +33,28 @@ impl SectionSurface {
     }
 }
 
+/// The outer box every row of a sectioned surface paints. `uniform_list`
+/// measures item 0 to derive the stride, so headers and data rows must be
+/// built from this one definition.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct RowBox {
+    pub height: f32,
+    pub margin_top: f32,
+}
+
+pub(crate) fn row_box(surface: SectionSurface, row_h: f32) -> RowBox {
+    match surface {
+        SectionSurface::Page => RowBox {
+            height: (row_h - 2.0).max(metrics::MIN_ROW_HEIGHT - 2.0),
+            margin_top: 1.0,
+        },
+        SectionSurface::Library | SectionSurface::Queue => RowBox {
+            height: row_h,
+            margin_top: 0.0,
+        },
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct HeaderGeometry {
     height: f32,
@@ -42,25 +64,17 @@ struct HeaderGeometry {
 }
 
 fn header_geometry(surface: SectionSurface, row_h: f32) -> HeaderGeometry {
-    match surface {
-        SectionSurface::Page => HeaderGeometry {
-            height: (row_h - 2.0).max(metrics::MIN_ROW_HEIGHT - 2.0),
-            margin_top: 1.0,
-            padding_x: 12.0,
-            padding_bottom: 6.0,
-        },
-        SectionSurface::Library => HeaderGeometry {
-            height: row_h,
-            margin_top: 0.0,
-            padding_x: 4.0,
-            padding_bottom: 8.0,
-        },
-        SectionSurface::Queue => HeaderGeometry {
-            height: row_h,
-            margin_top: 0.0,
-            padding_x: 12.0,
-            padding_bottom: 8.0,
-        },
+    let box_ = row_box(surface, row_h);
+    let (padding_x, padding_bottom) = match surface {
+        SectionSurface::Page => (12.0, 6.0),
+        SectionSurface::Library => (4.0, 8.0),
+        SectionSurface::Queue => (12.0, 8.0),
+    };
+    HeaderGeometry {
+        height: box_.height,
+        margin_top: box_.margin_top,
+        padding_x,
+        padding_bottom,
     }
 }
 
@@ -177,20 +191,35 @@ mod tests {
     #[test]
     fn headers_match_their_surface_row_box() {
         let page = header_geometry(SectionSurface::Page, 64.0);
+        let page_box = row_box(SectionSurface::Page, 64.0);
         assert_eq!(page.height, 62.0);
         assert_eq!(page.margin_top, 1.0);
+        assert_eq!(
+            (page_box.height, page_box.margin_top),
+            (page.height, page.margin_top)
+        );
         assert_eq!(page.padding_x, 12.0);
         assert_eq!(page.padding_bottom, 6.0);
 
         let library = header_geometry(SectionSurface::Library, 96.0);
+        let library_box = row_box(SectionSurface::Library, 96.0);
         assert_eq!(library.height, 96.0);
         assert_eq!(library.margin_top, 0.0);
+        assert_eq!(
+            (library_box.height, library_box.margin_top),
+            (library.height, library.margin_top)
+        );
         assert_eq!(library.padding_x, 4.0);
         assert_eq!(library.padding_bottom, 8.0);
 
         let queue = header_geometry(SectionSurface::Queue, 56.0);
+        let queue_box = row_box(SectionSurface::Queue, 56.0);
         assert_eq!(queue.height, 56.0);
         assert_eq!(queue.margin_top, 0.0);
+        assert_eq!(
+            (queue_box.height, queue_box.margin_top),
+            (queue.height, queue.margin_top)
+        );
         assert_eq!(queue.padding_x, 12.0);
         assert_eq!(queue.padding_bottom, 8.0);
     }
@@ -199,6 +228,10 @@ mod tests {
     fn page_headers_never_shrink_below_the_shared_row_floor() {
         let geometry = header_geometry(SectionSurface::Page, metrics::MIN_ROW_HEIGHT);
         assert_eq!(geometry.height, metrics::MIN_ROW_HEIGHT - 2.0);
+        assert_eq!(
+            row_box(SectionSurface::Page, metrics::MIN_ROW_HEIGHT).height,
+            geometry.height
+        );
     }
 
     #[test]

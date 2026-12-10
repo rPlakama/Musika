@@ -106,6 +106,7 @@ impl AppRoot {
             .flex_col()
             .gap_1()
             .on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()))
+            .track_scroll(&self.settings_scroll)
             .child(
                 div()
                     .text_size(px(18.0))

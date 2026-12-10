@@ -287,7 +287,7 @@ impl SectionIndex {
     /// [`Self::data_clusters_for_display`] when a fold can split the window.
     #[cfg_attr(
         not(test),
-        expect(dead_code, reason = "kept for the tests and single-band callers")
+        expect(dead_code, reason = "only the section-index tests call this helper")
     )]
     pub fn data_range_for_display(&self, disp_lo: usize, disp_hi: usize) -> Option<(usize, usize)> {
         if self.data_len == 0 {

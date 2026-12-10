@@ -1,6 +1,7 @@
 //! Album/artist/playlist/radio page view.
 
 use super::super::*;
+use crate::ui::widgets::row_box;
 
 impl AppRoot {
     pub(in crate::ui) fn page_view(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -298,6 +299,7 @@ impl AppRoot {
                     );
                     let cover_scale = this.visuals.row_cover_scale(scale);
                     let emphasis = this.visuals.row_text_emphasis(text_scale);
+                    let box_ = row_box(SectionSurface::Page, row_h);
                     items.push(
                         div()
                             .id(gpui::ElementId::named_usize(
@@ -311,8 +313,8 @@ impl AppRoot {
                             .w_full()
                             .flex()
                             .items_center()
-                            .h(px((row_h - 2.0).max(metrics::MIN_ROW_HEIGHT - 2.0)))
-                            .mt(px(1.0))
+                            .h(px(box_.height))
+                            .mt(px(box_.margin_top))
                             .px_3()
                             .rounded_sm()
                             .cursor_pointer()

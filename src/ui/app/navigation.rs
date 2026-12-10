@@ -38,7 +38,7 @@ impl AppRoot {
     /// Session fold labels for the current library scope/order.
     pub(in crate::ui) fn library_fold_labels(&self) -> std::collections::HashSet<String> {
         self.library_folds
-            .get(&(self.view.scope, self.view.order))
+            .get(&library_fold_key(self.view.scope, self.view.order))
             .cloned()
             .unwrap_or_default()
     }
@@ -53,7 +53,7 @@ impl AppRoot {
     /// or reveal unfolded a section.
     pub(in crate::ui) fn remember_library_folds(&mut self) {
         let labels = self.view.sections.folded_labels();
-        let key = (self.view.scope, self.view.order);
+        let key = library_fold_key(self.view.scope, self.view.order);
         if labels.is_empty() {
             self.library_folds.remove(&key);
         } else {
@@ -66,7 +66,7 @@ impl AppRoot {
         let Some(page) = self.page.as_ref() else {
             return;
         };
-        let key = (page.descriptor.kind, page.descriptor.id.clone());
+        let key = page_fold_key(&page.descriptor);
         let labels = page.sections.folded_labels();
         if labels.is_empty() {
             self.page_folds.remove(&key);
@@ -87,7 +87,7 @@ impl AppRoot {
         let selection_anchor = self.view.selection_anchor_data();
         self.view.sections.toggle_fold(section_idx);
         let labels = self.view.sections.folded_labels();
-        let key = (self.view.scope, self.view.order);
+        let key = library_fold_key(self.view.scope, self.view.order);
         if labels.is_empty() {
             self.library_folds.remove(&key);
         } else {
@@ -238,15 +238,7 @@ impl AppRoot {
     pub(in crate::ui) fn select_queue_display(&mut self, display_idx: usize) {
         let sections = self.queue_sections();
         self.queue_list.select(display_idx, sections.display_len());
-        self.queue_focus =
-            sections
-                .display_to_slot(self.queue_list.cursor)
-                .map(|slot| match slot {
-                    DisplaySlot::Header { section, .. } => {
-                        FocusedSlot::Header(section.label.clone())
-                    }
-                    DisplaySlot::Item(data_idx) => FocusedSlot::Item(data_idx),
-                });
+        self.queue_focus = FocusedSlot::at(&sections, self.queue_list.cursor);
     }
 
     /// Session fold labels for the open page.
@@ -255,7 +247,7 @@ impl AppRoot {
             return std::collections::HashSet::new();
         };
         self.page_folds
-            .get(&(page.descriptor.kind, page.descriptor.id.clone()))
+            .get(&page_fold_key(&page.descriptor))
             .cloned()
             .unwrap_or_default()
     }
@@ -267,7 +259,7 @@ impl AppRoot {
         if page.sections.section(section_idx).is_none() {
             return;
         }
-        let key = (page.descriptor.kind, page.descriptor.id.clone());
+        let key = page_fold_key(&page.descriptor);
         let focus = page.focused_slot();
         let selection_anchor = page.selection_anchor_data();
         if let Some(page) = self.page.as_mut() {
@@ -412,15 +404,7 @@ impl AppRoot {
             sections.display_len(),
             index,
         );
-        self.queue_focus =
-            sections
-                .display_to_slot(self.queue_list.cursor)
-                .map(|slot| match slot {
-                    DisplaySlot::Header { section, .. } => {
-                        FocusedSlot::Header(section.label.clone())
-                    }
-                    DisplaySlot::Item(data_idx) => FocusedSlot::Item(data_idx),
-                });
+        self.queue_focus = FocusedSlot::at(&sections, self.queue_list.cursor);
     }
 
     /// Land the queue on a data track (playback/index callers).
@@ -1018,6 +1002,16 @@ fn cap_window(start: usize, end: usize, anchor: usize, limit: usize) -> (usize, 
     (first, last)
 }
 
+/// Session fold-memory key for a library scope/order.
+fn library_fold_key(scope: Scope, order: usize) -> (Scope, usize) {
+    (scope, order)
+}
+
+/// Session fold-memory key for one page identity.
+fn page_fold_key(descriptor: &PageDescriptor) -> (PageKind, String) {
+    (descriptor.kind, descriptor.id.clone())
+}
+
 /// Turn the painted data clusters into bounded row-window requests. Each
 /// cluster is padded by 20 rows so wheel scrolling does not refetch every row;
 /// adjacent padded ranges merge; a merged span longer than
@@ -1104,11 +1098,11 @@ fn window_requests(
 #[cfg(test)]
 mod tests {
     use super::{
-        AppRoot, cap_window, marks_signature, needs_page_prune, prune_page_emphases,
-        window_requests,
+        AppRoot, cap_window, library_fold_key, marks_signature, needs_page_prune, page_fold_key,
+        prune_page_emphases, window_requests,
     };
     use crate::ui::state::MAX_ROW_BANDS;
-    use crate::ui::{LineSurface, RowEmphasis};
+    use crate::ui::{LineSurface, PageDescriptor, PageKind, RowEmphasis, Scope};
     use std::collections::HashMap;
 
     fn rows<'a>(ids: &'a [(&'a str, &'a str)]) -> impl Iterator<Item = (&'a str, &'a str)> + 'a {
@@ -1133,6 +1127,37 @@ mod tests {
         assert_eq!(cap_window(0, 999, 0, 400), (0, 399));
         assert_eq!(cap_window(0, 999, 999, 400), (600, 999));
         assert_eq!(cap_window(10, 20, 12, 5), (10, 14));
+    }
+
+    #[test]
+    fn fold_memory_keys_are_scoped_to_their_surface_identity() {
+        assert_eq!(
+            library_fold_key(Scope::Albums, 1),
+            library_fold_key(Scope::Albums, 1)
+        );
+        assert_ne!(
+            library_fold_key(Scope::Albums, 1),
+            library_fold_key(Scope::Albums, 2),
+            "order is part of the library key"
+        );
+        assert_ne!(
+            library_fold_key(Scope::Albums, 0),
+            library_fold_key(Scope::Songs, 0),
+            "scope is part of the library key"
+        );
+        let album = PageDescriptor::new(PageKind::Album, "x");
+        let artist = PageDescriptor::new(PageKind::Artist, "x");
+        assert_eq!(page_fold_key(&album), page_fold_key(&album.clone()));
+        assert_ne!(
+            page_fold_key(&album),
+            page_fold_key(&PageDescriptor::new(PageKind::Album, "y")),
+            "page id is part of the page key"
+        );
+        assert_ne!(
+            page_fold_key(&album),
+            page_fold_key(&artist),
+            "page kind is part of the page key"
+        );
     }
 
     #[test]

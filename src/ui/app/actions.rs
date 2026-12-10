@@ -149,6 +149,7 @@ impl AppRoot {
         if self.settings_open {
             self.settings_cursor =
                 (self.settings_cursor + 1).min(SETTINGS_ROW_ORDER.len().saturating_sub(1));
+            self.scroll_settings_cursor();
             cx.notify();
             return;
         }
@@ -199,6 +200,7 @@ impl AppRoot {
     ) {
         if self.settings_open {
             self.settings_cursor = self.settings_cursor.saturating_sub(1);
+            self.scroll_settings_cursor();
             cx.notify();
             return;
         }
@@ -479,6 +481,9 @@ impl AppRoot {
     ) {
         self.settings_open = !self.settings_open;
         self.settings_cursor = 0;
+        if self.settings_open {
+            self.settings_scroll.scroll_to_item(0);
+        }
         cx.notify();
     }
 
@@ -559,6 +564,34 @@ impl AppRoot {
                 (label, value, *action)
             })
             .collect()
+    }
+
+    /// Child index of the selected settings row inside the settings panel. The
+    /// panel children are title, hint, then one category heading per group and
+    /// one row per action, so a keyboard move can scroll the row into view on
+    /// short windows.
+    fn settings_child_index(cursor: usize) -> usize {
+        let mut child = 2;
+        let mut previous_category = None;
+        for (index, action) in SETTINGS_ROW_ORDER.iter().enumerate() {
+            let category = action.category();
+            if category != previous_category {
+                if category.is_some() {
+                    child += 1;
+                }
+                previous_category = category;
+            }
+            if index == cursor {
+                return child;
+            }
+            child += 1;
+        }
+        child.saturating_sub(1)
+    }
+
+    fn scroll_settings_cursor(&self) {
+        self.settings_scroll
+            .scroll_to_item(Self::settings_child_index(self.settings_cursor));
     }
 
     /// `h`/`l` on the selected row. Numeric rows change in place rather than
@@ -2061,5 +2094,30 @@ mod settings_category_tests {
         for category in SettingsCategory::ALL {
             assert!(!category.label().is_empty());
         }
+    }
+
+    #[test]
+    fn settings_child_indices_account_for_the_category_headings() {
+        use super::AppRoot;
+        // Title + hint precede the first heading, so the first row is child 3.
+        assert_eq!(AppRoot::settings_child_index(0), 3);
+        // Rows 1 and 2 sit under the Playback heading without a new heading.
+        assert_eq!(AppRoot::settings_child_index(1), 4);
+        assert_eq!(AppRoot::settings_child_index(2), 5);
+        // Normalize is the first Audio & Output row: one new heading before it.
+        assert_eq!(AppRoot::settings_child_index(3), 7);
+        // Child indices strictly increase with the cursor.
+        for cursor in 1..SETTINGS_ROW_ORDER.len() {
+            assert!(
+                AppRoot::settings_child_index(cursor) > AppRoot::settings_child_index(cursor - 1),
+                "row {cursor} must follow row {} in the panel",
+                cursor - 1
+            );
+        }
+        // The Close row is last and has no heading of its own.
+        assert_eq!(
+            AppRoot::settings_child_index(SETTINGS_ROW_ORDER.len() - 1),
+            2 + SETTINGS_ROW_ORDER.len() + SettingsCategory::ALL.len() - 1
+        );
     }
 }

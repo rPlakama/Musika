@@ -905,16 +905,13 @@ const SONG_SELECT: &str =
             COALESCE(al.cover_art, s.cover_art) AS cover_art
      FROM songs s LEFT JOIN albums al ON al.id = s.album_id";
 
-/// Effective disc for ordering: an untagged song belongs to Disc 1, exactly
-/// like the UI projection treats `NULL`/`0`. Keeping SQL and the page
-/// projection on the same normalization preserves page/queue index parity.
-const EFFECTIVE_DISC: &str =
-    "CASE WHEN s.disc_number IS NULL OR s.disc_number <= 0 THEN 1 ELSE s.disc_number END";
-
 fn song_order(order: &str) -> String {
     let title = nocase_ltrim("s.title");
     let artist = nocase_ltrim("s.artist");
     let album = nocase_ltrim("s.album");
+    // The shared effective-disc normalization keeps SQL and the page
+    // projection on the same value, preserving page/queue index parity.
+    let effective_disc = crate::sections::effective_disc_sql("s.disc_number");
     match order {
         "Name" => format!(
             " ORDER BY {}, {title}, {artist}, {album}",
@@ -927,7 +924,7 @@ fn song_order(order: &str) -> String {
             recent_expr("s.created")
         ),
         _ => format!(
-            " ORDER BY {}, {artist}, {album}, {EFFECTIVE_DISC}, s.track, {title}",
+            " ORDER BY {}, {artist}, {album}, {effective_disc}, s.track, {title}",
             alpha_rank("s.artist")
         ),
     }
@@ -1082,8 +1079,9 @@ pub async fn songs_by_ids_refs(pool: &SqlitePool, ids: &[&str]) -> Result<Vec<So
 
 /// Songs of one album, in disc/track order. Covers come from the album.
 pub async fn album_songs(pool: &SqlitePool, album_id: &str) -> Result<Vec<SongRow>> {
+    let effective_disc = crate::sections::effective_disc_sql("s.disc_number");
     let sql =
-        format!("{SONG_SELECT} WHERE s.album_id = ?1 ORDER BY {EFFECTIVE_DISC}, s.track, s.title");
+        format!("{SONG_SELECT} WHERE s.album_id = ?1 ORDER BY {effective_disc}, s.track, s.title");
     let rows = sqlx::query_as::<_, SongRow>(sqlx::AssertSqlSafe(sql))
         .bind(album_id)
         .fetch_all(pool)
@@ -1094,9 +1092,10 @@ pub async fn album_songs(pool: &SqlitePool, album_id: &str) -> Result<Vec<SongRo
 /// Every song of an artist's albums (ARC-I "Add to Queue" on an artist hit),
 /// album-major then disc/track order.
 pub async fn artist_songs(pool: &SqlitePool, artist_id: &str) -> Result<Vec<SongRow>> {
+    let effective_disc = crate::sections::effective_disc_sql("s.disc_number");
     let sql = format!(
         "{SONG_SELECT} WHERE al.artist_id = ?1
-         ORDER BY al.name, {EFFECTIVE_DISC}, s.track, s.title"
+         ORDER BY al.name, {effective_disc}, s.track, s.title"
     );
     let rows = sqlx::query_as::<_, SongRow>(sqlx::AssertSqlSafe(sql))
         .bind(artist_id)

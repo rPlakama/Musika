@@ -124,8 +124,9 @@ pub enum Event {
         scope: crate::model::Scope,
         order: usize,
         count: usize,
-        /// Non-selectable section spans for this scope/order. Empty for old
-        /// peers and for surfaces without headers.
+        /// Section spans for this scope/order; the UI paints focusable,
+        /// foldable headers. Empty for old peers and for surfaces without
+        /// headers.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         sections: Vec<crate::model::Section>,
     },

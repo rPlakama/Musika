@@ -1,6 +1,7 @@
 //! Queue drawer view.
 
 use super::super::*;
+use crate::ui::widgets::row_box;
 
 /// `AppRoot::hovered_row` is one plain `Option<usize>` shared by every list
 /// surface, so raw paint indices bleed between queue/search/library. Queue
@@ -85,6 +86,7 @@ impl AppRoot {
                                 move |this, range: std::ops::Range<usize>, _window, cx| {
                                     let queue = this.player.queue_snapshot();
                                     let row_h = this.queue_scroll_modal.row_h;
+                                    let row_geometry = row_box(SectionSurface::Queue, row_h);
                                     let fonts = this.visuals.fonts;
                                     let mut items = Vec::with_capacity(range.len());
                                     for display_index in range {
@@ -192,7 +194,7 @@ impl AppRoot {
                                                 .w_full()
                                                 .items_center()
                                                 .gap_2()
-                                                .h(px(this.queue_scroll_modal.row_h))
+                                                .h(px(row_geometry.height))
                                                 .px_3()
                                                 .cursor_pointer()
                                                 .when(selected, |this| {

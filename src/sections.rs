@@ -17,8 +17,8 @@
 //! Shared SQL normalizations and bucket math for library section headers
 //! (GeneralMarkings).
 //!
-//! The library lists paint non-selectable headers above contiguous groups of
-//! rows. A header is only correct when the `ORDER BY` sorts by exactly the
+//! The library lists paint focusable, foldable headers above contiguous groups
+//! of rows. A header is only correct when the `ORDER BY` sorts by exactly the
 //! bucket the `GROUP BY` counts, so both sides are built from the fragments
 //! here ([`alpha_rank`], [`year_expr`], [`recent_expr`], [`tier_expr`]), and
 //! the grouped counts are merged through [`SectionBucket`], whose derived
@@ -104,6 +104,17 @@ pub(crate) fn nocase_ltrim(column: &str) -> String {
 /// `Unknown Year` instead of splitting it.
 pub(crate) fn year_expr(column: &str) -> String {
     format!("CASE WHEN {column} IS NULL OR {column} <= 0 THEN NULL ELSE {column} END")
+}
+
+/// Effective disc for ordering/grouping: an untagged or non-positive disc
+/// number belongs to Disc 1, exactly like the album page headers.
+pub(crate) fn effective_disc(disc: Option<i32>) -> i32 {
+    disc.filter(|disc| *disc > 0).unwrap_or(1)
+}
+
+/// SQL twin of [`effective_disc`] for one column/expression.
+pub(crate) fn effective_disc_sql(column: &str) -> String {
+    format!("CASE WHEN {column} IS NULL OR {column} <= 0 THEN 1 ELSE {column} END")
 }
 
 /// SQL `Recent` normalization: `NULL` for a missing/unparsable `created`

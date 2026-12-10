@@ -633,10 +633,7 @@ async fn rebuild_locked(pool: &SqlitePool, revision: Option<i64>) -> Result<()> 
                     .and_then(|v| u32::try_from(v).ok())
                     .unwrap_or(0),
                 track: raw.track.and_then(|v| u16::try_from(v).ok()).unwrap_or(0),
-                disc_number: raw
-                    .disc_number
-                    .filter(|v| *v > 0)
-                    .and_then(|v| u16::try_from(v).ok())
+                disc_number: u16::try_from(crate::sections::effective_disc(raw.disc_number))
                     .unwrap_or(1),
             }));
         }

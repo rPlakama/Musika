@@ -134,6 +134,15 @@ impl RowWindow {
         })
     }
 
+    /// Remove a failed band and return the range it was fetching, so the
+    /// caller can back off before asking again.
+    pub fn abandon_band(&mut self, id: u64) -> Option<(usize, usize)> {
+        let index = self.bands.iter().position(|band| band.id == id)?;
+        let requested = self.bands[index].requested;
+        self.bands.remove(index);
+        requested
+    }
+
     /// Drop in-flight request markers. Loaded bands stay usable; the next
     /// ensure re-requests only the ranges that are still missing.
     pub fn invalidate(&mut self) {
@@ -665,6 +674,18 @@ mod tests {
             window.bands().is_empty(),
             "a new generation clears the bands"
         );
+    }
+
+    #[test]
+    fn row_window_abandons_a_failed_band() {
+        let mut window = RowWindow::default();
+        window.install_count(1, 100);
+        let band = window.claim_band(10, 20);
+        assert!(window.covers(10, 20));
+        assert_eq!(window.abandon_band(band), Some((10, 20)));
+        assert!(!window.covers(10, 20), "the failed marker is gone");
+        assert_eq!(window.abandon_band(band), None, "double failure is a no-op");
+        assert!(!window.install_band(band, 10, vec![row("late", "")]));
     }
 
     #[test]

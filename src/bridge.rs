@@ -141,6 +141,15 @@ pub enum Event {
         #[serde(default)]
         band: u64,
     },
+    /// A core-side row-window query failed. The UI frees the band and backs
+    /// off before retrying, so a transient DB error cannot leave holes that
+    /// repaint forever.
+    LibraryWindowFailed {
+        generation: u64,
+        scope: crate::model::Scope,
+        order: usize,
+        band: u64,
+    },
     Library {
         generation: u64,
         scope: crate::model::Scope,

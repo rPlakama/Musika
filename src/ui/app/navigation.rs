@@ -8,6 +8,9 @@ impl AppRoot {
     /// span would make one LibraryWindow frame needlessly huge.
     const MAX_WINDOW_FETCH: usize = 400;
 
+    /// Backoff after a failed window query before the same span is retried.
+    pub(in crate::ui) const WINDOW_RETRY_S: f64 = 0.75;
+
     pub(in crate::ui) fn reload(&mut self) {
         if let Some(covers) = COVERS.get()
             && let Ok(mut covers) = covers.lock()
@@ -23,6 +26,7 @@ impl AppRoot {
         self.view.rows.clear();
         self.view.sections = SectionIndex::default();
         self.view.covers.clear();
+        self.library_window_retry_at.clear();
         self.warm.clear();
         self.preloaded = false;
         self.marks.signature = None;
@@ -461,8 +465,12 @@ impl AppRoot {
         let clusters = self
             .view
             .data_clusters_for_display(display_first, display_last);
+        self.library_window_retry_at
+            .retain(|_, retry_at| *retry_at > self.clock.now);
         for (start, end) in window_requests(&clusters, count, cursor_item) {
-            if self.view.rows.covers(start, end) {
+            if self.view.rows.covers(start, end)
+                || self.library_window_retry_at.contains_key(&(start, end))
+            {
                 continue;
             }
             let band = self.view.rows.claim_band(start, end);

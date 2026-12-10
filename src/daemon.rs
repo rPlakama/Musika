@@ -493,6 +493,7 @@ async fn run_async() {
                     | Event::PlaylistSaved { .. }
                     | Event::LibraryCount { .. }
                     | Event::LibraryWindow { .. }
+                    | Event::LibraryWindowFailed { .. }
                     | Event::Library { .. }
                     | Event::Page { .. }
                     | Event::Notes { .. }

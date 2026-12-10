@@ -161,6 +161,23 @@ impl AppRoot {
                 self.view.error = None;
                 self.ensure_marks();
             }
+            Event::LibraryWindowFailed {
+                generation,
+                scope,
+                order,
+                band,
+            } => {
+                if generation < self.generation
+                    || scope != self.view.scope
+                    || order != self.view.order
+                {
+                    return;
+                }
+                if let Some(span) = self.view.rows.abandon_band(band) {
+                    self.library_window_retry_at
+                        .insert(span, self.clock.now + Self::WINDOW_RETRY_S);
+                }
+            }
             Event::Library {
                 generation,
                 scope,

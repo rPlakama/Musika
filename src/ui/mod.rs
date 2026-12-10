@@ -1323,6 +1323,9 @@ struct AppRoot {
     queue_focus: Option<FocusedSlot>,
     /// Library focus captured across a reload so a sync does not jump home.
     pending_library_focus: Option<FocusedSlot>,
+    /// Backoff deadline per failed library window span: a transient core-side
+    /// query error must not leave the reader requesting it every frame.
+    library_window_retry_at: std::collections::HashMap<(usize, usize), f64>,
     /// Header display index under the pointer (headers are not data rows).
     hovered_section: Option<usize>,
     preloaded: bool,
@@ -1640,6 +1643,7 @@ impl AppRoot {
             queue_folds: std::collections::HashSet::new(),
             queue_focus: None,
             pending_library_focus: None,
+            library_window_retry_at: std::collections::HashMap::new(),
             hovered_section: None,
             preloaded: false,
             scale_factor: window.scale_factor(),

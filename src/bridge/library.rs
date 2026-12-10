@@ -148,6 +148,12 @@ impl Bridge {
                 }
                 Err(err) => {
                     crate::debug_log!("bridge: row window {surface} failed: {err:#}");
+                    _ = tx.send(Event::LibraryWindowFailed {
+                        generation,
+                        scope,
+                        order,
+                        band,
+                    });
                 }
             }
         });

@@ -1408,6 +1408,22 @@ impl Travel {
         self.position = self.places.len().saturating_sub(1);
     }
 
+    /// Overwrite the current place's stored artist view in place.
+    ///
+    /// `Shift-J/K/H/L` changes the open page's sub-scope/order without
+    /// navigating, so the place was still holding the view it was opened with;
+    /// `[ b`/`] b` must instead restore the view the user last saw there. Only
+    /// the current place is rewritten, and only when its descriptor still names
+    /// the open page (a stale caller is a no-op).
+    pub fn update_current_view(&mut self, descriptor: &PageDescriptor, view: Option<ArtistView>) {
+        let Some((place, place_view)) = self.places.get_mut(self.position) else {
+            return;
+        };
+        if *place == *descriptor {
+            *place_view = view;
+        }
+    }
+
     /// Ends the travel session (arriving at Home starts a fresh one).
     pub fn clear(&mut self) {
         self.places.clear();
@@ -2093,6 +2109,40 @@ mod page_tests {
             view, songs,
             "the second artist visit restores Songs/Year (order 2)"
         );
+    }
+
+    #[test]
+    fn travel_update_current_view_rewrites_the_current_place() {
+        let artist = PageDescriptor::new(PageKind::Artist, "ar");
+        let albums = Some(ArtistView::default());
+        let songs = Some(ArtistView::new(ArtistScope::Songs, 0));
+        let mut travel = Travel::default();
+        travel.open(artist.clone(), albums);
+        travel.update_current_view(&artist, songs);
+        assert_eq!(
+            travel.current().map(|(_, view)| *view),
+            Some(songs),
+            "the current place remembers the switched view"
+        );
+        // A descriptor that does not name the current place never rewrites it.
+        travel.update_current_view(&PageDescriptor::new(PageKind::Artist, "other"), albums);
+        assert_eq!(travel.current().map(|(_, view)| *view), Some(songs));
+        // The switched view is what travel away-and-back restores.
+        travel.open(PageDescriptor::new(PageKind::Album, "x"), None);
+        assert_eq!(travel.back().unwrap().1, songs, "`[ b` restores Songs");
+        assert_eq!(travel.step(1).unwrap().1, None);
+        assert_eq!(travel.back().unwrap().1, songs);
+    }
+
+    #[test]
+    fn travel_update_current_view_without_a_place_is_a_noop() {
+        let mut travel = Travel::default();
+        travel.update_current_view(
+            &PageDescriptor::new(PageKind::Artist, "ar"),
+            Some(ArtistView::new(ArtistScope::Songs, 0)),
+        );
+        assert!(travel.current().is_none());
+        assert!(travel.places.is_empty());
     }
 
     #[test]

@@ -962,6 +962,7 @@ impl AppRoot {
         if page.descriptor.kind != PageKind::Artist || page.artist_view == Some(view) {
             return;
         }
+        let descriptor = page.descriptor.clone();
         self.remember_current();
         self.remember_page_folds();
         self.status_focus = None;
@@ -974,7 +975,9 @@ impl AppRoot {
         let Some(page) = self.page.as_mut() else {
             return;
         };
-        page.artist_view = Some(view);
+        // The switch is not navigation: keep the Travel place's view in sync so
+        // `[ b`/`] b` returns to the sub-scope/order the user last saw here.
+        remember_artist_view(page, &mut self.travel, view);
         page.rows.clear();
         page.backend_sections.clear();
         page.sections = SectionIndex::default();
@@ -985,10 +988,6 @@ impl AppRoot {
         // `land_page(0)` clamps the display cursor to the empty projection and
         // resets the scroll modal so the new order always starts at the top.
         self.land_page(0);
-        let Some(page) = self.page.as_ref() else {
-            return;
-        };
-        let descriptor = page.descriptor.clone();
         self.bridge.load_page(descriptor, Some(view));
     }
 
@@ -1183,6 +1182,15 @@ fn library_fold_key(scope: Scope, order: usize) -> (Scope, usize) {
     (scope, order)
 }
 
+/// Record an artist sub-scope/order switch on both the open page and the
+/// Travel place that names it. Switching the view is not navigation (it keeps
+/// one Travel place), so the place must remember the view the user last saw or
+/// `[ b`/`] b` would restore the view the page was opened with.
+fn remember_artist_view(page: &mut PageState, travel: &mut Travel, view: state::ArtistView) {
+    page.artist_view = Some(view);
+    travel.update_current_view(&page.descriptor, Some(view));
+}
+
 /// Session fold-memory key for one page identity.
 ///
 /// The artist sub-scope/order is part of the identity: folding `"2024"` under
@@ -1289,11 +1297,12 @@ fn window_requests(
 mod tests {
     use super::{
         AppRoot, cap_window, library_fold_key, marks_signature, needs_page_prune, page_fold_key,
-        page_motion_key, prune_page_emphases, remap_selection_anchor, window_requests,
+        page_motion_key, prune_page_emphases, remap_selection_anchor, remember_artist_view,
+        window_requests,
     };
     use crate::ui::sections::SectionIndex;
     use crate::ui::state::{ArtistScope, ArtistView};
-    use crate::ui::{LineSurface, PageDescriptor, PageKind, PageState, RowEmphasis, Scope};
+    use crate::ui::{LineSurface, PageDescriptor, PageKind, PageState, RowEmphasis, Scope, Travel};
     use std::collections::HashMap;
 
     fn rows<'a>(ids: &'a [(&'a str, &'a str)]) -> impl Iterator<Item = (&'a str, &'a str)> + 'a {
@@ -1434,6 +1443,29 @@ mod tests {
             page_motion_key(&songs_year),
             "folding a shared label under another sub-scope is another surface"
         );
+    }
+
+    #[test]
+    fn artist_view_switch_updates_the_travel_place_so_back_restores_it() {
+        // Mirrors `reload_artist_page`'s bookkeeping without an `AppRoot`:
+        // open the artist at Albums/Year, switch the open page to Songs/Album,
+        // travel away, `[ b` back — the place must restore Songs/Album.
+        let artist = PageDescriptor::new(PageKind::Artist, "ar");
+        let mut page = PageState::new(artist.clone());
+        let mut travel = Travel::default();
+        travel.open(artist.clone(), page.artist_view);
+        let songs = ArtistView::new(ArtistScope::Songs, 0);
+        remember_artist_view(&mut page, &mut travel, songs);
+        assert_eq!(page.artist_view, Some(songs));
+        assert_eq!(
+            travel.current().map(|(_, view)| *view),
+            Some(Some(songs)),
+            "the open place follows the view switch"
+        );
+        travel.open(PageDescriptor::new(PageKind::Album, "al"), None);
+        let (descriptor, view) = travel.back().unwrap();
+        assert_eq!(descriptor, artist);
+        assert_eq!(view, Some(songs), "`[ b` restores the switched view");
     }
 
     #[test]

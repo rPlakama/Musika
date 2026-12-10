@@ -260,13 +260,6 @@ impl std::ops::DerefMut for Row {
 /// The kind of grouping a [`Section`] describes. The kind decides the header
 /// icon/affordance; the label is always supplied by the backend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(
-    not(any(test, feature = "gpuui")),
-    expect(
-        dead_code,
-        reason = "the backend section queries land with the library UI"
-    )
-)]
 pub enum SectionKind {
     /// `#` / `A`..`Z` / `Unknown …` alphabetical bucket.
     Letter,
@@ -286,13 +279,6 @@ pub enum SectionKind {
 /// describe the contiguous data rows the section covers; the UI derives the
 /// painted header position from the section order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(
-    not(any(test, feature = "gpuui")),
-    expect(
-        dead_code,
-        reason = "the backend section queries land with the library UI"
-    )
-)]
 pub struct Section {
     pub label: String,
     pub kind: SectionKind,

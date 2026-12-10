@@ -841,21 +841,44 @@ async fn first_playlist_covers(dbs: &Dbs) -> Result<std::collections::HashMap<St
 
 /// The segment payload: every playlist, m3u and Subsonic, as typed list rows.
 pub async fn list(dbs: &Dbs) -> Result<Vec<crate::model::Row>> {
-    list_filtered(dbs, false).await
+    Ok(list_with_sections(dbs, false).await?.0)
 }
 
 /// [`list`] restricted to playlists holding at least one downloaded song.
 /// Offline mode and the downloaded ordering use this so a playlist whose
 /// entries are all server-only cannot lead to an empty, unplayable page.
+///
+/// The library UI reads [`list_with_sections`] now; this row-only wrapper is
+/// kept for its callers and tests.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "row-only playlist list kept for callers that need no sections"
+    )
+)]
 pub async fn list_filtered(dbs: &Dbs, downloaded_only: bool) -> Result<Vec<crate::model::Row>> {
-    let rows: Vec<PlaylistListRow> = sqlx::query_as(
+    Ok(list_with_sections(dbs, downloaded_only).await?.0)
+}
+
+/// [`list_filtered`] plus the alphabetical section projection the library list
+/// paints. Both come from the same filtered rows, so a header can never cover
+/// rows the filter dropped (the downloaded filter is applied exactly once).
+pub async fn list_with_sections(
+    dbs: &Dbs,
+    downloaded_only: bool,
+) -> Result<(Vec<crate::model::Row>, Vec<crate::model::Section>)> {
+    let sql = format!(
         "SELECT id, source, name, song_count, duration, owner, cover_art
          FROM playlist
          WHERE song_count > 0
-         ORDER BY lower(name)",
-    )
-    .fetch_all(&dbs.playlist)
-    .await?;
+         ORDER BY {}, {}",
+        crate::sections::alpha_rank("name"),
+        crate::sections::nocase_ltrim("name")
+    );
+    let rows: Vec<PlaylistListRow> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+        .fetch_all(&dbs.playlist)
+        .await?;
     let first_covers = first_playlist_covers(dbs).await?;
     let mut ids: Vec<Option<String>> = rows.iter().map(|row| row.cover_art.clone()).collect();
     ids.extend(first_covers.values().cloned().map(Some));
@@ -866,10 +889,12 @@ pub async fn list_filtered(dbs: &Dbs, downloaded_only: bool) -> Result<Vec<crate
         playlist_segment_row(row, &covers, &remotes, first)
     };
     if !downloaded_only {
-        return Ok(rows.iter().map(row_for).collect());
+        let sections = playlist_sections(rows.iter());
+        return Ok((rows.iter().map(row_for).collect(), sections));
     }
     let Some(filter) = crate::offline::load(dbs, true).await? else {
-        return Ok(rows.iter().map(row_for).collect());
+        let sections = playlist_sections(rows.iter());
+        return Ok((rows.iter().map(row_for).collect(), sections));
     };
     let entries: Vec<(String, Option<String>)> =
         sqlx::query_as("SELECT playlist_id, song_id FROM playlist_song")
@@ -881,11 +906,31 @@ pub async fn list_filtered(dbs: &Dbs, downloaded_only: bool) -> Result<Vec<crate
             playable.insert(playlist_id);
         }
     }
-    Ok(rows
+    let visible: Vec<&PlaylistListRow> = rows
         .iter()
         .filter(|row| playable.contains(&row.id))
-        .map(row_for)
-        .collect())
+        .collect();
+    Ok((
+        visible.iter().copied().map(row_for).collect(),
+        playlist_sections(visible.iter().copied()),
+    ))
+}
+
+/// The alphabetical header projection of the playlist rows, in the same order
+/// as the SQL `ORDER BY` (rank then case-insensitive trimmed name). Playlists
+/// past the `song_count > 0` gate and the downloaded filter are already gone,
+/// so every section count describes the visible rows.
+fn playlist_sections<'a>(
+    rows: impl Iterator<Item = &'a PlaylistListRow>,
+) -> Vec<crate::model::Section> {
+    let mut buckets: std::collections::BTreeMap<crate::sections::SectionBucket, usize> =
+        std::collections::BTreeMap::new();
+    for row in rows {
+        *buckets
+            .entry(crate::sections::letter_bucket(&row.name))
+            .or_insert(0) += 1;
+    }
+    crate::sections::sections_from_buckets(buckets, crate::sections::UNKNOWN_PLAYLIST)
 }
 
 /// M2: fetch one Subsonic playlist's contents on demand. The list refresh only

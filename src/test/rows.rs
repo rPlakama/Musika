@@ -11,11 +11,17 @@ async fn counts_and_windows_an_ordered_surface() {
     sqlx::query("INSERT INTO songs (id, title, artist, album, album_id, track, duration, suffix, starred, cover_art) VALUES ('s1', 'Song', 'Artist', 'Album', 'al1', 1, 120, 'flac', NULL, '')")
             .execute(&library).await.unwrap();
     let dbs = dbs_with_media(&library, &media);
+    let surface = crate::rows::count_and_sections(&dbs, "albums", "", "Artist", false)
+        .await
+        .unwrap();
+    assert_eq!(surface.total, 1);
     assert_eq!(
-        crate::rows::count(&dbs, "albums", "", "Artist", false)
-            .await
-            .unwrap(),
-        1
+        surface
+            .sections
+            .iter()
+            .map(|section| (section.label.as_str(), section.data_start, section.count))
+            .collect::<Vec<_>>(),
+        [("A", 0, 1)]
     );
     let rows = crate::rows::window(&dbs, "albums", "", "Artist", 0, 10, false)
         .await
@@ -94,21 +100,24 @@ async fn downloaded_order_filters_every_scope_before_windowing() {
 
     let dbs = dbs_with_download(&library, &media, &download);
     assert_eq!(
-        crate::rows::count(&dbs, "songs", "", "Downloaded", false)
+        crate::rows::count_and_sections(&dbs, "songs", "", "Downloaded", false)
             .await
-            .unwrap(),
+            .unwrap()
+            .total,
         2
     );
     assert_eq!(
-        crate::rows::count(&dbs, "albums", "", "Downloaded", false)
+        crate::rows::count_and_sections(&dbs, "albums", "", "Downloaded", false)
             .await
-            .unwrap(),
+            .unwrap()
+            .total,
         2
     );
     assert_eq!(
-        crate::rows::count(&dbs, "artists", "", "Downloaded", false)
+        crate::rows::count_and_sections(&dbs, "artists", "", "Downloaded", false)
             .await
-            .unwrap(),
+            .unwrap()
+            .total,
         2
     );
 
@@ -139,9 +148,10 @@ async fn downloaded_order_filters_every_scope_before_windowing() {
 
     // Without the filter the full library is still served.
     assert_eq!(
-        crate::rows::count(&dbs, "songs", "", "Artist", false)
+        crate::rows::count_and_sections(&dbs, "songs", "", "Artist", false)
             .await
-            .unwrap(),
+            .unwrap()
+            .total,
         4
     );
 }
@@ -192,9 +202,10 @@ async fn downloaded_order_rows_report_downloaded_counts() {
 
     let dbs = dbs_with_download(&library, &media, &download);
     assert_eq!(
-        crate::rows::count(&dbs, "albums", "", "Downloaded", false)
+        crate::rows::count_and_sections(&dbs, "albums", "", "Downloaded", false)
             .await
-            .unwrap(),
+            .unwrap()
+            .total,
         1
     );
     let albums = crate::rows::window(&dbs, "albums", "", "Downloaded", 0, 10, false)
@@ -217,9 +228,10 @@ async fn downloaded_order_rows_report_downloaded_counts() {
 
     // The album count/window also honour the artist-name scope in SQL.
     assert_eq!(
-        crate::rows::count(&dbs, "albums", "Alpha", "Downloaded", false)
+        crate::rows::count_and_sections(&dbs, "albums", "Alpha", "Downloaded", false)
             .await
-            .unwrap(),
+            .unwrap()
+            .total,
         1
     );
     assert_eq!(

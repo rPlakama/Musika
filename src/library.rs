@@ -31,6 +31,12 @@ use sqlx::FromRow;
 use sqlx::sqlite::SqlitePool;
 
 use crate::api::{AlbumID3, ArtistID3, Child};
+use crate::model::Section;
+use crate::sections::{
+    SectionBucket, SectionGrouping, UNKNOWN_ALBUM, UNKNOWN_ARTIST, UNKNOWN_TITLE, alpha_rank,
+    nocase_ltrim, nocase_ltrim_key, recent_expr, recent_month_expr, sections_from_buckets, tier,
+    year_expr,
+};
 
 mod info;
 mod sync;
@@ -419,8 +425,7 @@ pub async fn search_artists_albums(
     let like = format!("%{escaped}%");
 
     let artist_sql = format!(
-        "{ARTIST_SELECT} WHERE EXISTS (
-             SELECT 1 FROM albums WHERE albums.artist_id = artists.id)
+        "{ARTIST_SELECT} WHERE {ARTIST_HAS_ALBUM}
          AND name LIKE ?1 ESCAPE '\\' ORDER BY name LIMIT ?2"
     );
     let album_sql = format!(
@@ -799,14 +804,10 @@ pub async fn artists(pool: &SqlitePool, order: &str) -> Result<Vec<ArtistRow>> {
 
 /// The first `limit` artists of [`artists`]; `limit <= 0` means all.
 pub async fn artists_limited(pool: &SqlitePool, order: &str, limit: i64) -> Result<Vec<ArtistRow>> {
-    let order = match order {
-        "Albums" => " ORDER BY album_count DESC, name",
-        _ => " ORDER BY name",
-    };
     let limit_sql = if limit > 0 { " LIMIT ?" } else { "" };
     let sql = format!(
-        "{ARTIST_SELECT} WHERE EXISTS (
-             SELECT 1 FROM albums WHERE albums.artist_id = artists.id){order}{limit_sql}"
+        "{ARTIST_SELECT} WHERE {ARTIST_HAS_ALBUM}{}{limit_sql}",
+        artist_order(order)
     );
     let mut query = sqlx::query_as::<_, ArtistRow>(sqlx::AssertSqlSafe(sql));
     if limit > 0 {
@@ -818,12 +819,10 @@ pub async fn artists_limited(pool: &SqlitePool, order: &str, limit: i64) -> Resu
 
 /// Number of artists that own at least one album.
 pub async fn artist_count(pool: &SqlitePool) -> Result<usize> {
-    let count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM artists WHERE EXISTS (
-             SELECT 1 FROM albums WHERE albums.artist_id = artists.id)",
-    )
-    .fetch_one(pool)
-    .await?;
+    let sql = format!("SELECT COUNT(*) FROM artists WHERE {ARTIST_HAS_ALBUM}");
+    let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+        .fetch_one(pool)
+        .await?;
     Ok(count.max(0) as usize)
 }
 
@@ -834,14 +833,10 @@ pub async fn artists_range(
     offset: i64,
     limit: i64,
 ) -> Result<Vec<ArtistRow>> {
-    let order = match order {
-        "Albums" => " ORDER BY album_count DESC, name",
-        _ => " ORDER BY name",
-    };
     let sql = format!(
-        "{ARTIST_SELECT} WHERE EXISTS (
-             SELECT 1 FROM albums WHERE albums.artist_id = artists.id){order}
-         LIMIT ?1 OFFSET ?2"
+        "{ARTIST_SELECT} WHERE {ARTIST_HAS_ALBUM}{}
+         LIMIT ?1 OFFSET ?2",
+        artist_order(order)
     );
     Ok(sqlx::query_as::<_, ArtistRow>(sqlx::AssertSqlSafe(sql))
         .bind(limit.max(0))
@@ -857,13 +852,50 @@ const ALBUM_SELECT: &str =
 const ARTIST_SELECT: &str =
     "SELECT id, name, album_count, cover_art, image_url, starred FROM artists";
 
-fn album_order(order: &str, by_artist: bool) -> &'static str {
+/// The listable-artist predicate: the artist list is driven by real album
+/// rows, not by the provider's `album_count` snapshot.
+const ARTIST_HAS_ALBUM: &str = "EXISTS (SELECT 1 FROM albums WHERE albums.artist_id = artists.id)";
+
+/// True when the artist list is ordered by album count (`Artists → Albums`).
+pub(crate) fn is_albums_order(order: &str) -> bool {
+    order == "Albums"
+}
+
+/// The `ORDER BY` clause for the album list, normalized so the section
+/// buckets are contiguous: the `#` / `A..Z` / `Unknown` ranks and the
+/// case-insensitive name key come from [`crate::sections`], the same
+/// expressions the section `GROUP BY` counts.
+fn album_order(order: &str, by_artist: bool) -> String {
+    let name = nocase_ltrim("name");
     match (by_artist, order) {
-        (_, "Name") => " ORDER BY name",
-        (_, "Year") => " ORDER BY year DESC, name",
-        (_, "Recent") => " ORDER BY created DESC, name",
-        (true, _) => " ORDER BY artist, name",
-        (false, _) => " ORDER BY year, name",
+        (_, "Name") => format!(" ORDER BY {}, {name}", alpha_rank("name")),
+        (_, "Year") => format!(" ORDER BY {} DESC, {name}", year_expr("year")),
+        // The month bucket is the GROUP BY key; leading with it keeps each
+        // month's rows contiguous even when a provider timestamp carries a
+        // non-UTC offset (strftime normalizes to UTC, raw text does not).
+        (_, "Recent") => format!(
+            " ORDER BY {} DESC, {} DESC, {name}",
+            recent_month_expr("created"),
+            recent_expr("created")
+        ),
+        (true, _) => format!(
+            " ORDER BY {}, {}, {name}",
+            alpha_rank("artist"),
+            nocase_ltrim("artist")
+        ),
+        // The artist page's album grid keeps its year-first order; it is
+        // never windowed or sectioned.
+        (false, _) => " ORDER BY year, name".to_string(),
+    }
+}
+
+/// The `ORDER BY` clause for the artist list, shared by the first page
+/// (`artists_limited`) and the virtual-list windows (`artists_range`).
+fn artist_order(order: &str) -> String {
+    if is_albums_order(order) {
+        format!(" ORDER BY album_count DESC, {}", nocase_ltrim("name"))
+    } else {
+        format!(" ORDER BY {}, {}", alpha_rank("name"), nocase_ltrim("name"))
     }
 }
 
@@ -879,17 +911,25 @@ const SONG_SELECT: &str =
 const EFFECTIVE_DISC: &str =
     "CASE WHEN s.disc_number IS NULL OR s.disc_number <= 0 THEN 1 ELSE s.disc_number END";
 
-fn song_order(order: &str) -> &'static str {
+fn song_order(order: &str) -> String {
+    let title = nocase_ltrim("s.title");
+    let artist = nocase_ltrim("s.artist");
+    let album = nocase_ltrim("s.album");
     match order {
-        "Name" => " ORDER BY s.title, s.artist, s.album",
-        "Year" => " ORDER BY s.year DESC, s.title, s.artist",
-        "Recent" => " ORDER BY s.created DESC, s.title, s.artist",
-        _ => {
-            " ORDER BY s.artist, s.album,
-                      CASE WHEN s.disc_number IS NULL OR s.disc_number <= 0 THEN 1
-                           ELSE s.disc_number END,
-                      s.track, s.title"
-        }
+        "Name" => format!(
+            " ORDER BY {}, {title}, {artist}, {album}",
+            alpha_rank("s.title")
+        ),
+        "Year" => format!(" ORDER BY {} DESC, {title}, {artist}", year_expr("s.year")),
+        "Recent" => format!(
+            " ORDER BY {} DESC, {} DESC, {title}, {artist}",
+            recent_month_expr("s.created"),
+            recent_expr("s.created")
+        ),
+        _ => format!(
+            " ORDER BY {}, {artist}, {album}, {EFFECTIVE_DISC}, s.track, {title}",
+            alpha_rank("s.artist")
+        ),
     }
 }
 
@@ -1119,4 +1159,308 @@ pub async fn song_scopes(
         );
     }
     Ok(scopes)
+}
+
+// ---------------------------------------------------------------------------
+// Section projections (GeneralMarkings: non-selectable library headers)
+// ---------------------------------------------------------------------------
+
+/// The grouped-read row shape: the two TEXT bucket keys [`SectionGrouping`]
+/// projects plus the row count.
+type GroupKeys = (Option<String>, String, i64);
+
+/// The row set one grouped section read covers.
+enum SectionFilter<'a> {
+    /// The whole table.
+    All,
+    /// The whole table narrowed by one predicate (with an optional bind).
+    Where {
+        condition: &'static str,
+        bind: Option<&'a str>,
+    },
+    /// A downloaded-id subset (chunked by [`crate::cache::IN_BATCH`]),
+    /// optionally narrowed by one more predicate.
+    Ids {
+        ids: &'a [&'a str],
+        condition: Option<&'static str>,
+        bind: Option<&'a str>,
+    },
+}
+
+/// The alphabetical bucket supplier of an album list order.
+fn album_section_grouping(order: &str) -> SectionGrouping {
+    match order {
+        "Name" => SectionGrouping::Letter {
+            column: "name",
+            unknown: UNKNOWN_ALBUM,
+        },
+        "Year" => SectionGrouping::Year { column: "year" },
+        "Recent" => SectionGrouping::Recent { column: "created" },
+        _ => SectionGrouping::Letter {
+            column: "artist",
+            unknown: UNKNOWN_ARTIST,
+        },
+    }
+}
+
+/// The alphabetical bucket supplier of a song list order.
+fn song_section_grouping(order: &str) -> SectionGrouping {
+    match order {
+        "Name" => SectionGrouping::Letter {
+            column: "s.title",
+            unknown: UNKNOWN_TITLE,
+        },
+        "Year" => SectionGrouping::Year { column: "s.year" },
+        "Recent" => SectionGrouping::Recent {
+            column: "s.created",
+        },
+        _ => SectionGrouping::Letter {
+            column: "s.artist",
+            unknown: UNKNOWN_ARTIST,
+        },
+    }
+}
+
+/// The alphabetical bucket supplier of an artist list order.
+fn artist_section_grouping(order: &str) -> SectionGrouping {
+    if is_albums_order(order) {
+        SectionGrouping::Tier {
+            column: "album_count",
+        }
+    } else {
+        SectionGrouping::Letter {
+            column: "name",
+            unknown: UNKNOWN_ARTIST,
+        }
+    }
+}
+
+/// Sum grouped rows into one bucket map. Chunked reads call this per chunk so
+/// a bucket split across chunks merges back into one section.
+fn accumulate_section_buckets(
+    buckets: &mut std::collections::BTreeMap<SectionBucket, usize>,
+    grouping: SectionGrouping,
+    rows: Vec<GroupKeys>,
+) {
+    for (key, letter, count) in rows {
+        let bucket = grouping.bucket(key.as_deref(), &letter);
+        *buckets.entry(bucket).or_insert(0) += count.max(0) as usize;
+    }
+}
+
+/// The one grouped section read every library list goes through: the same
+/// `GROUP BY` normalization for the whole table and for the chunked
+/// downloaded-id subset, merged into a single bucket map.
+async fn section_buckets(
+    pool: &SqlitePool,
+    from: &str,
+    grouping: SectionGrouping,
+    filter: SectionFilter<'_>,
+) -> Result<std::collections::BTreeMap<SectionBucket, usize>> {
+    let projection = grouping.projection();
+    let mut buckets = std::collections::BTreeMap::new();
+    match filter {
+        SectionFilter::All => {
+            let sql = format!("SELECT {projection}, COUNT(*) {from} GROUP BY {projection}");
+            let rows: Vec<GroupKeys> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+                .fetch_all(pool)
+                .await?;
+            accumulate_section_buckets(&mut buckets, grouping, rows);
+        }
+        SectionFilter::Where { condition, bind } => {
+            let sql = format!(
+                "SELECT {projection}, COUNT(*) {from} WHERE {condition} GROUP BY {projection}"
+            );
+            let mut query = sqlx::query_as::<_, GroupKeys>(sqlx::AssertSqlSafe(sql));
+            if let Some(value) = bind {
+                query = query.bind(value);
+            }
+            accumulate_section_buckets(&mut buckets, grouping, query.fetch_all(pool).await?);
+        }
+        SectionFilter::Ids {
+            ids,
+            condition,
+            bind,
+        } => {
+            for chunk in ids.chunks(crate::cache::IN_BATCH) {
+                let mut builder = sqlx::QueryBuilder::new(format!(
+                    "SELECT {projection}, COUNT(*) {from} WHERE id IN ("
+                ));
+                crate::cache::push_in_list(&mut builder, chunk);
+                if let Some(condition) = condition {
+                    builder.push(" AND ");
+                    builder.push(condition);
+                }
+                builder.push(format!(" GROUP BY {projection}"));
+                let mut query = builder.build_query_as::<GroupKeys>();
+                if let Some(value) = bind {
+                    query = query.bind(value);
+                }
+                accumulate_section_buckets(&mut buckets, grouping, query.fetch_all(pool).await?);
+            }
+        }
+    }
+    Ok(buckets)
+}
+
+/// Group one list and paint its sections; the shared tail of every builder.
+async fn sections_of(
+    pool: &SqlitePool,
+    from: &str,
+    grouping: SectionGrouping,
+    filter: SectionFilter<'_>,
+) -> Result<Vec<Section>> {
+    let buckets = section_buckets(pool, from, grouping, filter).await?;
+    Ok(sections_from_buckets(buckets, grouping.letter_unknown()))
+}
+
+/// Sections of the album list, optionally scoped to one artist name.
+pub async fn album_sections(
+    pool: &SqlitePool,
+    order: &str,
+    artist: Option<&str>,
+) -> Result<Vec<Section>> {
+    let grouping = album_section_grouping(order);
+    let filter = match artist {
+        Some(artist) => SectionFilter::Where {
+            condition: "artist = ?",
+            bind: Some(artist),
+        },
+        None => SectionFilter::All,
+    };
+    sections_of(pool, " FROM albums", grouping, filter).await
+}
+
+/// Sections of the downloaded album subset, optionally scoped to one artist.
+pub async fn album_sections_filtered(
+    pool: &SqlitePool,
+    order: &str,
+    ids: &[&str],
+    artist: Option<&str>,
+) -> Result<Vec<Section>> {
+    let grouping = album_section_grouping(order);
+    sections_of(
+        pool,
+        " FROM albums",
+        grouping,
+        SectionFilter::Ids {
+            ids,
+            condition: artist.is_some().then_some("artist = ?"),
+            bind: artist,
+        },
+    )
+    .await
+}
+
+/// Sections of the full song list.
+pub async fn song_sections(pool: &SqlitePool, order: &str) -> Result<Vec<Section>> {
+    sections_of(
+        pool,
+        " FROM songs s",
+        song_section_grouping(order),
+        SectionFilter::All,
+    )
+    .await
+}
+
+/// Sections of the downloaded song subset.
+pub async fn song_sections_filtered(
+    pool: &SqlitePool,
+    order: &str,
+    ids: &[&str],
+) -> Result<Vec<Section>> {
+    sections_of(
+        pool,
+        " FROM songs s",
+        song_section_grouping(order),
+        SectionFilter::Ids {
+            ids,
+            condition: None,
+            bind: None,
+        },
+    )
+    .await
+}
+
+/// Sections of the full artist list.
+pub async fn artist_sections(pool: &SqlitePool, order: &str) -> Result<Vec<Section>> {
+    sections_of(
+        pool,
+        " FROM artists",
+        artist_section_grouping(order),
+        SectionFilter::Where {
+            condition: ARTIST_HAS_ALBUM,
+            bind: None,
+        },
+    )
+    .await
+}
+
+/// Sections of the downloaded artist subset.
+pub async fn artist_sections_filtered(
+    pool: &SqlitePool,
+    order: &str,
+    ids: &[&str],
+) -> Result<Vec<Section>> {
+    sections_of(
+        pool,
+        " FROM artists",
+        artist_section_grouping(order),
+        SectionFilter::Ids {
+            ids,
+            condition: Some(ARTIST_HAS_ALBUM),
+            bind: None,
+        },
+    )
+    .await
+}
+
+/// The downloaded `Artists → Albums` list: artists with at least one downloaded
+/// album, sorted by downloaded album count (descending) then by the shared
+/// case-insensitive name key. This is the materialized list the offline count
+/// sections and the virtual-list window both slice, so they cannot disagree
+/// (the server's `album_count` order would put the headers on the wrong rows).
+pub async fn artists_for_albums_filtered(
+    pool: &SqlitePool,
+    downloaded_counts: &HashMap<String, i64>,
+) -> Result<Vec<ArtistRow>> {
+    let ids: Vec<&str> = downloaded_counts
+        .iter()
+        .filter(|(_, count)| **count > 0)
+        .map(|(id, _)| id.as_str())
+        .collect();
+    let mut artists = Vec::with_capacity(ids.len());
+    for chunk in ids.chunks(crate::cache::IN_BATCH) {
+        let mut builder = sqlx::QueryBuilder::new(format!("{ARTIST_SELECT} WHERE id IN ("));
+        crate::cache::push_in_list(&mut builder, chunk);
+        builder.push(" AND ");
+        builder.push(ARTIST_HAS_ALBUM);
+        artists.extend(
+            builder
+                .build_query_as::<ArtistRow>()
+                .fetch_all(pool)
+                .await?,
+        );
+    }
+    artists.sort_by_cached_key(|artist| {
+        (
+            std::cmp::Reverse(downloaded_counts.get(&artist.id).copied().unwrap_or(0)),
+            nocase_ltrim_key(&artist.name),
+        )
+    });
+    Ok(artists)
+}
+
+/// The album-count tier sections of the materialized offline artists list.
+pub fn artist_album_sections(
+    artists: &[ArtistRow],
+    downloaded_counts: &HashMap<String, i64>,
+) -> Vec<Section> {
+    let mut buckets: std::collections::BTreeMap<SectionBucket, usize> =
+        std::collections::BTreeMap::new();
+    for artist in artists {
+        let count = downloaded_counts.get(&artist.id).copied().unwrap_or(0);
+        *buckets.entry(SectionBucket::Tier(tier(count))).or_insert(0) += 1;
+    }
+    sections_from_buckets(buckets, "")
 }

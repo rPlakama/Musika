@@ -28,7 +28,15 @@ use std::collections::{HashMap, HashSet};
 use anyhow::bail;
 
 use crate::db::Dbs;
-use crate::model::Row;
+use crate::model::{Row, Section};
+
+/// A surface's row count plus the section projection that partitions it
+/// (GeneralMarkings): `sections` covers exactly `total` rows from 0, each one
+/// starting where the previous ended.
+pub(crate) struct SurfaceSections {
+    pub(crate) total: usize,
+    pub(crate) sections: Vec<Section>,
+}
 
 /// Rows read per batch while streaming a filtered window. Bounds the filtered
 /// reader's memory to this many rows instead of the whole catalog.
@@ -112,94 +120,52 @@ where
     }
 }
 
-/// Counts the library rows whose id is in one downloaded-id set, chunked by
-/// [`crate::cache::IN_BATCH`] so the count never materializes a full table.
-async fn count_filtered(
-    pool: &sqlx::sqlite::SqlitePool,
-    select: &'static str,
-    ids: &[&str],
-    tail: &'static str,
-    bind: Option<&str>,
-) -> anyhow::Result<usize> {
-    let mut total = 0usize;
-    for chunk in ids.chunks(crate::cache::IN_BATCH) {
-        let mut builder = sqlx::QueryBuilder::new(select);
-        crate::cache::push_in_list(&mut builder, chunk);
-        builder.push(tail);
-        let mut query = builder.build_query_scalar::<i64>();
-        if let Some(value) = bind {
-            query = query.bind(value);
-        }
-        let count: i64 = query.fetch_one(pool).await?;
-        total += count.max(0) as usize;
-    }
-    Ok(total)
-}
-
-pub(crate) async fn count(
+/// Counts the surface and builds its section projection from the same
+/// normalized keys the window `ORDER BY` uses (GeneralMarkings).
+///
+/// Unfiltered lists read one grouped query per section kind. Filtered lists
+/// (`offline` or the downloaded ordering) group the downloaded-id subset in
+/// [`crate::cache::IN_BATCH`] chunks and merge the buckets, so the count and
+/// the headers stay bounded by the downloaded catalog (N-08). `Artists →
+/// Albums` offline is the one counted sort: its tier sections come from the
+/// downloaded album counts, not the server's `album_count` snapshot.
+pub(crate) async fn count_and_sections(
     dbs: &Dbs,
     surface: &str,
     key: &str,
     order: &str,
     offline: bool,
-) -> anyhow::Result<usize> {
-    if let Some(catalog) = surface_filter(dbs, order, offline).await? {
-        // Count exactly what the window reader can show: the filtered library
-        // lists (a dangling download id must not make the virtual list believe
-        // in a row that has no metadata). N-08: SQL does the filtering, so the
-        // per-count RAM stays bounded by the id list, not the full catalog.
-        return match surface {
-            "albums" => {
-                let artist = (!key.is_empty()).then_some(key);
-                let ids: Vec<&str> = catalog.albums.keys().map(String::as_str).collect();
-                let tail = if artist.is_some() {
-                    " AND artist = ?"
-                } else {
-                    ""
-                };
-                count_filtered(
-                    &dbs.library,
-                    "SELECT COUNT(*) FROM albums WHERE id IN (",
-                    &ids,
-                    tail,
-                    artist,
-                )
-                .await
-            }
-            "artists" => {
-                let ids: Vec<&str> = catalog.artists.keys().map(String::as_str).collect();
-                count_filtered(
-                    &dbs.library,
-                    "SELECT COUNT(*) FROM artists WHERE id IN (",
-                    &ids,
-                    " AND EXISTS (SELECT 1 FROM albums WHERE albums.artist_id = artists.id)",
-                    None,
-                )
-                .await
-            }
-            "songs" => {
-                let ids: Vec<&str> = catalog.songs.iter().map(String::as_str).collect();
-                count_filtered(
-                    &dbs.library,
-                    "SELECT COUNT(*) FROM songs WHERE id IN (",
-                    &ids,
-                    "",
-                    None,
-                )
-                .await
-            }
-            other => bail!("unknown row surface: {other}"),
-        };
-    }
-    match surface {
-        "albums" => {
+) -> anyhow::Result<SurfaceSections> {
+    let filter = surface_filter(dbs, order, offline).await?;
+    let sections = match (surface, &filter) {
+        ("albums", Some(catalog)) => {
             let artist = (!key.is_empty()).then_some(key);
-            Ok(crate::library::album_count(&dbs.library, artist).await?)
+            let ids: Vec<&str> = catalog.albums.keys().map(String::as_str).collect();
+            crate::library::album_sections_filtered(&dbs.library, order, &ids, artist).await?
         }
-        "artists" => Ok(crate::library::artist_count(&dbs.library).await?),
-        "songs" => Ok(crate::library::song_count(&dbs.library).await?),
-        other => bail!("unknown row surface: {other}"),
-    }
+        ("albums", None) => {
+            let artist = (!key.is_empty()).then_some(key);
+            crate::library::album_sections(&dbs.library, order, artist).await?
+        }
+        ("artists", Some(catalog)) if crate::library::is_albums_order(order) => {
+            let artists =
+                crate::library::artists_for_albums_filtered(&dbs.library, &catalog.artists).await?;
+            crate::library::artist_album_sections(&artists, &catalog.artists)
+        }
+        ("artists", Some(catalog)) => {
+            let ids: Vec<&str> = catalog.artists.keys().map(String::as_str).collect();
+            crate::library::artist_sections_filtered(&dbs.library, order, &ids).await?
+        }
+        ("artists", None) => crate::library::artist_sections(&dbs.library, order).await?,
+        ("songs", Some(catalog)) => {
+            let ids: Vec<&str> = catalog.songs.iter().map(String::as_str).collect();
+            crate::library::song_sections_filtered(&dbs.library, order, &ids).await?
+        }
+        ("songs", None) => crate::library::song_sections(&dbs.library, order).await?,
+        (other, _) => bail!("unknown row surface: {other}"),
+    };
+    let total = sections.iter().map(|section| section.count).sum();
+    Ok(SurfaceSections { total, sections })
 }
 
 pub(crate) async fn window(
@@ -255,6 +221,16 @@ pub(crate) async fn window(
         }
         "artists" => {
             let artists = match &filter {
+                // The offline album-count order sorts by the downloaded count,
+                // not the server's `album_count`: slice the same materialized
+                // list the tier sections are cut from instead of scanning the
+                // online order (which would misalign every header).
+                Some(catalog) if crate::library::is_albums_order(order) => {
+                    let sorted =
+                        crate::library::artists_for_albums_filtered(&dbs.library, &catalog.artists)
+                            .await?;
+                    sorted.into_iter().skip(start).take(count).collect()
+                }
                 Some(catalog) => {
                     scan_filtered(
                         start,

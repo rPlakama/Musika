@@ -87,6 +87,7 @@ mod scrobble;
 )]
 mod scroll_memory;
 mod search;
+mod sections;
 mod session;
 mod sqlite;
 mod startup;

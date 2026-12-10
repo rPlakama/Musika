@@ -126,6 +126,8 @@ mod scrobble;
 
 mod rows;
 
+mod sections;
+
 /// Sync reconciliation (ARC: library changes vs removals/additions).
 mod sync_reconcile;
 

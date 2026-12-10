@@ -246,6 +246,16 @@ enum LineSurface {
     Status,
 }
 
+/// The list surface a deferred fold follow belongs to. A fold retargets the
+/// viewport only after the post-fold row count has been laid out; the pending
+/// request is tagged so the right surface is followed when it lands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FoldSurface {
+    Library,
+    Page,
+    Queue,
+}
+
 struct SearchState {
     editor: TextModal,
     rows: Vec<Row>,
@@ -1006,6 +1016,89 @@ pub(in crate::ui) fn target_row_hover_fill(
     );
 }
 
+/// A row is settled when neither the stagger reveal nor the post-fold settle
+/// moves it; settled rows paint with no extra animation wrapper at all.
+const ROW_FOLD_SETTLED_OPACITY: f32 = 0.999;
+const ROW_FOLD_SETTLED_OFFSET_PX: f32 = 0.01;
+
+/// The fold reveal+settle transform for one painted item row, or `None` when
+/// the row is settled and must paint with no extra element.
+///
+/// The two animation channels compose multiplicatively: the section's
+/// staggered unfold reveal (opacity/y slide down) and the surface's post-fold
+/// settle (rows below a just-folded header are pulled up into place). Both are
+/// paint-space offsets, so the outer row box the `uniform_list` measures never
+/// changes.
+pub(in crate::ui) fn row_fold_transform<K: PartialEq>(
+    motion: &anim::FoldMotionState<K>,
+    sections: &SectionIndex,
+    data_idx: usize,
+    display_idx: usize,
+    row_h: f32,
+    clock: &anim::Clock,
+) -> Option<(f32, f32)> {
+    let (_, section) = sections.section_for_data(data_idx)?;
+    let local_idx = data_idx.saturating_sub(section.data_start);
+    let (reveal_opacity, reveal_offset) = motion.row_reveal_state(section, local_idx, row_h, clock);
+    let settle = motion.settle_state(display_idx, row_h, clock);
+    let opacity = reveal_opacity * settle.map_or(1.0, |(opacity, _)| opacity);
+    let offset = reveal_offset + settle.map_or(0.0, |(_, offset)| offset);
+    let active = opacity < ROW_FOLD_SETTLED_OPACITY || offset.abs() > ROW_FOLD_SETTLED_OFFSET_PX;
+    active.then_some((opacity, offset))
+}
+
+/// The transient positioning wrapper a mid-fold row paints its content in.
+/// `.relative()` shifts the paint without changing the outer row box the
+/// `uniform_list` measures; the outer box is clipped so a shifted row cannot
+/// bleed into its neighbour. Only active rows build this element.
+fn fold_wrapper(opacity: f32, offset: f32) -> gpui::Div {
+    div()
+        .relative()
+        .top(px(offset))
+        .opacity(opacity)
+        .flex()
+        .items_center()
+        .gap_2()
+        .w_full()
+}
+
+/// Append one row's single content element, wrapping it in the reveal/settle
+/// transform while a fold animation is active. Settled rows append directly
+/// and allocate zero extra elements.
+pub(in crate::ui) fn fold_row<D>(
+    row: D,
+    transform: Option<(f32, f32)>,
+    content: impl IntoElement,
+) -> D
+where
+    D: ParentElement + Styled,
+{
+    match transform {
+        None => row.child(content),
+        Some((opacity, offset)) => row
+            .overflow_hidden()
+            .child(fold_wrapper(opacity, offset).child(content)),
+    }
+}
+
+/// [`fold_row`] for rows whose content is a flat child list (the queue row
+/// paints cover, labels and marks as siblings under its own flex layout).
+pub(in crate::ui) fn fold_row_children<D>(
+    row: D,
+    transform: Option<(f32, f32)>,
+    children: Vec<gpui::AnyElement>,
+) -> D
+where
+    D: ParentElement + Styled,
+{
+    match transform {
+        None => row.children(children),
+        Some((opacity, offset)) => row
+            .overflow_hidden()
+            .child(fold_wrapper(opacity, offset).children(children)),
+    }
+}
+
 /// The superior bar's projection of the open page. Borrowed from
 /// [`PageState`] so opening/rendering the bar does not clone its identity
 /// strings; the action code that mutates a page reads what it needs first.
@@ -1319,6 +1412,18 @@ struct AppRoot {
     library_folds: std::collections::HashMap<(Scope, usize), std::collections::HashSet<String>>,
     page_folds: std::collections::HashMap<(PageKind, String), std::collections::HashSet<String>>,
     queue_folds: std::collections::HashSet<String>,
+    /// Per-surface section fold animations (RetractAnim). Each store keys its
+    /// `Behavior`s by section label and seeds (settles silently) when the
+    /// surface identity it is handed changes; a live toggle animates through
+    /// [`anim::FoldMotionState::on_toggle`].
+    library_fold_motion: anim::FoldMotionState<(Scope, usize)>,
+    page_fold_motion: anim::FoldMotionState<(PageKind, String)>,
+    queue_fold_motion: anim::FoldMotionState<()>,
+    /// A fold happened this frame: its animated viewport follow is deferred
+    /// until the new `uniform_list` layout has necessarily been measured, so
+    /// the final offset uses the post-fold stride instead of the stale one.
+    /// Holds the surface and the frame the request was armed on.
+    pending_fold_follow: Option<(FoldSurface, u64)>,
     /// Logical queue cursor across section/queue changes.
     queue_focus: Option<FocusedSlot>,
     /// Previous queue section projection, so a track/queue change can remap
@@ -1504,6 +1609,7 @@ impl AppRoot {
         })
         .detach();
 
+        let visuals = Visuals::default();
         let mut app = Self {
             focus,
             client,
@@ -1546,7 +1652,7 @@ impl AppRoot {
             clipboard_ids: Vec::new(),
             paste_backup: None,
             last_player_index: 0,
-            visuals: Visuals::default(),
+            visuals,
             image_cache: image_cache::new_cache(cx),
             image_cache_entries: 0,
             image_cache_bytes: 0,
@@ -1648,6 +1754,10 @@ impl AppRoot {
             library_folds: std::collections::HashMap::new(),
             page_folds: std::collections::HashMap::new(),
             queue_folds: std::collections::HashSet::new(),
+            library_fold_motion: anim::FoldMotionState::new(visuals.motion),
+            page_fold_motion: anim::FoldMotionState::new(visuals.motion),
+            queue_fold_motion: anim::FoldMotionState::new(visuals.motion),
+            pending_fold_follow: None,
             queue_focus: None,
             queue_sections_prev: None,
             pending_library_focus: None,

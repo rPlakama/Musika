@@ -784,6 +784,10 @@ impl AppRoot {
         self.hovered_section = None;
         self.queue_open = !self.queue_open;
         if self.queue_open {
+            // Opening the drawer settles its fold state: the queue may have
+            // advanced while it was closed, and replaying an old fold on
+            // coincident labels would look like a phantom animation.
+            self.queue_fold_motion.clear();
             self.land_queue_data(self.player.index());
         }
         cx.notify();
@@ -1574,7 +1578,7 @@ impl AppRoot {
             let sections = self.queue_sections();
             match sections.display_to_slot(self.queue_list.cursor) {
                 Some(DisplaySlot::Header { section_idx, .. }) => {
-                    self.toggle_queue_fold(section_idx);
+                    self.toggle_queue_fold(section_idx, true);
                 }
                 Some(DisplaySlot::Item(data_idx)) => {
                     self.player.jump(data_idx);
@@ -1591,7 +1595,7 @@ impl AppRoot {
         } else {
             match self.view.cursor_slot() {
                 Some(DisplaySlot::Header { section_idx, .. }) => {
-                    self.toggle_library_fold(section_idx);
+                    self.toggle_library_fold(section_idx, true);
                 }
                 Some(DisplaySlot::Item(data_idx)) => {
                     let row = self.view.rows.get(data_idx).cloned();

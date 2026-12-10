@@ -48,6 +48,13 @@ impl Render for AppRoot {
             crate::debug_log!("GPUI trace: frame {}", self.frames);
         }
         self.clock.tick();
+        // RetractAnim: record the painted row counts the lists are about to be
+        // handed, apply a fold follow deferred until the post-fold layout has
+        // been measured, and advance the per-surface fold animations. The view
+        // tree below reads the animated fold state.
+        self.note_fold_measurements();
+        self.apply_pending_fold_follow();
+        self.drive_fold_motion(window);
         // Cover images are finite: anything nothing asked for in the last two
         // frames (a page we just left, a closed overlay) is unloaded here, so a
         // travel session holds one screen's covers instead of every cover it
@@ -568,6 +575,68 @@ impl Render for AppRoot {
 }
 
 impl AppRoot {
+    /// Record the painted row count each scroll surface hands its
+    /// `uniform_list` this frame.
+    ///
+    /// [`scroll_modal::ScrollModal`] only trusts its cached prepaint stride
+    /// when the current count matches the count it was measured for, so a fold
+    /// (which changes `display_len()` before the list re-measures) cannot derive
+    /// a bogus row height.
+    fn note_fold_measurements(&mut self) {
+        let library_len = self.view.display_len();
+        let page_len = self.page.as_ref().map_or(0, state::PageState::display_len);
+        let queue_len = self.queue_sections().display_len();
+        self.library_scroll.note_measured(library_len);
+        self.page_scroll_modal.note_measured(page_len);
+        self.queue_scroll_modal.note_measured(queue_len);
+    }
+
+    /// Apply a fold follow once the post-fold `uniform_list` layout has
+    /// necessarily been measured (the toggle frame plus one prepaint).
+    fn apply_pending_fold_follow(&mut self) {
+        let Some((surface, armed)) = self.pending_fold_follow else {
+            return;
+        };
+        if !fold_follow_due(self.frames, armed) {
+            return;
+        }
+        self.pending_fold_follow = None;
+        match surface {
+            FoldSurface::Library => self.follow_library(true),
+            FoldSurface::Page => self.follow_page(true),
+            FoldSurface::Queue => self.follow_queue(true),
+        }
+    }
+
+    /// Once-per-frame fold animation maintenance, and the one place the
+    /// `"section-fold"` frame chain is requested: a fold arms a deferred
+    /// follow, so the chain must outlive the animation for that follow to
+    /// arrive. All three stores are advanced (never short-circuited) so every
+    /// finished one-shot is dropped even while another surface animates.
+    fn drive_fold_motion(&mut self, window: &Window) {
+        let animating = self.library_fold_motion.advance(&self.clock)
+            | self.page_fold_motion.advance(&self.clock)
+            | self.queue_fold_motion.advance(&self.clock);
+        if animating || self.pending_fold_follow.is_some() {
+            request_frame(window, "section-fold");
+        }
+    }
+}
+
+/// Frames a deferred fold follow waits before it re-targets the viewport: the
+/// toggle frame plus one prepaint, so the post-fold row count has been laid out.
+const FOLD_FOLLOW_FRAMES: u64 = 2;
+
+/// Whether a follow armed on `armed_frame` may run on `frame`.
+///
+/// `render` bumps the frame counter before the previous frame's element tree
+/// has necessarily been prepainted, so the follow waits two frames: the toggle
+/// frame and one full layout pass of the post-fold list.
+fn fold_follow_due(frame: u64, armed_frame: u64) -> bool {
+    frame.wrapping_sub(armed_frame) >= FOLD_FOLLOW_FRAMES
+}
+
+impl AppRoot {
     /// Minimal full-window surface shown when the core was not reachable at
     /// startup; `UiUpdate::Connected` clears `awaiting_core` and the real UI
     /// takes over.
@@ -706,7 +775,7 @@ fn root_key_context(
 
 #[cfg(test)]
 mod tests {
-    use super::{resize_recenter_now, root_key_context};
+    use super::{fold_follow_due, resize_recenter_now, root_key_context};
 
     #[test]
     fn settings_and_description_modals_own_the_key_context() {
@@ -732,6 +801,20 @@ mod tests {
             root_key_context(false, false, false, true, true),
             "settings"
         );
+    }
+
+    #[test]
+    fn a_fold_follow_waits_for_the_post_fold_layout() {
+        // Armed on the toggle frame: the same frame and the next one are too
+        // early, because the post-fold list has not been laid out yet.
+        assert!(!fold_follow_due(10, 10));
+        assert!(!fold_follow_due(11, 10));
+        // One prepaint later the measured stride exists: follow now.
+        assert!(fold_follow_due(12, 10));
+        assert!(fold_follow_due(13, 10));
+        // The frame counter wraps; the wait must still be exact, not latched.
+        assert!(!fold_follow_due(0, u64::MAX));
+        assert!(fold_follow_due(1, u64::MAX));
     }
 
     #[test]

@@ -477,3 +477,125 @@ mod fullscreen_identity_tests {
         assert!(title + artist + 40.0 + 8.0 <= 360.0 + 1e-4);
     }
 }
+
+#[cfg(test)]
+mod fold_motion_wiring_tests {
+    use super::*;
+    use crate::model::{Section, SectionKind};
+
+    fn section(label: &str, data_start: usize, count: usize) -> Section {
+        Section {
+            label: label.to_string(),
+            kind: SectionKind::Letter,
+            data_start,
+            count,
+        }
+    }
+
+    fn sections() -> SectionIndex {
+        SectionIndex::new(4, vec![section("A", 0, 2), section("B", 2, 2)])
+    }
+
+    fn motion() -> anim::FoldMotionState<()> {
+        anim::FoldMotionState::new(visuals::Motion::default())
+    }
+
+    #[test]
+    fn settled_rows_paint_with_no_fold_transform() {
+        let clock = anim::Clock::new();
+        let index = sections();
+        let motion = motion();
+        for data_idx in 0..index.data_len() {
+            let display_idx = index.data_to_display(data_idx);
+            assert_eq!(
+                row_fold_transform(&motion, &index, data_idx, display_idx, 50.0, &clock),
+                None,
+                "data row {data_idx} paints with no wrapper until a fold animates"
+            );
+        }
+        // Rows outside every section span never compose a transform either.
+        assert_eq!(
+            row_fold_transform(&motion, &index, 99, 99, 50.0, &clock),
+            None
+        );
+    }
+
+    #[test]
+    fn a_fold_settles_only_the_rows_below_its_header() {
+        let mut clock = anim::Clock::new();
+        let sections = sections();
+        let mut motion = motion();
+        motion.seed((), &sections);
+        let mut folded = sections.clone();
+        assert!(folded.toggle_fold(0));
+        assert!(motion.on_toggle(0, &folded, &clock));
+        // Mid-fold: the rows painted below the folded "A" header are pulled up
+        // into place (offset > 0 means "starts lower, glides up").
+        clock.now = 0.02;
+        let (opacity, offset) = row_fold_transform(&motion, &folded, 2, 2, 50.0, &clock)
+            .expect("a row below the just-folded header is settling");
+        assert!(opacity < 1.0, "it fades in: {opacity}");
+        assert!(offset > 0.0, "it starts below its resting slot: {offset}");
+        // The settle is a one-shot: after the fold beat the row is settled.
+        clock.now = 1.0;
+        assert_eq!(
+            row_fold_transform(&motion, &folded, 2, 2, 50.0, &clock),
+            None
+        );
+    }
+
+    #[test]
+    fn an_unfold_reveals_its_children_in_staggered_order() {
+        let mut clock = anim::Clock::new();
+        let mut folded = sections();
+        assert!(folded.toggle_fold(0));
+        let mut motion = motion();
+        motion.seed((), &folded);
+        assert_eq!(
+            motion.fold_progress("A", &clock),
+            1.0,
+            "seeded settled folded"
+        );
+
+        let mut unfolded = folded.clone();
+        assert!(unfolded.toggle_fold(0));
+        assert!(motion.on_toggle(0, &unfolded, &clock));
+        clock.now = 0.02;
+        let first = row_fold_transform(&motion, &unfolded, 0, 1, 50.0, &clock)
+            .expect("the first row of the unfolding section reveals");
+        let second = row_fold_transform(&motion, &unfolded, 1, 2, 50.0, &clock)
+            .expect("the second row of the unfolding section reveals");
+        assert!(
+            first.0 >= second.0,
+            "the reveal is staggered by row: {first:?} vs {second:?}"
+        );
+        assert!(
+            first.1 < 0.0,
+            "a revealing row slides down into place: {first:?}"
+        );
+        assert!(
+            row_fold_transform(&motion, &unfolded, 2, 4, 50.0, &clock).is_none(),
+            "rows in other sections are not part of A's reveal"
+        );
+    }
+
+    #[test]
+    fn fold_progress_only_animates_the_toggled_section() {
+        let mut clock = anim::Clock::new();
+        let mut motion = motion();
+        // Seed the unfolded projection, then toggle through a reconcile on the
+        // same surface identity: that is the live-projection path.
+        motion.seed((), &sections());
+        let mut folded = sections();
+        assert!(folded.toggle_fold(1));
+        motion.reconcile((), &folded, &clock);
+        clock.now = 0.08;
+        let a = motion.fold_progress("A", &clock);
+        let b = motion.fold_progress("B", &clock);
+        assert_eq!(a, 0.0, "the untouched section stays unfolded");
+        assert!(b > 0.0 && b < 1.0, "the toggled section is mid-fold: {b}");
+        // Unknown labels read settled unfolded; the view can ask for any
+        // header without a lookup of its own.
+        assert_eq!(motion.fold_progress("missing", &clock), 0.0);
+    }
+}

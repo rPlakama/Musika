@@ -99,7 +99,7 @@ impl AppRoot {
                                             DisplaySlot::Header {
                                                 section_idx,
                                                 section,
-                                                folded,
+                                                ..
                                             } => {
                                                 let selected =
                                                     display_index == this.queue_list.cursor;
@@ -109,7 +109,12 @@ impl AppRoot {
                                                     section_header_row(SectionHeaderPaint {
                                                         section_idx,
                                                         section,
-                                                        folded,
+                                                        fold_progress: this
+                                                            .queue_fold_motion
+                                                            .fold_progress(
+                                                                &section.label,
+                                                                &this.clock,
+                                                            ),
                                                         foldable: sections.is_foldable(section_idx),
                                                         selected,
                                                         hovered,
@@ -144,7 +149,10 @@ impl AppRoot {
                                                                 this.select_queue_display(
                                                                     display_index,
                                                                 );
-                                                                this.toggle_queue_fold(section_idx);
+                                                                this.toggle_queue_fold(
+                                                                    section_idx,
+                                                                    false,
+                                                                );
                                                                 cx.notify();
                                                             },
                                                         )),
@@ -180,7 +188,29 @@ impl AppRoot {
                                         let emphasis = this.visuals.row_text_emphasis(text_scale);
                                         let cover_scale = this.visuals.row_cover_scale(scale);
                                         let fonts = this.visuals.fonts;
-                                        items.push(
+                                        let marks = row_mark_icons(
+                                            index,
+                                            "retained-queue-download-pending",
+                                            "retained-queue-download",
+                                            "retained-queue-favorite",
+                                            RowMarks {
+                                                downloaded,
+                                                downloading: pending,
+                                                favorite: track.favorite,
+                                            },
+                                        );
+                                        // Fold reveal/settle is painted inside
+                                        // the fixed row box; the outer height
+                                        // must keep matching the stride.
+                                        let transform = row_fold_transform(
+                                            &this.queue_fold_motion,
+                                            &sections,
+                                            index,
+                                            display_index,
+                                            row_h,
+                                            &this.clock,
+                                        );
+                                        items.push(fold_row_children(
                                             div()
                                                 .id(gpui::ElementId::named_usize(
                                                     if selected {
@@ -223,21 +253,27 @@ impl AppRoot {
                                                     this.select_queue_display(display_index);
                                                     this.player.jump(index);
                                                     cx.notify();
-                                                }))
-                                                .child(CoverImage::new(
-                                                    "retained-cover-queue",
-                                                    index,
-                                                    cover,
-                                                    this.image_cache.clone(),
-                                                    this.queue_scroll_modal.row_h
-                                                        * OVERLAY_ROW_COVER_RATIO,
-                                                    this.queue_scroll_modal.row_h
-                                                        * OVERLAY_ROW_COVER_RATIO,
-                                                    cover_scale,
-                                                    gpui::ObjectFit::Contain,
-                                                    4.0,
-                                                ))
-                                                .child(
+                                                })),
+                                            transform,
+                                            {
+                                                let mut content = Vec::with_capacity(3);
+                                                content.push(
+                                                    CoverImage::new(
+                                                        "retained-cover-queue",
+                                                        index,
+                                                        cover,
+                                                        this.image_cache.clone(),
+                                                        this.queue_scroll_modal.row_h
+                                                            * OVERLAY_ROW_COVER_RATIO,
+                                                        this.queue_scroll_modal.row_h
+                                                            * OVERLAY_ROW_COVER_RATIO,
+                                                        cover_scale,
+                                                        gpui::ObjectFit::Contain,
+                                                        4.0,
+                                                    )
+                                                    .into_any_element(),
+                                                );
+                                                content.push(
                                                     div()
                                                         .flex()
                                                         .flex_col()
@@ -268,20 +304,13 @@ impl AppRoot {
                                                             },
                                                             palette::on_surface_variant(),
                                                             true,
-                                                        )),
-                                                )
-                                                .children(row_mark_icons(
-                                                    index,
-                                                    "retained-queue-download-pending",
-                                                    "retained-queue-download",
-                                                    "retained-queue-favorite",
-                                                    RowMarks {
-                                                        downloaded,
-                                                        downloading: pending,
-                                                        favorite: track.favorite,
-                                                    },
-                                                )),
-                                        );
+                                                        ))
+                                                        .into_any_element(),
+                                                );
+                                                content.extend(marks);
+                                                content
+                                            },
+                                        ));
                                     }
                                     items
                                 },

@@ -132,6 +132,10 @@ impl AppRoot {
                 self.view.restore_selection_anchor(old_selection);
                 self.view.select_display(self.view.list.cursor);
                 self.remember_library_folds();
+                // The cursor restore above can unfold a section for scroll
+                // memory after the fold memory was applied; re-project so the
+                // animation store matches the final projection.
+                self.reconcile_library_fold_motion();
                 self.view.loading = false;
                 self.view.error = None;
                 self.follow_library(false);
@@ -157,6 +161,7 @@ impl AppRoot {
                     return;
                 }
                 self.view.rebuild_covers();
+                self.reconcile_library_fold_motion();
                 self.view.loading = false;
                 self.view.error = None;
                 self.ensure_marks();
@@ -214,6 +219,7 @@ impl AppRoot {
                 self.view.restore_selection_anchor(old_selection);
                 self.view.select_display(self.view.list.cursor);
                 self.remember_library_folds();
+                self.reconcile_library_fold_motion();
                 self.view.rebuild_covers();
                 self.view.loading = false;
                 self.ensure_marks();
@@ -591,6 +597,11 @@ impl AppRoot {
                 }
                 page.select_display(page.list.cursor);
                 self.remember_page_folds();
+                // `apply_folds` and the cursor/reveal unfolds above are the
+                // final page projection for this payload; re-project the fold
+                // animation onto it (a live refresh keeps in-flight folds,
+                // an `unfold_containing_data` reveal glides instead of snaps).
+                self.reconcile_page_fold_motion();
                 self.follow_page(false);
                 if let Some(display) = reveal_display {
                     self.land_page(display);
@@ -1025,6 +1036,10 @@ impl AppRoot {
         self.queue_folds.clear();
         self.library_folds.clear();
         self.page_folds.clear();
+        self.library_fold_motion.clear();
+        self.page_fold_motion.clear();
+        self.queue_fold_motion.clear();
+        self.pending_fold_follow = None;
         self.pending_library_focus = None;
         self.hovered_section = None;
         self.queue_anim = anim::Behavior::new(0.0);

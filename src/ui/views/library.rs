@@ -127,7 +127,7 @@ impl AppRoot {
                                 DisplaySlot::Header {
                                     section_idx,
                                     section,
-                                    folded,
+                                    ..
                                 } => {
                                     let selected = display_index == this.view.list.cursor;
                                     let hovered = this.hovered_section
@@ -142,7 +142,9 @@ impl AppRoot {
                                     let header = section_header_row(SectionHeaderPaint {
                                         section_idx,
                                         section,
-                                        folded,
+                                        fold_progress: this
+                                            .library_fold_motion
+                                            .fold_progress(&section.label, &this.clock),
                                         foldable: true,
                                         selected,
                                         hovered,
@@ -180,7 +182,7 @@ impl AppRoot {
                                             ))
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.select_library_display(display_index);
-                                                this.toggle_library_fold(section_idx);
+                                                this.toggle_library_fold(section_idx, false);
                                                 cx.notify();
                                             })),
                                     );
@@ -195,11 +197,24 @@ impl AppRoot {
                                     .selection
                                     .contains(this.view.list.cursor, display_index);
                             let hovered = this.hovered_row == Some(index);
+                            // Fold reveal/settle is painted inside the fixed
+                            // row box: the outer height must keep matching the
+                            // `uniform_list` stride.
+                            let transform = row_fold_transform(
+                                &this.library_fold_motion,
+                                &this.view.sections,
+                                index,
+                                display_index,
+                                row_h,
+                                &this.clock,
+                            );
                             let Some(row) = this.view.rows.get(index) else {
                                 // RowWindow blank slot: a waving grey placeholder
-                                // until the live window lands.
+                                // until the live window lands. It reveals with
+                                // its section like a loaded row, so holes never
+                                // pop ahead of the rows around them.
                                 perf::request_frame(window, "library-window-hole");
-                                items.push(
+                                items.push(fold_row(
                                     div()
                                         .id(index)
                                         .w_full()
@@ -212,9 +227,10 @@ impl AppRoot {
                                             palette::secondary_container()
                                         } else {
                                             palette::surface()
-                                        }))
-                                        .child(loading_placeholder(index, row_h)),
-                                );
+                                        })),
+                                    transform,
+                                    loading_placeholder(index, row_h),
+                                ));
                                 continue;
                             };
                             let (scale, text_scale) = this.row_emphasis(
@@ -232,7 +248,7 @@ impl AppRoot {
                                 selected,
                                 hovered,
                             );
-                            items.push(
+                            items.push(fold_row(
                                 div()
                                     .id(gpui::ElementId::named_usize(
                                         if selected {
@@ -268,22 +284,23 @@ impl AppRoot {
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.select_library_display(display_index);
                                         cx.notify();
-                                    }))
-                                    .child(this.row_content(
-                                        row,
-                                        this.view.cover(index),
-                                        &line_query,
-                                        RowPaint {
-                                            flags: LIBRARY_ROW_FLAGS,
-                                            surface: LineSurface::Library,
-                                            index,
-                                            selected,
-                                            height: row_h,
-                                            cover_scale,
-                                            emphasis,
-                                        },
-                                    )),
-                            );
+                                    })),
+                                transform,
+                                this.row_content(
+                                    row,
+                                    this.view.cover(index),
+                                    &line_query,
+                                    RowPaint {
+                                        flags: LIBRARY_ROW_FLAGS,
+                                        surface: LineSurface::Library,
+                                        index,
+                                        selected,
+                                        height: row_h,
+                                        cover_scale,
+                                        emphasis,
+                                    },
+                                ),
+                            ));
                         }
                         items
                     }),

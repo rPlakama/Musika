@@ -189,6 +189,26 @@ impl SectionIndex {
         self.entries.len()
     }
 
+    /// Section index and section containing `data_idx`, or `None` for a row
+    /// outside every section span (leading rows, gaps between sections, or past
+    /// the data end). `O(log G)` via `partition_point`.
+    ///
+    /// Fold state is irrelevant here: a hidden row still belongs to its
+    /// section, so callers can map a painted item back to its section for the
+    /// unfold reveal.
+    pub fn section_for_data(&self, data_idx: usize) -> Option<(usize, &Section)> {
+        if data_idx >= self.data_len {
+            return None;
+        }
+        let idx = self
+            .entries
+            .partition_point(|entry| entry.section.data_start <= data_idx)
+            .checked_sub(1)?;
+        let entry = self.entries.get(idx)?;
+        let end = entry.section.data_start.saturating_add(entry.section.count);
+        (data_idx < end).then_some((idx, &entry.section))
+    }
+
     /// Data index → display index. A hidden item maps to its folded header so
     /// callers that only need a visible anchor (scroll memory, reveal) land on
     /// the fold instead of a row that is not painted.
@@ -365,10 +385,6 @@ impl SectionIndex {
     }
 
     /// The sections in painted order.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "fold API used by tests and future keybindings")
-    )]
     pub fn iter(&self) -> impl Iterator<Item = &Section> {
         self.entries.iter().map(|entry| &entry.section)
     }
@@ -377,10 +393,6 @@ impl SectionIndex {
         self.entries.get(section_idx).map(|entry| &entry.section)
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "fold API used by tests and future keybindings")
-    )]
     pub fn is_folded(&self, section_idx: usize) -> bool {
         self.entries
             .get(section_idx)
@@ -442,10 +454,13 @@ impl SectionIndex {
     /// Unfold the section that contains `data_idx`. Returns true when a folded
     /// section was opened; already-unfolded/unsectioned rows are a no-op.
     pub fn unfold_containing_data(&mut self, data_idx: usize) -> bool {
-        let Some(entry) = self.entries.iter_mut().find(|entry| {
-            data_idx >= entry.section.data_start
-                && data_idx < entry.section.data_start.saturating_add(entry.section.count)
-        }) else {
+        let Some(section_idx) = self
+            .section_for_data(data_idx)
+            .map(|(section_idx, _)| section_idx)
+        else {
+            return false;
+        };
+        let Some(entry) = self.entries.get_mut(section_idx) else {
             return false;
         };
         if !entry.folded {
@@ -938,6 +953,43 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn section_for_data_resolves_interior_rows_and_boundaries() {
+        let index = SectionIndex::new(6, vec![section("A", 0, 2), section("B", 2, 4)]);
+        let a = section("A", 0, 2);
+        let b = section("B", 2, 4);
+        // First section starts at data 0, so its first row is also a boundary.
+        assert_eq!(index.section_for_data(0), Some((0, &a)));
+        assert_eq!(index.section_for_data(1), Some((0, &a)));
+        assert_eq!(index.section_for_data(2), Some((1, &b)));
+        assert_eq!(index.section_for_data(5), Some((1, &b)));
+    }
+
+    #[test]
+    fn section_for_data_returns_none_for_gaps_and_out_of_bounds() {
+        // Leading rows 0..2, section A 2..4, gap at 4, section B 5..7.
+        let mut index = SectionIndex::new(7, vec![section("A", 2, 2), section("B", 5, 2)]);
+        let a = section("A", 2, 2);
+        let b = section("B", 5, 2);
+        assert_eq!(index.section_for_data(0), None);
+        assert_eq!(index.section_for_data(1), None);
+        assert_eq!(index.section_for_data(2), Some((0, &a)));
+        assert_eq!(index.section_for_data(3), Some((0, &a)));
+        assert_eq!(index.section_for_data(4), None);
+        assert_eq!(index.section_for_data(5), Some((1, &b)));
+        assert_eq!(index.section_for_data(6), Some((1, &b)));
+        // Past the data end, even at usize::MAX.
+        assert_eq!(index.section_for_data(7), None);
+        assert_eq!(index.section_for_data(usize::MAX), None);
+        // Folded sections still own their hidden rows.
+        assert!(index.toggle_fold(1));
+        assert_eq!(index.section_for_data(6), Some((1, &b)));
+
+        // No sections and no rows are the identity projection.
+        assert_eq!(SectionIndex::new(6, Vec::new()).section_for_data(3), None);
+        assert_eq!(SectionIndex::default().section_for_data(0), None);
     }
 
     #[test]

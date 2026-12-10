@@ -50,6 +50,19 @@ impl AppRoot {
     pub(in crate::ui) fn apply_library_folds(&mut self) {
         let labels = self.library_fold_labels();
         self.view.apply_folds(&labels);
+        // The fold projection just changed under the animation store: seed a
+        // new library surface settled, keep every surviving label's in-flight
+        // animation, and animate a surviving label whose target changed.
+        self.reconcile_library_fold_motion();
+    }
+
+    /// Re-project the library fold animation after its sections changed.
+    pub(in crate::ui) fn reconcile_library_fold_motion(&mut self) {
+        self.library_fold_motion.reconcile(
+            (self.view.scope, self.view.order),
+            &self.view.sections,
+            &self.clock,
+        );
     }
 
     /// Persist the current library projection's fold labels after a restore
@@ -62,6 +75,16 @@ impl AppRoot {
         } else {
             self.library_folds.insert(key, labels);
         }
+    }
+
+    /// Re-project the page fold animation after its sections changed.
+    pub(in crate::ui) fn reconcile_page_fold_motion(&mut self) {
+        let Some(page) = self.page.as_ref() else {
+            return;
+        };
+        let key = page_motion_key(page);
+        self.page_fold_motion
+            .reconcile(key, &page.sections, &self.clock);
     }
 
     /// Persist the open page's fold labels after a restore/reveal.
@@ -79,9 +102,17 @@ impl AppRoot {
     }
 
     /// Toggle one library section and remember it for this scope/order.
-    pub(in crate::ui) fn toggle_library_fold(&mut self, section_idx: usize) {
+    ///
+    /// `from_keyboard` clears the pointer-hovered header: a fold shifts every
+    /// display index after it, so a stale hovered index would highlight a
+    /// different section until the pointer moves. The click path keeps its
+    /// hover because the pointer is still on the header it clicked.
+    pub(in crate::ui) fn toggle_library_fold(&mut self, section_idx: usize, from_keyboard: bool) {
         if self.view.sections.section(section_idx).is_none() {
             return;
+        }
+        if from_keyboard {
+            self.hovered_section = None;
         }
         // Folding shifts every painted index after the header. Keep the
         // logical focus and the visual range on the same data rows instead of
@@ -101,7 +132,12 @@ impl AppRoot {
         }
         self.view.restore_selection_anchor(selection_anchor);
         self.view.select_display(self.view.list.cursor);
-        self.follow_library(false);
+        self.library_fold_motion
+            .on_toggle(section_idx, &self.view.sections, &self.clock);
+        // Glide immediately (a clamped bottom edge should ease, not snap),
+        // then re-target once the post-fold layout is measured.
+        arm_fold_follow(self, FoldSurface::Library);
+        self.follow_library(true);
         self.ensure_library_window();
     }
 
@@ -175,13 +211,20 @@ impl AppRoot {
             None => self.queue_list.cursor,
         };
         self.queue_list.select(cursor, sections.display_len());
+        // The queue has at most three sections, so a per-frame reconcile is
+        // cheap. Label-keyed reconciliation keeps "Up Next" animating across a
+        // track advance that inserts "Played" and shifts every later section.
+        self.queue_fold_motion.reconcile((), &sections, &self.clock);
     }
 
-    pub(in crate::ui) fn toggle_queue_fold(&mut self, section_idx: usize) {
+    pub(in crate::ui) fn toggle_queue_fold(&mut self, section_idx: usize, from_keyboard: bool) {
         let sections = self.queue_sections();
         if !sections.is_foldable(section_idx) {
             // The active track must always stay visible.
             return;
+        }
+        if from_keyboard {
+            self.hovered_section = None;
         }
         let selection_anchor = self.queue_selection_anchor_data();
         let mut sections = self.queue_sections();
@@ -192,9 +235,12 @@ impl AppRoot {
         } else {
             self.queue_folds = labels;
         }
+        self.queue_fold_motion
+            .on_toggle(section_idx, &sections, &self.clock);
         self.sync_queue_cursor();
         self.restore_queue_selection_anchor(selection_anchor);
-        self.follow_queue(false);
+        arm_fold_follow(self, FoldSurface::Queue);
+        self.follow_queue(true);
     }
 
     pub(in crate::ui) fn follow_queue(&mut self, animated: bool) {
@@ -267,12 +313,15 @@ impl AppRoot {
             .unwrap_or_default()
     }
 
-    pub(in crate::ui) fn toggle_page_fold(&mut self, section_idx: usize) {
+    pub(in crate::ui) fn toggle_page_fold(&mut self, section_idx: usize, from_keyboard: bool) {
         let Some(page) = self.page.as_ref() else {
             return;
         };
         if page.sections.section(section_idx).is_none() {
             return;
+        }
+        if from_keyboard {
+            self.hovered_section = None;
         }
         let key = page_fold_key(&page.descriptor);
         let focus = page.focused_slot();
@@ -290,8 +339,11 @@ impl AppRoot {
             }
             page.restore_selection_anchor(selection_anchor);
             page.select_display(page.list.cursor);
+            self.page_fold_motion
+                .on_toggle(section_idx, &page.sections, &self.clock);
         }
-        self.follow_page(false);
+        arm_fold_follow(self, FoldSurface::Page);
+        self.follow_page(true);
     }
 
     /// Data rows covered by the library selection (headers skipped).
@@ -786,6 +838,10 @@ impl AppRoot {
         self.status_focus = None;
         self.pending_page_reveal = None;
         self.hovered_section = None;
+        // A new page identity settles its fold animation instead of replaying
+        // an older page's in-flight fold on coincident labels.
+        self.page_fold_motion.clear();
+        self.pending_fold_follow = None;
         self.request_page_notes(&descriptor);
         self.remember_current();
         self.hovered_page = None;
@@ -830,6 +886,8 @@ impl AppRoot {
         self.retract_playback();
         self.status_focus = None;
         self.hovered_section = None;
+        self.page_fold_motion.clear();
+        self.pending_fold_follow = None;
         self.remember_current();
         match self.travel.back() {
             Some(descriptor) => {
@@ -861,6 +919,8 @@ impl AppRoot {
         self.remember_current();
         if let Some(descriptor) = self.travel.step(delta) {
             self.retract_playback();
+            self.page_fold_motion.clear();
+            self.pending_fold_follow = None;
             self.page = Some(PageState::new(descriptor.clone()));
             self.request_page_notes(&descriptor);
             self.bridge.load_page(descriptor);
@@ -917,7 +977,7 @@ impl AppRoot {
         let Some(index) = page.cursor_item() else {
             // A disc header toggles instead of activating a track.
             if let Some(DisplaySlot::Header { section_idx, .. }) = page.cursor_slot() {
-                self.toggle_page_fold(section_idx);
+                self.toggle_page_fold(section_idx, true);
             }
             return;
         };
@@ -1051,6 +1111,27 @@ fn page_fold_key(descriptor: &PageDescriptor) -> (PageKind, String) {
     (descriptor.kind, descriptor.id.clone())
 }
 
+/// Animation identity of the open page.
+///
+/// S2 keys the fold animation on the page identity, exactly like the session
+/// fold memory; S5 extends this to the plan's
+/// `(PageKind, String, Option<ArtistView>)` key and fills the artist
+/// sub-scope/order so folding `"2024"` under `Albums/Year` never collides with
+/// another artist order.
+fn page_motion_key(page: &PageState) -> (PageKind, String) {
+    (page.descriptor.kind, page.descriptor.id.clone())
+}
+
+/// Arm the deferred post-prepaint follow for a fold.
+///
+/// A fold changes `display_len()` before the `uniform_list` re-measures, so
+/// following immediately would target the stale pre-fold stride. The store
+/// remembers the surface and the current frame; render applies it once the new
+/// layout has necessarily been painted.
+fn arm_fold_follow(app: &mut AppRoot, surface: FoldSurface) {
+    app.pending_fold_follow = Some((surface, app.frames));
+}
+
 /// Turn the painted data clusters into bounded row-window requests. Each
 /// cluster is padded by 20 rows so wheel scrolling does not refetch every row;
 /// adjacent padded ranges merge; a merged span longer than
@@ -1129,10 +1210,10 @@ fn window_requests(
 mod tests {
     use super::{
         AppRoot, cap_window, library_fold_key, marks_signature, needs_page_prune, page_fold_key,
-        prune_page_emphases, remap_selection_anchor, window_requests,
+        page_motion_key, prune_page_emphases, remap_selection_anchor, window_requests,
     };
     use crate::ui::sections::SectionIndex;
-    use crate::ui::{LineSurface, PageDescriptor, PageKind, RowEmphasis, Scope};
+    use crate::ui::{LineSurface, PageDescriptor, PageKind, PageState, RowEmphasis, Scope};
     use std::collections::HashMap;
 
     fn rows<'a>(ids: &'a [(&'a str, &'a str)]) -> impl Iterator<Item = (&'a str, &'a str)> + 'a {
@@ -1187,6 +1268,35 @@ mod tests {
             page_fold_key(&album),
             page_fold_key(&artist),
             "page kind is part of the page key"
+        );
+    }
+
+    #[test]
+    fn page_motion_keys_are_scoped_to_the_page_identity() {
+        let album = PageState::new(PageDescriptor::new(PageKind::Album, "x"));
+        let same = PageState::new(PageDescriptor::new(PageKind::Album, "x"));
+        let other_id = PageState::new(PageDescriptor::new(PageKind::Album, "y"));
+        let other_kind = PageState::new(PageDescriptor::new(PageKind::Artist, "x"));
+        assert_eq!(page_motion_key(&album), page_motion_key(&same));
+        assert_eq!(
+            page_motion_key(&album),
+            (PageKind::Album, "x".to_string()),
+            "S2 keys on the page identity; S5 appends the artist sub-view"
+        );
+        assert_eq!(
+            page_motion_key(&album),
+            page_fold_key(&album.descriptor),
+            "the animation key mirrors the session fold-memory key for now"
+        );
+        assert_ne!(
+            page_motion_key(&album),
+            page_motion_key(&other_id),
+            "the page id is part of the animation key"
+        );
+        assert_ne!(
+            page_motion_key(&album),
+            page_motion_key(&other_kind),
+            "the page kind is part of the animation key"
         );
     }
 

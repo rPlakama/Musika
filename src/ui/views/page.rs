@@ -219,7 +219,7 @@ impl AppRoot {
                         DisplaySlot::Header {
                             section_idx,
                             section,
-                            folded,
+                            ..
                         } => {
                             let selected = display_index == page.list.cursor;
                             let hovered =
@@ -234,7 +234,9 @@ impl AppRoot {
                             let header = section_header_row(SectionHeaderPaint {
                                 section_idx,
                                 section,
-                                folded,
+                                fold_progress: this
+                                    .page_fold_motion
+                                    .fold_progress(&section.label, &this.clock),
                                 foldable: true,
                                 selected,
                                 hovered,
@@ -266,7 +268,7 @@ impl AppRoot {
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.status_focus = None;
                                         this.select_page_display(display_index);
-                                        this.toggle_page_fold(section_idx);
+                                        this.toggle_page_fold(section_idx, false);
                                         cx.notify();
                                     })),
                             );
@@ -300,7 +302,18 @@ impl AppRoot {
                     let cover_scale = this.visuals.row_cover_scale(scale);
                     let emphasis = this.visuals.row_text_emphasis(text_scale);
                     let box_ = row_box(SectionSurface::Page, row_h);
-                    items.push(
+                    // Fold reveal/settle is painted inside the fixed row box;
+                    // the outer height/margin must keep matching the
+                    // `uniform_list` stride.
+                    let transform = row_fold_transform(
+                        &this.page_fold_motion,
+                        &page.sections,
+                        index,
+                        display_index,
+                        row_h,
+                        &this.clock,
+                    );
+                    items.push(fold_row(
                         div()
                             .id(gpui::ElementId::named_usize(
                                 if selected {
@@ -340,22 +353,23 @@ impl AppRoot {
                                 this.follow_page(true);
                                 this.activate_page_cursor();
                                 cx.notify();
-                            }))
-                            .child(this.row_content(
-                                row,
-                                cover,
-                                &line_query,
-                                RowPaint {
-                                    flags: row_flags,
-                                    surface: LineSurface::Page,
-                                    index,
-                                    selected,
-                                    height: row_h,
-                                    cover_scale,
-                                    emphasis,
-                                },
-                            )),
-                    );
+                            })),
+                        transform,
+                        this.row_content(
+                            row,
+                            cover,
+                            &line_query,
+                            RowPaint {
+                                flags: row_flags,
+                                surface: LineSurface::Page,
+                                index,
+                                selected,
+                                height: row_h,
+                                cover_scale,
+                                emphasis,
+                            },
+                        ),
+                    ));
                 }
                 items
             }),

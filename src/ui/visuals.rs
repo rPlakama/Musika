@@ -4,7 +4,7 @@
 //! their own literals. Changing the feel of every row then means editing this
 //! file, not each surface.
 
-use crate::ui::anim::Curve;
+use crate::ui::anim::{Curve, STANDARD_MS};
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Visuals {
@@ -111,6 +111,15 @@ pub struct Motion {
     pub lyrics_fade_ms: f32,
     /// Lyric-centering glide when the active line changes.
     pub lyrics_scroll_ms: f32,
+    /// One section's header/fold settle. Mirrors `anim::STANDARD_MS`; the
+    /// unfold reveal and the fold retraction both run for this long.
+    pub section_fold_ms: f32,
+    /// One row's staggered fade/slide when its section unfolds.
+    pub section_reveal_ms: f32,
+    /// Extra delay per revealed row (`REVEAL_STAGGER_CAP` rows at most).
+    pub section_stagger_ms: f32,
+    /// Maximum slide distance for a revealing (or retracting) row, in px.
+    pub section_slide_px: f32,
 }
 
 impl Default for Motion {
@@ -129,6 +138,13 @@ impl Default for Motion {
             lyrics_line_ms: 400.0,
             lyrics_fade_ms: 400.0,
             lyrics_scroll_ms: 300.0,
+            // Folding a section and retracting the rows below it share the
+            // standard motion beat; the child reveal runs slightly longer so
+            // the staggered rows overlap instead of marching.
+            section_fold_ms: STANDARD_MS,
+            section_reveal_ms: 180.0,
+            section_stagger_ms: 12.0,
+            section_slide_px: 12.0,
         }
     }
 }
@@ -183,6 +199,14 @@ mod tests {
         assert_eq!(visuals.motion.lyrics_scrim, 0.525);
         assert_eq!(visuals.motion.lyrics_line_ms, 400.0);
         assert_eq!(visuals.motion.lyrics_scroll_ms, 300.0);
+        // Section fold choreography: folding/retraction is the standard beat,
+        // the reveal is a touch longer with a 12 ms stagger capped by the
+        // animation state, and the slide never exceeds 12 px.
+        assert_eq!(visuals.motion.section_fold_ms, STANDARD_MS);
+        assert_eq!(visuals.motion.section_fold_ms, 160.0);
+        assert_eq!(visuals.motion.section_reveal_ms, 180.0);
+        assert_eq!(visuals.motion.section_stagger_ms, 12.0);
+        assert_eq!(visuals.motion.section_slide_px, 12.0);
         assert_eq!(visuals.focus.ring_inset, 4.0);
         assert_eq!(visuals.focus.ring_alpha, 0.45);
         assert_eq!(visuals.focus.line_alpha, 0.45);

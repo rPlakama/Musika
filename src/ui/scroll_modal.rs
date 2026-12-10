@@ -85,6 +85,10 @@ pub struct ScrollModal {
     pub row_h: f32,
     pub row_ref: Option<f32>,
     pub profile: ScrollProfile,
+    /// Row count the bound `uniform_list` was last laid out for, recorded by
+    /// [`Self::note_measured`]. Its cached item size is only valid for this
+    /// count.
+    pub last_measured_count: Option<usize>,
 }
 
 impl ScrollModal {
@@ -95,7 +99,26 @@ impl ScrollModal {
             row_h: profile.nominal_row_h,
             row_ref: None,
             profile,
+            last_measured_count: None,
         }
+    }
+
+    /// Record that the bound list was just laid out for `count` rows.
+    ///
+    /// `uniform_list` caches the measured item size during prepaint; surfaces
+    /// call this once per frame with the row count they handed the list. Until
+    /// that count changes, [`Self::measured_row_h`] and [`Self::target_y`] may
+    /// trust the cached measurement. A fold changes `display_len()` before the
+    /// list re-measures, so the recorded count goes stale and targeting falls
+    /// back to `self.row_h` plus a computed max offset instead of dividing the
+    /// pre-fold content height by the post-fold count.
+    pub fn note_measured(&mut self, count: usize) {
+        self.last_measured_count = Some(count);
+    }
+
+    /// Whether the cached item size belongs to `count` painted rows.
+    fn measurement_is_fresh(&self, count: usize) -> bool {
+        self.last_measured_count == Some(count)
     }
 
     pub fn viewport_height(&self) -> f32 {
@@ -121,6 +144,13 @@ impl ScrollModal {
     /// the same stride the rows are painted at.
     fn measured_row_h(&self, count: usize) -> f32 {
         if count == 0 {
+            return self.row_h;
+        }
+        // The cached item size is from the previous prepaint. Only trust it
+        // when it was measured for this exact row count: a fold changes the
+        // count before the list re-measures, and the old content height divided
+        // by the new count would derive a bogus stride for one frame.
+        if !self.measurement_is_fresh(count) {
             return self.row_h;
         }
         let content_h = self
@@ -162,12 +192,16 @@ impl ScrollModal {
     pub fn target_y(&self, count: usize, cursor: usize) -> f32 {
         let viewport = self.viewport();
         let row_h = self.measured_row_h(count);
-        let actual_max = f32::from(self.handle.0.borrow().base_handle.max_offset().height);
-        if actual_max > 0.0 {
-            target_y_max(row_h, cursor, viewport, actual_max)
-        } else {
-            target_y(row_h, count, cursor, viewport)
+        if self.measurement_is_fresh(count) {
+            let actual_max = f32::from(self.handle.0.borrow().base_handle.max_offset().height);
+            if actual_max > 0.0 {
+                return target_y_max(row_h, cursor, viewport, actual_max);
+            }
         }
+        // Stale measurement: the handle's max offset still describes the
+        // pre-fold content height, so derive the ceiling from the current
+        // count and stride instead.
+        target_y(row_h, count, cursor, viewport)
     }
 
     pub fn start(&mut self, count: usize, cursor: usize, animated: bool, now: f64) {
@@ -275,6 +309,8 @@ impl ScrollModal {
     pub fn reset_metrics(&mut self) {
         self.row_ref = None;
         self.row_h = self.profile.nominal_row_h;
+        // The cached item size belongs to the retired layout.
+        self.last_measured_count = None;
     }
 
     #[cfg_attr(
@@ -439,5 +475,97 @@ mod fixed_metrics_tests {
         assert_eq!(modal.row_h, 56.0);
         assert!(!modal.ensure_metrics(800.0));
         assert_eq!(modal.row_h, 56.0);
+    }
+}
+
+#[cfg(test)]
+mod stale_measurement_tests {
+    use gpui::{ItemSize, px, size};
+
+    use super::*;
+
+    /// Install the cached prepaint measurement the bound `uniform_list` would
+    /// hold after laying out rows of `row_h` height.
+    fn set_measurement(modal: &ScrollModal, row_h: f32, count: usize) {
+        let content_h = row_h * count as f32;
+        modal.handle.0.borrow_mut().last_item_size = Some(ItemSize {
+            item: size(px(400.0), px(row_h)),
+            contents: size(px(400.0), px(content_h)),
+        });
+    }
+
+    #[test]
+    fn a_fresh_measurement_pins_the_painted_stride() {
+        let mut modal = ScrollModal::new(LIBRARY);
+        modal.row_h = 74.0;
+        set_measurement(&modal, 75.0, 60);
+        modal.note_measured(60);
+
+        assert_eq!(modal.last_measured_count, Some(60));
+        // The uniform list paints 75 px rows (one px off the logical row_h).
+        assert_eq!(modal.measured_row_h(60), 75.0);
+        // 60 rows * 75 - 600 px viewport (no real window): the last row clamps
+        // to the measured content end.
+        assert_eq!(modal.target_y(60, 59), 60.0 * 75.0 - 600.0);
+    }
+
+    #[test]
+    fn a_stale_measurement_after_a_small_fold_is_ignored() {
+        let mut modal = ScrollModal::new(LIBRARY);
+        modal.row_h = 74.0;
+        // Pre-fold layout: 100 rows at 74 px.
+        set_measurement(&modal, 74.0, 100);
+        modal.note_measured(100);
+        assert_eq!(modal.measured_row_h(100), 74.0);
+
+        // Folding five rows changes the count by 5% before the list repaints.
+        // The stale content height divided by 95 is 77.9 px — still inside the
+        // profile's ±15% plausibility window, so only the count match can
+        // reject it.
+        let stale_stride = 74.0 * 100.0 / 95.0;
+        assert!((stale_stride / modal.row_h - 1.0).abs() <= 0.15);
+        assert_eq!(modal.measured_row_h(95), 74.0);
+        // ...and target_y must use count * row_h, not the stale handle max.
+        assert_eq!(modal.target_y(95, 94), 95.0 * 74.0 - 600.0);
+
+        // Once the post-fold layout is recorded the measured stride is trusted
+        // again.
+        set_measurement(&modal, 75.0, 95);
+        modal.note_measured(95);
+        assert_eq!(modal.measured_row_h(95), 75.0);
+        assert_eq!(modal.target_y(95, 94), 95.0 * 75.0 - 600.0);
+    }
+
+    #[test]
+    fn a_large_count_change_ignores_the_pre_fold_measurement() {
+        let mut modal = ScrollModal::new(LIBRARY);
+        modal.row_h = 58.0;
+        // Pre-fold layout: 100 rows at 58 px, then a fold removes 40% of the
+        // rows. The stale content height divided by 60 is 96.7 px (67% over
+        // row_h), which the profile's plausibility guard already rejects — and
+        // the count mismatch rejects it before that check even runs.
+        set_measurement(&modal, 58.0, 100);
+        modal.note_measured(100);
+        assert_eq!(modal.measured_row_h(60), 58.0);
+        assert_eq!(modal.target_y(60, 59), 60.0 * 58.0 - 600.0);
+
+        // Even a wrongly-recorded count cannot make an implausible stride
+        // trusted: the ±15% profile guard stays in force.
+        modal.note_measured(60);
+        assert_eq!(modal.measured_row_h(60), 58.0);
+        assert_eq!(modal.target_y(60, 59), 60.0 * 58.0 - 600.0);
+    }
+
+    #[test]
+    fn resetting_metrics_invalidates_the_measurement() {
+        let mut modal = ScrollModal::new(LIBRARY);
+        modal.row_h = 74.0;
+        set_measurement(&modal, 74.0, 100);
+        modal.note_measured(100);
+        assert!(modal.measurement_is_fresh(100));
+        modal.reset_metrics();
+        assert_eq!(modal.last_measured_count, None);
+        assert!(!modal.measurement_is_fresh(100));
+        assert_eq!(modal.measured_row_h(100), LIBRARY.nominal_row_h);
     }
 }

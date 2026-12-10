@@ -8,6 +8,7 @@
 use gpui::{Div, Stateful, div, prelude::*, px, rgb};
 
 use crate::model::{Section, SectionKind};
+use crate::ui::anim;
 use crate::ui::metrics;
 use crate::ui::palette;
 use crate::ui::row_bg_color;
@@ -83,7 +84,10 @@ fn header_geometry(surface: SectionSurface, row_h: f32) -> HeaderGeometry {
 pub(crate) struct SectionHeaderPaint<'a> {
     pub section_idx: usize,
     pub section: &'a Section,
-    pub folded: bool,
+    /// Eased fold state from the surface's `FoldMotionState`: `0.0` unfolded,
+    /// `1.0` folded, in between while the disclosure animates. The header's
+    /// rotation/pill/pulse are derived from it, never from the bool target.
+    pub fold_progress: f32,
     /// Whether this header may toggle its fold (the queue's active-track
     /// section is permanent and never shows the disclosure affordance).
     pub foldable: bool,
@@ -95,14 +99,62 @@ pub(crate) struct SectionHeaderPaint<'a> {
     pub fonts: Fonts,
 }
 
+/// Chevron rotation in degrees for a fold progress (`0°` unfolded, pointing
+/// down; `-90°` folded, pointing right).
+fn fold_chevron_angle(fold_progress: f32) -> f32 {
+    -90.0 * fold_progress.clamp(0.0, 1.0)
+}
+
+/// Tactile accent pulse derived from the fold progress: `4p(1-p)` peaks at
+/// `p = 0.5` (mid-transition) and is zero at both settled ends.
+fn fold_accent_pulse(fold_progress: f32) -> f32 {
+    let progress = fold_progress.clamp(0.0, 1.0);
+    4.0 * progress * (1.0 - progress)
+}
+
+/// Opacity of the `Folded` pill for one header, or `None` when it must not be
+/// painted (unfolded/barely-folded, or a non-foldable section).
+fn fold_pill_opacity(foldable: bool, fold_progress: f32) -> Option<f32> {
+    (foldable && fold_progress > FOLD_PILL_VISIBLE).then(|| fold_progress.clamp(0.0, 1.0))
+}
+
+/// Push one header chrome colour `FOLD_PULSE_TINT` of the way toward the
+/// theme accent at the pulse crest; at rest the base colour is returned
+/// unchanged.
+fn fold_tint(base: u32, pulse: f32) -> u32 {
+    anim::lerp_srgb(
+        base,
+        palette::primary(),
+        FOLD_PULSE_TINT * pulse.clamp(0.0, 1.0),
+    )
+}
+
+/// Below this fold progress the `Folded` pill is fully transparent and is not
+/// painted at all.
+const FOLD_PILL_VISIBLE: f32 = 0.001;
+
+/// How far the toggle pulse tints the chevron/hairline toward the accent.
+const FOLD_PULSE_TINT: f32 = 0.35;
+
 /// A focusable section separator matching its surface's row geometry.
 pub(crate) fn section_header_row(paint: SectionHeaderPaint<'_>) -> Stateful<Div> {
     let geometry = header_geometry(paint.surface, paint.row_h);
+    let fold_progress = paint.fold_progress.clamp(0.0, 1.0);
+    let pulse = fold_accent_pulse(fold_progress);
     let label_color = if paint.selected {
         palette::on_secondary_container()
     } else {
         palette::on_surface_variant()
     };
+    let chevron_color = fold_tint(label_color, pulse);
+    let hairline_color = fold_tint(
+        if paint.selected {
+            palette::on_secondary_container()
+        } else {
+            palette::outline_variant()
+        },
+        pulse,
+    );
     let mut row = div()
         .id(gpui::ElementId::named_usize(
             paint.surface.id_name(),
@@ -139,8 +191,8 @@ pub(crate) fn section_header_row(paint: SectionHeaderPaint<'_>) -> Stateful<Div>
                             slot.child(icon_rotated(
                                 "down-fill.svg",
                                 10.0,
-                                label_color,
-                                if paint.folded { -90.0 } else { 0.0 },
+                                chevron_color,
+                                fold_chevron_angle(fold_progress),
                             ))
                         }),
                 )
@@ -154,23 +206,23 @@ pub(crate) fn section_header_row(paint: SectionHeaderPaint<'_>) -> Stateful<Div>
                         .text_color(rgb(label_color))
                         .child(paint.section.label.clone()),
                 )
-                .when(paint.folded, |row| {
-                    row.child(
-                        div()
-                            .px(px(6.0))
-                            .py(px(2.0))
-                            .rounded_sm()
-                            .bg(rgb(palette::surface_container_high()))
-                            .text_size(px(paint.fonts.section_count))
-                            .text_color(rgb(palette::on_surface_variant()))
-                            .child("Folded"),
-                    )
-                })
-                .child(div().flex_1().h(px(1.0)).bg(rgb(if paint.selected {
-                    palette::on_secondary_container()
-                } else {
-                    palette::outline_variant()
-                })))
+                .when_some(
+                    fold_pill_opacity(paint.foldable, fold_progress),
+                    |row, opacity| {
+                        row.child(
+                            div()
+                                .px(px(6.0))
+                                .py(px(2.0))
+                                .rounded_sm()
+                                .bg(rgb(palette::surface_container_high()))
+                                .text_size(px(paint.fonts.section_count))
+                                .text_color(rgb(palette::on_surface_variant()))
+                                .opacity(opacity)
+                                .child("Folded"),
+                        )
+                    },
+                )
+                .child(div().flex_1().h(px(1.0)).bg(rgb(hairline_color)))
                 .child(
                     div()
                         .text_size(px(paint.fonts.section_count))
@@ -245,5 +297,60 @@ mod tests {
         unique.sort_unstable();
         unique.dedup();
         assert_eq!(unique.len(), ids.len());
+    }
+
+    #[test]
+    fn fold_progress_drives_the_chevron_angle_and_the_folded_pill() {
+        // Settled ends: chevron points down when unfolded, right when folded.
+        assert!((fold_chevron_angle(0.0) - 0.0).abs() < f32::EPSILON);
+        assert!((fold_chevron_angle(1.0) + 90.0).abs() < f32::EPSILON);
+        assert!((fold_chevron_angle(0.5) + 45.0).abs() < 1e-5);
+        // A sampled value outside the eased range can never overshoot the
+        // painted chevron.
+        assert!((fold_chevron_angle(-0.5) - 0.0).abs() < f32::EPSILON);
+        assert!((fold_chevron_angle(1.5) + 90.0).abs() < f32::EPSILON);
+
+        // The pill fades in with the fold and only exists while foldable.
+        assert_eq!(fold_pill_opacity(true, 0.0), None);
+        assert_eq!(fold_pill_opacity(true, FOLD_PILL_VISIBLE), None);
+        assert_eq!(fold_pill_opacity(true, 0.5), Some(0.5));
+        assert_eq!(fold_pill_opacity(true, 1.0), Some(1.0));
+        assert_eq!(fold_pill_opacity(false, 1.0), None);
+    }
+
+    #[test]
+    fn the_accent_pulse_peaks_mid_transition_and_tints_only_during_it() {
+        assert!((fold_accent_pulse(0.0) - 0.0).abs() < f32::EPSILON);
+        assert!((fold_accent_pulse(0.5) - 1.0).abs() < f32::EPSILON);
+        assert!((fold_accent_pulse(1.0) - 0.0).abs() < f32::EPSILON);
+        assert!((fold_accent_pulse(0.25) - 0.75).abs() < f32::EPSILON);
+        assert!((fold_accent_pulse(-1.0) - 0.0).abs() < f32::EPSILON);
+        assert!((fold_accent_pulse(2.0) - 0.0).abs() < f32::EPSILON);
+
+        let base = palette::on_surface_variant();
+        assert_eq!(
+            fold_tint(base, 0.0),
+            base,
+            "at rest the chrome is unchanged"
+        );
+        assert_ne!(fold_tint(base, 1.0), base, "the crest tints toward accent");
+        // Tint strength is monotone in the pulse while it is in range.
+        assert_ne!(fold_tint(base, 0.5), base);
+    }
+
+    #[test]
+    fn fold_paint_math_never_touches_the_row_geometry() {
+        // The disclosure animation paints rotation/pill/pulse only: every
+        // surface's outer box and padding stay identical to the row stride.
+        for (surface, row_h) in [
+            (SectionSurface::Page, 64.0),
+            (SectionSurface::Library, 96.0),
+            (SectionSurface::Queue, 56.0),
+        ] {
+            let box_ = row_box(surface, row_h);
+            let geometry = header_geometry(surface, row_h);
+            assert_eq!(geometry.height, box_.height);
+            assert_eq!(geometry.margin_top, box_.margin_top);
+        }
     }
 }

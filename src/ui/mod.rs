@@ -364,11 +364,8 @@ struct AltTarget {
     /// Set when the board was armed on a section header instead of a row.
     section: Option<AltSectionTarget>,
     /// Rows a selection could not resolve because the virtual window has not
-    /// loaded them. Section verbs never read it; Segment 3 fills and reports it.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "Segment 3 populates and reports this field")
-    )]
+    /// loaded them. A bulk quick action reports them instead of silently
+    /// truncating; Section verbs never read it.
     missing_rows: usize,
 }
 

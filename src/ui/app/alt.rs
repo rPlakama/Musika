@@ -244,6 +244,7 @@ impl AppRoot {
         &self,
         rows: Vec<Row>,
         cursor: usize,
+        missing_rows: usize,
         anchor: (f32, f32),
     ) -> Option<(QuickMenu, AltTarget, (f32, f32))> {
         if rows.is_empty() {
@@ -263,7 +264,7 @@ impl AppRoot {
             ids,
             selection: true,
             section: None,
-            missing_rows: 0,
+            missing_rows,
         };
         Some((
             QuickMenu::selection(Self::quick_kind(kind), all_starred),
@@ -456,7 +457,7 @@ impl AppRoot {
                     .map(|row| (*row).clone())
                     .collect::<Vec<_>>();
                 if let Some(hit) =
-                    self.alt_selection_target(rows, cursor.saturating_sub(lo), anchor)
+                    self.alt_selection_target(rows, cursor.saturating_sub(lo), 0, anchor)
                 {
                     return Some(hit);
                 }
@@ -541,6 +542,7 @@ impl AppRoot {
                 if let Some(hit) = self.alt_selection_target(
                     rows,
                     cursor,
+                    0,
                     self.alt_scroll_anchor(
                         &self.page_scroll_modal,
                         page.display_cursor(),
@@ -588,9 +590,14 @@ impl AppRoot {
                     .iter()
                     .filter_map(|index| self.view.rows.get(*index).cloned())
                     .collect();
+                // The virtual window only holds live bands: a large selection
+                // can span rows that were never fetched. Carry the shortfall so
+                // the bulk action reports it instead of silently truncating.
+                let missing_rows = indices.len().saturating_sub(rows.len());
                 if let Some(hit) = self.alt_selection_target(
                     rows,
                     cursor,
+                    missing_rows,
                     self.alt_scroll_anchor(
                         &self.library_scroll,
                         self.view.display_cursor(),
@@ -804,6 +811,12 @@ impl AppRoot {
             return;
         }
         if target.selection {
+            // Only these verbs dispatch once per selected id; the rest are
+            // no-ops on a range.
+            let applied = matches!(
+                verb,
+                QuickVerb::Favorite { .. } | QuickVerb::AddToQueue | QuickVerb::Download { .. }
+            );
             match verb {
                 QuickVerb::Favorite { on } => {
                     for id in &target.ids {
@@ -852,6 +865,11 @@ impl AppRoot {
                 | QuickVerb::ToggleSectionFold { .. }
                 | QuickVerb::FoldAllSections
                 | QuickVerb::UnfoldAllSections => {}
+            }
+            if applied {
+                // A virtualized selection can only reach its loaded rows; say
+                // so once instead of silently truncating the bulk action.
+                self.announce_selection_applied(&target);
             }
             return;
         }
@@ -924,6 +942,31 @@ impl AppRoot {
             | QuickVerb::FoldAllSections
             | QuickVerb::UnfoldAllSections => {}
         }
+    }
+
+    /// The honest bulk-action toast for a visual selection: how many rows the
+    /// action reached, plus the ones the virtual window never loaded (plan
+    /// §3.2). The suffix wording matches `announce_yank`'s.
+    fn selection_applied_toast(loaded: usize, missing: usize) -> String {
+        format!(
+            "Applied to {} {} ({} not loaded)",
+            loaded,
+            Self::rows_word(loaded),
+            missing
+        )
+    }
+
+    /// Report the rows a bulk quick action could not reach. The loaded count is
+    /// exactly the ids the target resolved, so only a virtualized library
+    /// selection can have a shortfall; zero missing keeps the old silence.
+    fn announce_selection_applied(&mut self, target: &AltTarget) {
+        if target.missing_rows == 0 {
+            return;
+        }
+        self.push_toast(
+            Self::selection_applied_toast(target.ids.len(), target.missing_rows),
+            None,
+        );
     }
 
     pub(in crate::ui) fn on_modifiers_changed(
@@ -1224,5 +1267,31 @@ mod tests {
         assert_eq!(song.album_id, "al");
         assert_eq!(song.ids, vec!["s1".to_string()]);
         assert!(!song.selection);
+    }
+
+    #[test]
+    fn selection_applied_toast_pluralizes_the_loaded_rows() {
+        assert_eq!(
+            AppRoot::selection_applied_toast(12, 3),
+            "Applied to 12 rows (3 not loaded)"
+        );
+        assert_eq!(
+            AppRoot::selection_applied_toast(200, 1),
+            "Applied to 200 rows (1 not loaded)"
+        );
+    }
+
+    #[test]
+    fn selection_applied_toast_uses_the_singular_for_one_loaded_row() {
+        assert_eq!(
+            AppRoot::selection_applied_toast(1, 2),
+            "Applied to 1 row (2 not loaded)"
+        );
+        assert_eq!(
+            AppRoot::selection_applied_toast(1, 1),
+            "Applied to 1 row (1 not loaded)"
+        );
+        // The caller only pushes the toast when rows are missing, so a fully
+        // loaded range stays silent.
     }
 }

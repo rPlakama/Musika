@@ -304,6 +304,7 @@ impl AppRoot {
             return;
         }
         let label = section.label.clone();
+        let data_start = section.data_start;
         let count = section.count;
         let folded = sections.is_folded(target.section_idx);
         if folded {
@@ -352,8 +353,11 @@ impl AppRoot {
         match target.surface {
             FoldSurface::Library => {
                 // Segment 3: claim the section's RowWindow band here so the
-                // follow-up Alt bulk hold can see every row loaded.
+                // follow-up Alt bulk hold can see every row loaded. Claimed
+                // after the ensure below, whose `prune_bands` would otherwise
+                // be able to drop the fresh band in the same frame.
                 self.ensure_library_window();
+                self.prefetch_library_section(data_start, count);
                 if !fold_pending {
                     self.follow_library(true);
                 }
@@ -749,28 +753,52 @@ impl AppRoot {
             {
                 continue;
             }
-            let band = self.view.rows.claim_band(start, end, self.clock.now);
-            if self.trace {
-                crate::debug_log!(
-                    "GPUI trace: row window {}..{} band={} cursor {} count {} row_h {:.1}",
-                    start,
-                    end,
-                    band,
-                    self.view.list.cursor,
-                    count,
-                    row_h
-                );
-            }
-            self.bridge.request_library_window(
-                self.view.rows.generation,
-                self.view.scope,
-                self.view.order,
-                start,
-                end - start + 1,
-                band,
-            );
+            self.request_library_band(start, end);
         }
         self.view.rows.prune_bands();
+    }
+
+    /// Claim one live band and send its window request. The viewport ensure and
+    /// the section prefetch share this claim/trace/request shape so both
+    /// produce identical `Event::LibraryWindow` replies.
+    fn request_library_band(&mut self, start: usize, end: usize) {
+        let band = self.view.rows.claim_band(start, end, self.clock.now);
+        if self.trace {
+            crate::debug_log!(
+                "GPUI trace: row window {}..{} band={} cursor {} count {} row_h {:.1}",
+                start,
+                end,
+                band,
+                self.view.list.cursor,
+                self.view.rows.count,
+                self.library_scroll.row_h
+            );
+        }
+        self.bridge.request_library_window(
+            self.view.rows.generation,
+            self.view.scope,
+            self.view.order,
+            start,
+            end - start + 1,
+            band,
+        );
+    }
+
+    /// Warm one modest library section in a single row-window request so the
+    /// follow-up Alt bulk hold sees every selected row loaded (plan §2.2
+    /// Stage A).
+    ///
+    /// Best-effort: a lost reply only leaves rows unloaded, and the bulk
+    /// action's honest toast then reports how many rows it could not reach.
+    fn prefetch_library_section(&mut self, data_start: usize, count: usize) {
+        let Some((start, end)) =
+            modest_section_prefetch_range(&self.view.rows, self.view.scope, data_start, count)
+        else {
+            return;
+        };
+        // Claimed after `ensure_library_window`, whose `prune_bands` would
+        // otherwise be able to drop the fresh band in the same frame.
+        self.request_library_band(start, end);
     }
 
     fn ensure_library_metrics(&mut self, viewport: f32) {
@@ -1528,15 +1556,39 @@ fn window_requests(
     requests
 }
 
+/// The data range a modest library section should be warmed with so a
+/// follow-up bulk action sees every row loaded (plan §2.2 Stage A), or `None`
+/// when the live window already reaches it.
+///
+/// Only one fetch worth of rows is prefetched: a section wider than
+/// [`AppRoot::MAX_WINDOW_FETCH`] needs Segment 4's backend range resolution
+/// instead of an oversized reply. Playlists are loaded whole into the window,
+/// and a window without a real generation has no live rows to ask for.
+fn modest_section_prefetch_range(
+    rows: &RowWindow,
+    scope: Scope,
+    data_start: usize,
+    count: usize,
+) -> Option<(usize, usize)> {
+    if count == 0 || count > AppRoot::MAX_WINDOW_FETCH || rows.generation == 0 {
+        return None;
+    }
+    if !matches!(scope, Scope::Albums | Scope::Songs | Scope::Artists) {
+        return None;
+    }
+    let end = data_start.saturating_add(count - 1);
+    (!rows.covers(data_start, end)).then_some((data_start, end))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        AppRoot, cap_window, library_fold_key, marks_signature, needs_page_prune,
-        open_page_reuses_current, page_fold_key, page_motion_key, prune_page_emphases,
-        remap_selection_anchor, remember_artist_view, window_requests,
+        AppRoot, cap_window, library_fold_key, marks_signature, modest_section_prefetch_range,
+        needs_page_prune, open_page_reuses_current, page_fold_key, page_motion_key,
+        prune_page_emphases, remap_selection_anchor, remember_artist_view, window_requests,
     };
     use crate::ui::sections::SectionIndex;
-    use crate::ui::state::{ArtistScope, ArtistView};
+    use crate::ui::state::{ArtistScope, ArtistView, Row, RowKind, RowWindow};
     use crate::ui::{LineSurface, PageDescriptor, PageKind, PageState, RowEmphasis, Scope, Travel};
     use std::collections::HashMap;
 
@@ -1553,6 +1605,33 @@ mod tests {
         .into_iter()
         .map(|(surface, scope)| ((surface, scope, 0), RowEmphasis::new(false)))
         .collect()
+    }
+
+    /// A live library window of `count` rows (generation 1) with no bands yet.
+    fn window(count: usize) -> RowWindow {
+        let mut window = RowWindow::default();
+        window.install_count(1, count);
+        window
+    }
+
+    fn row(id: &str) -> Row {
+        Row {
+            item: crate::model::ItemMeta {
+                id: id.to_string(),
+                title: id.to_string(),
+                cover_url: String::new(),
+                cover_remote: String::new(),
+                album_id: String::new(),
+            },
+            track: String::new(),
+            disc_number: None,
+            kind: RowKind::Song,
+            subtitle: String::new(),
+            meta: String::new(),
+            song_id: String::new(),
+            starred: false,
+            rating: 0,
+        }
     }
 
     #[test]
@@ -1889,5 +1968,75 @@ mod tests {
         assert_ne!(base, marks_signature(0, Some(("p2", "pa")), rows(&window)));
         assert_ne!(base, marks_signature(0, None, rows(&window)));
         assert_ne!(base, marks_signature(1, Some(("p1", "pa")), rows(&window)));
+    }
+
+    #[test]
+    fn modest_section_prefetch_covers_a_section_the_window_is_missing() {
+        let rows = window(50);
+        assert_eq!(
+            modest_section_prefetch_range(&rows, Scope::Albums, 20, 5),
+            Some((20, 24)),
+            "a missing section is warmed from its own head"
+        );
+        assert_eq!(
+            modest_section_prefetch_range(&rows, Scope::Artists, 0, 1),
+            Some((0, 0)),
+            "a clean zero-based one-row window is still prefetched"
+        );
+        assert_eq!(
+            modest_section_prefetch_range(&rows, Scope::Songs, 0, 0),
+            None,
+            "an empty section has nothing to warm"
+        );
+    }
+
+    #[test]
+    fn modest_section_prefetch_stays_inside_one_row_window_reply() {
+        let rows = window(AppRoot::MAX_WINDOW_FETCH);
+        assert_eq!(
+            modest_section_prefetch_range(&rows, Scope::Songs, 0, AppRoot::MAX_WINDOW_FETCH),
+            Some((0, AppRoot::MAX_WINDOW_FETCH - 1)),
+            "the fetch cap itself is still one band"
+        );
+        assert_eq!(
+            modest_section_prefetch_range(&rows, Scope::Songs, 0, AppRoot::MAX_WINDOW_FETCH + 1),
+            None,
+            "a larger section is Segment 4's backend range resolution"
+        );
+    }
+
+    #[test]
+    fn modest_section_prefetch_skips_unwindowed_fully_loaded_and_covered_sections() {
+        // No live window count/generation: there are no rows to ask for yet.
+        assert_eq!(
+            modest_section_prefetch_range(&RowWindow::default(), Scope::Albums, 0, 3),
+            None
+        );
+        // Playlists are loaded whole into the window, never window-fetched.
+        assert_eq!(
+            modest_section_prefetch_range(&window(10), Scope::Playlists, 0, 3),
+            None
+        );
+        // A loaded band already covering the section needs no request.
+        let mut covered = window(10);
+        let band = covered.claim_band(2, 4, 0.0);
+        assert!(covered.install_band(band, 2, vec![row("2"), row("3"), row("4")]));
+        assert_eq!(
+            modest_section_prefetch_range(&covered, Scope::Artists, 2, 3),
+            None
+        );
+        // An in-flight band for the same range counts as covered too, so a
+        // repeated select never duplicates the request.
+        let mut requested = window(10);
+        requested.claim_band(2, 4, 0.0);
+        assert_eq!(
+            modest_section_prefetch_range(&requested, Scope::Albums, 2, 3),
+            None
+        );
+        // A partially loaded section is still prefetched as one full band.
+        assert_eq!(
+            modest_section_prefetch_range(&requested, Scope::Albums, 2, 5),
+            Some((2, 6))
+        );
     }
 }

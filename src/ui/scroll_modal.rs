@@ -32,11 +32,17 @@ pub const LIBRARY: ScrollProfile = ScrollProfile {
     follow_ms: 300.0,
     adaptive: true,
 };
+/// Page row enrichment: album/artist/playlist rows run 70% taller than the
+/// legacy dense tracklist step so a page row reads as a card (cover plus two
+/// text lines) instead of a compact list line, matching the library list's
+/// presence. The library, queue and search strides keep their own profiles.
+pub const PAGE_ROW_SCALE: f32 = 1.7;
+
 pub const ALBUM: ScrollProfile = ScrollProfile {
-    row_ratio: 0.06,
-    nominal_row_h: 36.0,
+    row_ratio: 0.06 * PAGE_ROW_SCALE,
+    nominal_row_h: 36.0 * PAGE_ROW_SCALE,
     min_row_h: metrics::MIN_ROW_HEIGHT,
-    max_row_h: 64.0,
+    max_row_h: 64.0 * PAGE_ROW_SCALE,
     follow_ms: 300.0,
     adaptive: true,
 };
@@ -387,7 +393,11 @@ mod tests {
     #[test]
     fn profiles_match_legacy_scroll_profiles() {
         assert!((LIBRARY.row_ratio - 0.105).abs() < f32::EPSILON);
-        assert!((ALBUM.row_ratio - 0.06).abs() < f32::EPSILON);
+        // Page rows deliberately run 70% taller than the legacy 6% step.
+        assert!((PAGE_ROW_SCALE - 1.7).abs() < f32::EPSILON);
+        assert!((ALBUM.row_ratio - 0.06 * PAGE_ROW_SCALE).abs() < f32::EPSILON);
+        assert!((ALBUM.nominal_row_h - 36.0 * PAGE_ROW_SCALE).abs() < f32::EPSILON);
+        assert!((ALBUM.max_row_h - 64.0 * PAGE_ROW_SCALE).abs() < f32::EPSILON);
         assert!((QUEUE.row_ratio - 0.10).abs() < f32::EPSILON);
         assert_eq!(LIBRARY.follow_ms, 300.0);
         for profile in [LIBRARY, ALBUM, SEARCH, QUEUE] {
@@ -417,8 +427,8 @@ mod tests {
 
     #[test]
     fn short_lists_fill_only_up_to_the_row_height_cap() {
-        // Five page rows grow from 30 px to the 64 px page ceiling, then stop:
-        // the remaining viewport is left for the empty-space ellipsis.
+        // Five page rows grow to the enriched page ceiling, then stop: the
+        // remaining viewport is left for the empty-space ellipsis.
         let mut page = ScrollModal::new(ALBUM);
         assert!(page.ensure_metrics_for_rows(400.0, 5));
         assert_eq!(page.row_h, ALBUM.max_row_h);
@@ -427,7 +437,8 @@ mod tests {
         // Many rows keep the adaptive base.
         let mut crowded = ScrollModal::new(ALBUM);
         crowded.ensure_metrics_for_rows(400.0, 100);
-        // The 82% baseline floor still wins over the tiny per-row share.
+        // The 82% baseline floor still wins over the tiny per-row share
+        // (the page profile's nominal row is now 70% taller).
         assert_eq!(crowded.row_h, (ALBUM.nominal_row_h * 0.82).round());
 
         // Library and queue have their own ceilings; a short list never

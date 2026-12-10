@@ -14,6 +14,11 @@ open work; this file is the release history.
   larger than the loaded row window is covered in full; artist downloads and
   playlist sections keep their row policy. Fold All / Unfold All left the
   board (and their now-unused section-index API was removed).
+- **Taller page rows:** album, artist and playlist pages now run their rows
+  70% taller (`PAGE_ROW_SCALE` 1.7: the adaptive step moves 6% → 10.2% of the
+  page body, the baseline 36 → 61 px and the ceiling 64 → 109 px), so a page
+  row reads as a card with cover and two text lines instead of a compact list
+  line. Library, queue and search strides are unchanged.
 
 ## 0.8.5 - _Smooth section folds, artist entry orders & Alt section actions_
 

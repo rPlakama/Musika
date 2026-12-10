@@ -31,7 +31,7 @@ use sqlx::FromRow;
 use sqlx::sqlite::SqlitePool;
 
 use crate::api::{AlbumID3, ArtistID3, Child};
-use crate::model::Section;
+use crate::model::{Section, SectionKind};
 use crate::sections::{
     SectionBucket, SectionGrouping, UNKNOWN_ALBUM, UNKNOWN_ARTIST, UNKNOWN_TITLE, alpha_rank,
     nocase_ltrim, nocase_ltrim_key, recent_expr, recent_month_expr, sections_from_buckets, tier,
@@ -635,13 +635,34 @@ pub const ARTIST_ORDERS: [&str; 3] = ["Name", "Albums", DOWNLOADED_ORDER];
 /// that contain at least one downloaded song.
 pub const PLAYLIST_ORDERS: [&str; 2] = ["Name", DOWNLOADED_ORDER];
 
+/// Orderings offered by the artist page's album scope (`Shift-H`/`Shift-L`).
+/// The default is the discography order: newest year first, `Unknown Year`
+/// last. `Downloaded` both filters the rows (the downloaded album subset) and
+/// orders them alphabetically.
+pub const ARTIST_ALBUM_ORDERS: [&str; 4] = ["Year", "Name", "Recent", DOWNLOADED_ORDER];
+
+/// Orderings offered by the artist page's song scope: album-major first
+/// (preserving the album/disc/track grouping the run sections are cut from),
+/// then the rest of the library song vocabulary with the album as the
+/// intra-bucket tiebreaker. `Downloaded` is the filtered album-major view.
+pub const ARTIST_SONG_ORDERS: [&str; 5] = ["Album", "Name", "Year", "Recent", DOWNLOADED_ORDER];
+
+/// The order vocabulary of one artist sub-scope — the single source the wire
+/// [`crate::model::ArtistView`] clamps and cycles against.
+pub fn orders_for_artist_scope(scope: crate::model::ArtistScope) -> &'static [&'static str] {
+    match scope {
+        crate::model::ArtistScope::Albums => &ARTIST_ALBUM_ORDERS,
+        crate::model::ArtistScope::Songs => &ARTIST_SONG_ORDERS,
+    }
+}
+
 /// True when `order` is the downloaded-only filter ordering.
 pub fn is_downloaded_order(order: &str) -> bool {
     order == DOWNLOADED_ORDER
 }
 
 /// Cycles one of the order lists by `delta`; shared so lists never drift.
-fn cycle_in(orders: &[&'static str], current: &str, delta: i64) -> &'static str {
+pub(crate) fn cycle_in(orders: &[&'static str], current: &str, delta: i64) -> &'static str {
     let index = orders
         .iter()
         .position(|order| *order == current)
@@ -780,7 +801,7 @@ pub async fn albums_range(
 }
 
 /// Albums of one artist by id (ArtistEntry grid), ordered by one of
-/// [`ORDERS`]. Static SQL, like [`albums`].
+/// [`ARTIST_ALBUM_ORDERS`]. Static SQL, like [`albums`].
 pub async fn artist_albums(
     pool: &SqlitePool,
     artist_id: &str,
@@ -865,27 +886,32 @@ pub(crate) fn is_albums_order(order: &str) -> bool {
 /// buckets are contiguous: the `#` / `A..Z` / `Unknown` ranks and the
 /// case-insensitive name key come from [`crate::sections`], the same
 /// expressions the section `GROUP BY` counts.
+///
+/// `by_artist` picks the tiebreaker for the orderings that only reorder rows
+/// (`Downloaded`): the library album list groups those by artist, while the
+/// artist page already shows one artist and groups them by album name. Every
+/// explicit order (`Name`, `Year`, `Recent`) is identical on both surfaces,
+/// so the artist page honours its own order vocabulary.
 fn album_order(order: &str, by_artist: bool) -> String {
     let name = nocase_ltrim("name");
-    match (by_artist, order) {
-        (_, "Name") => format!(" ORDER BY {}, {name}", alpha_rank("name")),
-        (_, "Year") => format!(" ORDER BY {} DESC, {name}", year_expr("year")),
+    match order {
+        "Name" => format!(" ORDER BY {}, {name}", alpha_rank("name")),
+        "Year" => format!(" ORDER BY {} DESC, {name}", year_expr("year")),
         // The month bucket is the GROUP BY key; leading with it keeps each
         // month's rows contiguous even when a provider timestamp carries a
         // non-UTC offset (strftime normalizes to UTC, raw text does not).
-        (_, "Recent") => format!(
+        "Recent" => format!(
             " ORDER BY {} DESC, {} DESC, {name}",
             recent_month_expr("created"),
             recent_expr("created")
         ),
-        (true, _) => format!(
+        _ if by_artist => format!(
             " ORDER BY {}, {}, {name}",
             alpha_rank("artist"),
             nocase_ltrim("artist")
         ),
-        // The artist page's album grid keeps its year-first order; it is
-        // never windowed or sectioned.
-        (false, _) => " ORDER BY year, name".to_string(),
+        // One artist's albums (and any unlisted label): alphabetical by title.
+        _ => format!(" ORDER BY {}, {name}", alpha_rank("name")),
     }
 }
 
@@ -902,8 +928,11 @@ fn artist_order(order: &str) -> String {
 const SONG_SELECT: &str =
     "SELECT s.id, s.title, s.artist, s.album, s.album_id, s.track, s.disc_number,
             s.duration, s.suffix, s.starred,
-            COALESCE(al.cover_art, s.cover_art) AS cover_art
-     FROM songs s LEFT JOIN albums al ON al.id = s.album_id";
+            COALESCE(al.cover_art, s.cover_art) AS cover_art";
+
+/// The FROM/JOIN clause [`SONG_SELECT`]'s columns need, shared by every song
+/// query and the artist-scoped section reads so both count the same rows.
+const SONG_FROM: &str = " FROM songs s LEFT JOIN albums al ON al.id = s.album_id";
 
 fn song_order(order: &str) -> String {
     let title = nocase_ltrim("s.title");
@@ -930,9 +959,43 @@ fn song_order(order: &str) -> String {
     }
 }
 
+/// The `ORDER BY` clause for one artist's songs ([`ARTIST_SONG_ORDERS`]):
+/// `Album` (the default) and `Downloaded` stay album-major so the album-run
+/// sections and the disc/track grouping line up; the other labels reuse the
+/// shared list normalizations with the album as the intra-bucket tiebreaker.
+///
+/// The album-major arm ties the album title to the album id: two albums of the
+/// same artist may share a case-insensitive title, and without that identity
+/// tiebreaker their rows interleave by disc/track, so
+/// [`song_sections_by_album`] would paint one section per interleaved run
+/// instead of one per album.
+fn artist_song_order(order: &str) -> String {
+    let title = nocase_ltrim("s.title");
+    let album = nocase_ltrim("al.name");
+    let effective_disc = crate::sections::effective_disc_sql("s.disc_number");
+    match order {
+        "Name" => format!(
+            " ORDER BY {}, {title}, {album}, {effective_disc}, s.track",
+            alpha_rank("s.title")
+        ),
+        "Year" => format!(
+            " ORDER BY {} DESC, {album}, {effective_disc}, s.track, {title}",
+            year_expr("s.year")
+        ),
+        "Recent" => format!(
+            " ORDER BY {} DESC, {} DESC, {album}, {effective_disc}, s.track, {title}",
+            recent_month_expr("s.created"),
+            recent_expr("s.created")
+        ),
+        // `Album` (default) and the filtered `Downloaded` view. NULL album ids
+        // sort first in SQLite and stay one contiguous `Unknown Album` run.
+        _ => format!(" ORDER BY {album}, s.album_id, {effective_disc}, s.track, {title}"),
+    }
+}
+
 /// Every song, ordered by one of [`ORDERS`]. Covers come from the album.
 pub async fn all_songs(pool: &SqlitePool, order: &str) -> Result<Vec<SongRow>> {
-    let sql = format!("{SONG_SELECT}{}", song_order(order));
+    let sql = format!("{SONG_SELECT}{SONG_FROM}{}", song_order(order));
     let rows = sqlx::query_as::<_, SongRow>(sqlx::AssertSqlSafe(sql))
         .fetch_all(pool)
         .await?;
@@ -972,7 +1035,10 @@ pub async fn songs_range(
     limit: i64,
     order: &str,
 ) -> Result<Vec<SongRow>> {
-    let sql = format!("{SONG_SELECT}{} LIMIT ?1 OFFSET ?2", song_order(order));
+    let sql = format!(
+        "{SONG_SELECT}{SONG_FROM}{} LIMIT ?1 OFFSET ?2",
+        song_order(order)
+    );
     let rows = sqlx::query_as::<_, SongRow>(sqlx::AssertSqlSafe(sql))
         .bind(limit.max(0))
         .bind(offset.max(0))
@@ -983,7 +1049,7 @@ pub async fn songs_range(
 
 /// A single song by id.
 pub async fn song(pool: &SqlitePool, id: &str) -> Result<Option<SongRow>> {
-    let sql = format!("{SONG_SELECT} WHERE s.id = ?1");
+    let sql = format!("{SONG_SELECT}{SONG_FROM} WHERE s.id = ?1");
     let row = sqlx::query_as::<_, SongRow>(sqlx::AssertSqlSafe(sql))
         .bind(id)
         .fetch_optional(pool)
@@ -1065,7 +1131,8 @@ pub async fn songs_by_ids_refs(pool: &SqlitePool, ids: &[&str]) -> Result<Vec<So
     let mut by_id: std::collections::HashMap<String, SongRow> =
         std::collections::HashMap::with_capacity(ids.len());
     for chunk in ids.chunks(crate::cache::IN_BATCH) {
-        let mut builder = sqlx::QueryBuilder::new(format!("{SONG_SELECT} WHERE s.id IN ("));
+        let mut builder =
+            sqlx::QueryBuilder::new(format!("{SONG_SELECT}{SONG_FROM} WHERE s.id IN ("));
         crate::cache::push_in_list(&mut builder, chunk);
 
         let rows: Vec<SongRow> = builder.build_query_as().fetch_all(pool).await?;
@@ -1080,8 +1147,9 @@ pub async fn songs_by_ids_refs(pool: &SqlitePool, ids: &[&str]) -> Result<Vec<So
 /// Songs of one album, in disc/track order. Covers come from the album.
 pub async fn album_songs(pool: &SqlitePool, album_id: &str) -> Result<Vec<SongRow>> {
     let effective_disc = crate::sections::effective_disc_sql("s.disc_number");
-    let sql =
-        format!("{SONG_SELECT} WHERE s.album_id = ?1 ORDER BY {effective_disc}, s.track, s.title");
+    let sql = format!(
+        "{SONG_SELECT}{SONG_FROM} WHERE s.album_id = ?1 ORDER BY {effective_disc}, s.track, s.title"
+    );
     let rows = sqlx::query_as::<_, SongRow>(sqlx::AssertSqlSafe(sql))
         .bind(album_id)
         .fetch_all(pool)
@@ -1090,12 +1158,22 @@ pub async fn album_songs(pool: &SqlitePool, album_id: &str) -> Result<Vec<SongRo
 }
 
 /// Every song of an artist's albums (ARC-I "Add to Queue" on an artist hit),
-/// album-major then disc/track order.
+/// album-major then disc/track order — [`ARTIST_SONG_ORDERS`]'s default.
 pub async fn artist_songs(pool: &SqlitePool, artist_id: &str) -> Result<Vec<SongRow>> {
-    let effective_disc = crate::sections::effective_disc_sql("s.disc_number");
+    artist_songs_ordered(pool, artist_id, ARTIST_SONG_ORDERS[0]).await
+}
+
+/// Every song of an artist's albums in one of [`ARTIST_SONG_ORDERS`]; the
+/// `Album` (default) and `Downloaded` labels both preserve the album-major
+/// sequence [`artist_songs`] returns.
+pub async fn artist_songs_ordered(
+    pool: &SqlitePool,
+    artist_id: &str,
+    order: &str,
+) -> Result<Vec<SongRow>> {
     let sql = format!(
-        "{SONG_SELECT} WHERE al.artist_id = ?1
-         ORDER BY al.name, {effective_disc}, s.track, s.title"
+        "{SONG_SELECT}{SONG_FROM} WHERE al.artist_id = ?1{}",
+        artist_song_order(order)
     );
     let rows = sqlx::query_as::<_, SongRow>(sqlx::AssertSqlSafe(sql))
         .bind(artist_id)
@@ -1198,6 +1276,21 @@ fn album_section_grouping(order: &str) -> SectionGrouping {
         _ => SectionGrouping::Letter {
             column: "artist",
             unknown: UNKNOWN_ARTIST,
+        },
+    }
+}
+
+/// The bucket supplier of the artist page's album scope: `Year` and `Recent`
+/// use the shared time buckets; the remaining orders (including the
+/// `Downloaded` filter) are alphabetical over the album title, because the
+/// page already shows one artist.
+fn artist_album_section_grouping(order: &str) -> SectionGrouping {
+    match order {
+        "Year" => SectionGrouping::Year { column: "year" },
+        "Recent" => SectionGrouping::Recent { column: "created" },
+        _ => SectionGrouping::Letter {
+            column: "name",
+            unknown: UNKNOWN_ALBUM,
         },
     }
 }
@@ -1351,6 +1444,49 @@ pub async fn album_sections_filtered(
     .await
 }
 
+/// Sections of one artist's albums (the ArtistEntry grid) in one of
+/// [`ARTIST_ALBUM_ORDERS`]. `Downloaded` is a filter as well as an order, so
+/// that view uses [`artist_albums_sections_filtered`] with the downloaded
+/// album id slice — this builder covers the three unfiltered orders.
+pub async fn artist_albums_sections(
+    pool: &SqlitePool,
+    artist_id: &str,
+    order: &str,
+) -> Result<Vec<Section>> {
+    sections_of(
+        pool,
+        " FROM albums",
+        artist_album_section_grouping(order),
+        SectionFilter::Where {
+            condition: "artist_id = ?",
+            bind: Some(artist_id),
+        },
+    )
+    .await
+}
+
+/// Sections of the downloaded subset of one artist's albums: pass the
+/// downloaded album ids of this artist (the same slice the row query is
+/// filtered with) so the headers span exactly the painted rows.
+pub async fn artist_albums_sections_filtered(
+    pool: &SqlitePool,
+    artist_id: &str,
+    order: &str,
+    ids: &[&str],
+) -> Result<Vec<Section>> {
+    sections_of(
+        pool,
+        " FROM albums",
+        artist_album_section_grouping(order),
+        SectionFilter::Ids {
+            ids,
+            condition: Some("artist_id = ?"),
+            bind: Some(artist_id),
+        },
+    )
+    .await
+}
+
 /// Sections of the full song list.
 pub async fn song_sections(pool: &SqlitePool, order: &str) -> Result<Vec<Section>> {
     sections_of(
@@ -1379,6 +1515,109 @@ pub async fn song_sections_filtered(
         },
     )
     .await
+}
+
+/// One section per contiguous album run of an already album-major ordered
+/// song list: the artist page's `Album`/`Downloaded` orders paint sections
+/// that follow the list itself (the label is the row album, `Unknown Album`
+/// when untagged) instead of re-grouping it through a SQL bucket.
+///
+/// Contiguity holds by construction: every section starts where the previous
+/// ended, so `sum(section.count) == songs.len()` and the UI can map a data row
+/// back to its header. An album whose rows are interleaved with a same-titled
+/// album (the order key is the album title) yields one section per run.
+pub fn song_sections_by_album(songs: &[SongRow]) -> Vec<Section> {
+    fn album_id_of(song: &SongRow) -> Option<&str> {
+        song.album_id.as_deref().filter(|id| !id.is_empty())
+    }
+    let mut sections = Vec::new();
+    let mut start = 0usize;
+    while start < songs.len() {
+        let album_id = album_id_of(&songs[start]);
+        let label = songs[start]
+            .album
+            .as_deref()
+            .map(str::trim)
+            .filter(|album| !album.is_empty())
+            .map_or_else(|| UNKNOWN_ALBUM.to_string(), str::to_string);
+        let count = songs[start..]
+            .iter()
+            .take_while(|song| album_id_of(song) == album_id)
+            .count();
+        sections.push(Section {
+            label,
+            kind: SectionKind::Letter,
+            data_start: start,
+            count,
+        });
+        start += count;
+    }
+    sections
+}
+
+/// Sections of one artist's songs in one of [`ARTIST_SONG_ORDERS`]: `Name`,
+/// `Year` and `Recent` use the shared grouped read, while the album-major
+/// orders (`Album` and the filtered `Downloaded` view) paint one section per
+/// album run of the ordered list.
+pub async fn artist_songs_sections(
+    pool: &SqlitePool,
+    artist_id: &str,
+    order: &str,
+) -> Result<Vec<Section>> {
+    match order {
+        "Name" | "Year" | "Recent" => {
+            sections_of(
+                pool,
+                SONG_FROM,
+                song_section_grouping(order),
+                SectionFilter::Where {
+                    condition: "al.artist_id = ?",
+                    bind: Some(artist_id),
+                },
+            )
+            .await
+        }
+        _ => {
+            let songs = artist_songs_ordered(pool, artist_id, order).await?;
+            Ok(song_sections_by_album(&songs))
+        }
+    }
+}
+
+/// Sections of the downloaded subset of one artist's songs: pass the
+/// downloaded song ids retained from the ordered row query. The grouped
+/// orders count the subset with the same artist filter as the rows; the
+/// album-major orders rebuild their runs from the filtered list.
+pub async fn artist_songs_sections_filtered(
+    pool: &SqlitePool,
+    artist_id: &str,
+    order: &str,
+    ids: &[&str],
+) -> Result<Vec<Section>> {
+    match order {
+        "Name" | "Year" | "Recent" => {
+            sections_of(
+                pool,
+                " FROM songs s",
+                song_section_grouping(order),
+                // `al.artist_id` scoping without the join (the `Ids` predicate
+                // binds the bare songs `id`): same row set the row query's
+                // album join selects.
+                SectionFilter::Ids {
+                    ids,
+                    condition: Some("album_id IN (SELECT id FROM albums WHERE artist_id = ?)"),
+                    bind: Some(artist_id),
+                },
+            )
+            .await
+        }
+        _ => {
+            let keep: HashSet<&str> = ids.iter().copied().collect();
+            let mut songs = artist_songs_ordered(pool, artist_id, order).await?;
+            songs.retain(|song| keep.contains(song.id.as_str()));
+            Ok(song_sections_by_album(&songs))
+        }
+    }
 }
 
 /// Sections of the full artist list.

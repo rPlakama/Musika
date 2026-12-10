@@ -45,6 +45,17 @@ impl Filter {
     pub(crate) fn contains_artist(&self, id: &str) -> bool {
         self.artists.contains_key(id)
     }
+
+    /// The number of tracks of `id` that finished downloading (`None` when the
+    /// album has none): the artist page's `Row.meta` reports this instead of
+    /// the server's full album size (N-08).
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "consumed by the artist page payload builder")
+    )]
+    pub(crate) fn album_count(&self, id: &str) -> Option<i64> {
+        self.albums.get(id).copied()
+    }
 }
 
 /// PATH-12: the offline catalog is the same for every payload between ledger

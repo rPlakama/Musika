@@ -286,7 +286,10 @@ pub(crate) async fn window(
     }
 }
 
-async fn album_rows(
+/// Converts album rows into painted [`Row`]s. Shared with the artist page so
+/// its album grid inherits the same N-08 downloaded-count metadata, subtitle
+/// and cover formatting as the library instead of duplicating it.
+pub(crate) async fn album_rows(
     dbs: &Dbs,
     albums: Vec<crate::library::AlbumRow>,
     downloaded_counts: Option<&HashMap<String, i64>>,
@@ -378,7 +381,13 @@ async fn artist_rows(
         .collect())
 }
 
-async fn song_rows(dbs: &Dbs, songs: Vec<crate::library::SongRow>) -> anyhow::Result<Vec<Row>> {
+/// Converts song rows into painted [`Row`]s. Shared with the artist page's
+/// song scope so it inherits the same subtitle/duration formatting as the
+/// library song list.
+pub(crate) async fn song_rows(
+    dbs: &Dbs,
+    songs: Vec<crate::library::SongRow>,
+) -> anyhow::Result<Vec<Row>> {
     use crate::model::RowKind;
     let covers = crate::covers::url_map_for(dbs, songs.iter().map(|song| &song.cover_art)).await?;
     let remotes =

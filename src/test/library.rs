@@ -1,5 +1,6 @@
 use super::common::*;
 use crate::library::*;
+use crate::model::Section;
 
 #[tokio::test]
 async fn replace_round_trips_artists_albums_and_songs() {
@@ -863,4 +864,740 @@ async fn artist_rows_expose_the_provider_image_url() {
         row.image_url.as_deref(),
         Some("https://img.example/ar-image")
     );
+}
+
+// ---------------------------------------------------------------------------
+// ArtistEntry (R2): artist sub-scope orderings and their section projections
+// ---------------------------------------------------------------------------
+
+/// Section spans must partition the painted rows exactly: contiguous
+/// `data_start`, positive counts and `sum(count) == rows`.
+fn assert_sections_partition(sections: &[Section], rows: usize) {
+    assert_eq!(
+        sections.iter().map(|section| section.count).sum::<usize>(),
+        rows,
+        "section counts must cover every data row"
+    );
+    let mut start = 0usize;
+    for section in sections {
+        assert!(section.count > 0, "empty section {:?}", section.label);
+        assert_eq!(
+            section.data_start, start,
+            "section {:?} is not contiguous",
+            section.label
+        );
+        start += section.count;
+    }
+    assert_eq!(start, rows);
+}
+
+fn section_pairs(sections: &[Section]) -> Vec<(&str, usize)> {
+    sections
+        .iter()
+        .map(|section| (section.label.as_str(), section.count))
+        .collect()
+}
+
+fn album_row_ids(albums: &[AlbumRow]) -> Vec<String> {
+    albums.iter().map(|album| album.id.clone()).collect()
+}
+
+fn song_row_ids(songs: &[SongRow]) -> Vec<String> {
+    songs.iter().map(|song| song.id.clone()).collect()
+}
+
+/// The letter section an album title belongs to (`#` / `A..Z` / `Unknown`),
+/// mirroring [`crate::sections::letter_bucket`] + the painted label.
+fn album_letter_label(title: &str) -> String {
+    let crate::sections::SectionBucket::Letter { rank, key } =
+        crate::sections::letter_bucket(title)
+    else {
+        panic!("letter_bucket only builds Letter buckets");
+    };
+    match rank {
+        0 => "#".to_string(),
+        1 => key,
+        _ => crate::sections::UNKNOWN_ALBUM.to_string(),
+    }
+}
+
+/// §0.1 + §2.1: the artist page's four album orders each align with their
+/// section projection — `Year` descending with `Unknown Year` last, `Name` and
+/// `Downloaded` alphabetical, `Recent` newest month first with `Unknown Date`
+/// last. `Downloaded` must not fall back to the old `ORDER BY year, name`.
+#[tokio::test]
+async fn artist_album_orders_and_sections_align() {
+    let pool = library_pool().await;
+    for (id, artist_id, name, year, created) in [
+        (
+            "al-name",
+            "ar1",
+            "Amnesiac",
+            Some(2001),
+            Some("2024-05-01T00:00:00Z"),
+        ),
+        (
+            "al-kid",
+            "ar1",
+            "Kid A",
+            Some(2000),
+            Some("2026-01-15T00:00:00Z"),
+        ),
+        ("al-hash", "ar1", "10 Steps", Some(0), Some("")),
+        ("al-untitled", "ar1", "", None, Some("2026-01-20T00:00:00Z")),
+        (
+            "al-other",
+            "ar2",
+            "The Bends",
+            Some(1995),
+            Some("1995-01-01T00:00:00Z"),
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO albums (id, artist_id, name, artist, year, created)
+             VALUES (?1, ?2, ?3, 'Radiohead', ?4, ?5)",
+        )
+        .bind(id)
+        .bind(artist_id)
+        .bind(name)
+        .bind(year)
+        .bind(created)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    // Year: descending, Unknown Year last (unknown years tie-break by title).
+    let by_year = artist_albums(&pool, "ar1", "Year").await.unwrap();
+    assert_eq!(
+        album_row_ids(&by_year),
+        ["al-name", "al-kid", "al-untitled", "al-hash"],
+        "Year must descend and the unknown-year albums sort by title last"
+    );
+    let sections = artist_albums_sections(&pool, "ar1", "Year").await.unwrap();
+    assert_sections_partition(&sections, by_year.len());
+    assert_eq!(
+        section_pairs(&sections),
+        [("2001", 1), ("2000", 1), ("Unknown Year", 2)]
+    );
+    let mut start = 0;
+    for section in &sections {
+        for album in &by_year[start..start + section.count] {
+            let expected = album
+                .year
+                .filter(|year| *year > 0)
+                .map_or_else(|| "Unknown Year".to_string(), |year| year.to_string());
+            assert_eq!(
+                section.label, expected,
+                "album {:?} sits in the wrong Year section",
+                album.title
+            );
+        }
+        start += section.count;
+    }
+
+    // Name: `#` before A..Z before Unknown Album.
+    let by_name = artist_albums(&pool, "ar1", "Name").await.unwrap();
+    assert_eq!(
+        album_row_ids(&by_name),
+        ["al-hash", "al-name", "al-kid", "al-untitled"]
+    );
+    let sections = artist_albums_sections(&pool, "ar1", "Name").await.unwrap();
+    assert_sections_partition(&sections, by_name.len());
+    assert_eq!(
+        section_pairs(&sections),
+        [("#", 1), ("A", 1), ("K", 1), ("Unknown Album", 1)]
+    );
+    let mut start = 0;
+    for section in &sections {
+        for album in &by_name[start..start + section.count] {
+            assert_eq!(
+                section.label,
+                album_letter_label(&album.title),
+                "album {:?} sits in the wrong Name section",
+                album.title
+            );
+        }
+        start += section.count;
+    }
+
+    // Recent: newest month first, Unknown Date last.
+    let by_recent = artist_albums(&pool, "ar1", "Recent").await.unwrap();
+    assert_eq!(
+        album_row_ids(&by_recent),
+        ["al-untitled", "al-kid", "al-name", "al-hash"]
+    );
+    let sections = artist_albums_sections(&pool, "ar1", "Recent")
+        .await
+        .unwrap();
+    assert_sections_partition(&sections, by_recent.len());
+    assert_eq!(
+        section_pairs(&sections),
+        [("January 2026", 2), ("May 2024", 1), ("Unknown Date", 1)]
+    );
+
+    // Downloaded is a filter, not a separate sort: the artist page orders its
+    // own albums alphabetically by title (unlike the library's Downloaded list,
+    // which groups rows by artist because it shows every artist).
+    let by_downloaded = artist_albums(&pool, "ar1", DOWNLOADED_ORDER).await.unwrap();
+    assert_eq!(
+        album_row_ids(&by_downloaded),
+        album_row_ids(&by_name),
+        "the artist page's Downloaded order is alphabetical by title"
+    );
+
+    // The downloaded id slice filters both the headers and the rows they span.
+    let subset = ["al-kid", "al-untitled"];
+    let subset_rows: Vec<AlbumRow> = by_downloaded
+        .iter()
+        .filter(|album| subset.contains(&album.id.as_str()))
+        .cloned()
+        .collect();
+    assert_eq!(album_row_ids(&subset_rows), ["al-kid", "al-untitled"]);
+    let sections = artist_albums_sections_filtered(&pool, "ar1", DOWNLOADED_ORDER, &subset)
+        .await
+        .unwrap();
+    assert_sections_partition(&sections, subset_rows.len());
+    assert_eq!(section_pairs(&sections), [("K", 1), ("Unknown Album", 1)]);
+    // Offline mode keeps the active order: the same subset grouped by year.
+    let sections = artist_albums_sections_filtered(&pool, "ar1", "Year", &subset)
+        .await
+        .unwrap();
+    assert_sections_partition(&sections, 2);
+    assert_eq!(section_pairs(&sections), [("2000", 1), ("Unknown Year", 1)]);
+
+    // The id slice is intersected with the artist: another artist's album or
+    // an empty downloaded subset paints no headers (and keeps no rows).
+    assert!(
+        artist_albums_sections_filtered(&pool, "ar1", DOWNLOADED_ORDER, &["al-other"])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let no_downloads: [&str; 0] = [];
+    let no_rows: Vec<AlbumRow> = by_downloaded
+        .iter()
+        .filter(|album| no_downloads.contains(&album.id.as_str()))
+        .cloned()
+        .collect();
+    assert!(no_rows.is_empty());
+    assert!(
+        artist_albums_sections_filtered(&pool, "ar1", DOWNLOADED_ORDER, &no_downloads)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    // Every unfiltered order keeps the partition invariant.
+    for order in ["Year", "Name", "Recent"] {
+        let rows = artist_albums(&pool, "ar1", order).await.unwrap();
+        let sections = artist_albums_sections(&pool, "ar1", order).await.unwrap();
+        assert_sections_partition(&sections, rows.len());
+    }
+}
+
+/// R2 §2.1: the artist page's five song orders — album-major `Album`/`Downloaded`
+/// (with the shared effective-disc normalization), `Name`, `Year` and
+/// `Recent` — and the matching section projections (album runs vs buckets).
+#[tokio::test]
+async fn artist_song_orders_and_sections_align() {
+    let pool = library_pool().await;
+    for (id, artist_id, name) in [
+        ("al-empty", "ar1", ""),
+        ("al-alpha", "ar1", "Alpha Album"),
+        ("al-beta", "ar1", "Beta Album"),
+        ("al-foreign", "ar2", "Foreign"),
+    ] {
+        sqlx::query("INSERT INTO albums (id, artist_id, name) VALUES (?1, ?2, ?3)")
+            .bind(id)
+            .bind(artist_id)
+            .bind(name)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    // (id, album_id, album text, disc, track, title, year, created)
+    for (id, album_id, album, disc, track, title, year, created) in [
+        (
+            "s-zulu",
+            "al-empty",
+            None,
+            None,
+            1,
+            "Zulu",
+            Some(2026),
+            Some("2026-01-20T00:00:00Z"),
+        ),
+        (
+            "s-beta",
+            "al-alpha",
+            Some("Alpha Album"),
+            Some(1),
+            1,
+            "Beta",
+            Some(2001),
+            Some("2024-05-01T00:00:00Z"),
+        ),
+        (
+            "s-gamma",
+            "al-alpha",
+            Some("Alpha Album"),
+            Some(2),
+            1,
+            "Gamma",
+            Some(2000),
+            Some("2026-01-15T00:00:00Z"),
+        ),
+        (
+            "s-alpha",
+            "al-beta",
+            Some("Beta Album"),
+            None,
+            1,
+            "alpha",
+            None,
+            Some(""),
+        ),
+        (
+            "s-epsilon",
+            "al-beta",
+            Some("Beta Album"),
+            Some(1),
+            1,
+            "Charlie",
+            Some(2025),
+            Some("2024-05-09T00:00:00Z"),
+        ),
+        (
+            "s-delta",
+            "al-beta",
+            Some("Beta Album"),
+            Some(0),
+            2,
+            "Delta",
+            Some(0),
+            None,
+        ),
+        (
+            "s-foreign",
+            "al-foreign",
+            Some("Foreign"),
+            Some(1),
+            1,
+            "Foreign Song",
+            Some(2026),
+            Some("2026-02-01T00:00:00Z"),
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO songs
+                 (id, album_id, artist_id, title, artist, album, disc_number, track, year, created)
+             VALUES (?1, ?2, 'ar1', ?3, 'Radiohead', ?4, ?5, ?6, ?7, ?8)",
+        )
+        .bind(id)
+        .bind(album_id)
+        .bind(title)
+        .bind(album)
+        .bind(disc)
+        .bind(track)
+        .bind(year)
+        .bind(created)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    // Album (default): al.name, effective disc, track, title. The effective
+    // disc folds NULL/0/1 together, so `s-epsilon` (Disc 1) precedes
+    // `s-delta` (disc 0) — a raw disc number would put `s-delta` first.
+    let by_album = artist_songs_ordered(&pool, "ar1", "Album").await.unwrap();
+    assert_eq!(
+        song_row_ids(&by_album),
+        [
+            "s-zulu",
+            "s-beta",
+            "s-gamma",
+            "s-alpha",
+            "s-epsilon",
+            "s-delta"
+        ]
+    );
+    assert_eq!(
+        song_row_ids(&artist_songs(&pool, "ar1").await.unwrap()),
+        song_row_ids(&by_album),
+        "the 2-arg artist_songs stays the album-major default"
+    );
+    let sections = artist_songs_sections(&pool, "ar1", "Album").await.unwrap();
+    assert_sections_partition(&sections, by_album.len());
+    assert_eq!(
+        section_pairs(&sections),
+        [("Unknown Album", 1), ("Alpha Album", 2), ("Beta Album", 3)]
+    );
+    let mut start = 0;
+    for section in &sections {
+        for song in &by_album[start..start + section.count] {
+            let expected = song
+                .album
+                .as_deref()
+                .map(str::trim)
+                .filter(|album| !album.is_empty())
+                .unwrap_or(crate::sections::UNKNOWN_ALBUM);
+            assert_eq!(
+                section.label, expected,
+                "song {:?} sits under the wrong album header",
+                song.title
+            );
+        }
+        start += section.count;
+    }
+
+    // Name: alphabetical by title, `s.artist`-free because the page is one
+    // artist already.
+    let by_name = artist_songs_ordered(&pool, "ar1", "Name").await.unwrap();
+    assert_eq!(
+        song_row_ids(&by_name),
+        [
+            "s-alpha",
+            "s-beta",
+            "s-epsilon",
+            "s-delta",
+            "s-gamma",
+            "s-zulu"
+        ]
+    );
+    let sections = artist_songs_sections(&pool, "ar1", "Name").await.unwrap();
+    assert_sections_partition(&sections, by_name.len());
+    assert_eq!(
+        section_pairs(&sections),
+        [("A", 1), ("B", 1), ("C", 1), ("D", 1), ("G", 1), ("Z", 1)]
+    );
+
+    // Year: descending, Unknown Year last.
+    let by_year = artist_songs_ordered(&pool, "ar1", "Year").await.unwrap();
+    assert_eq!(
+        song_row_ids(&by_year),
+        [
+            "s-zulu",
+            "s-epsilon",
+            "s-beta",
+            "s-gamma",
+            "s-alpha",
+            "s-delta"
+        ]
+    );
+    let sections = artist_songs_sections(&pool, "ar1", "Year").await.unwrap();
+    assert_sections_partition(&sections, by_year.len());
+    assert_eq!(
+        section_pairs(&sections),
+        [
+            ("2026", 1),
+            ("2025", 1),
+            ("2001", 1),
+            ("2000", 1),
+            ("Unknown Year", 2)
+        ]
+    );
+
+    // Recent: newest month first (`created`), Unknown Date last.
+    let by_recent = artist_songs_ordered(&pool, "ar1", "Recent").await.unwrap();
+    assert_eq!(
+        song_row_ids(&by_recent),
+        [
+            "s-zulu",
+            "s-gamma",
+            "s-epsilon",
+            "s-beta",
+            "s-alpha",
+            "s-delta"
+        ]
+    );
+    let sections = artist_songs_sections(&pool, "ar1", "Recent").await.unwrap();
+    assert_sections_partition(&sections, by_recent.len());
+    assert_eq!(
+        section_pairs(&sections),
+        [("January 2026", 2), ("May 2024", 2), ("Unknown Date", 2)]
+    );
+
+    // Downloaded: album-major exactly like `Album`, and filtered by the
+    // downloaded id slice (the artist page retains the rows in memory).
+    assert_eq!(
+        song_row_ids(
+            &artist_songs_ordered(&pool, "ar1", DOWNLOADED_ORDER)
+                .await
+                .unwrap()
+        ),
+        song_row_ids(&by_album)
+    );
+    let subset = ["s-beta", "s-gamma", "s-alpha"];
+    let mut subset_rows = artist_songs_ordered(&pool, "ar1", DOWNLOADED_ORDER)
+        .await
+        .unwrap();
+    subset_rows.retain(|song| subset.contains(&song.id.as_str()));
+    assert_eq!(song_row_ids(&subset_rows), ["s-beta", "s-gamma", "s-alpha"]);
+    let sections = artist_songs_sections_filtered(&pool, "ar1", DOWNLOADED_ORDER, &subset)
+        .await
+        .unwrap();
+    assert_sections_partition(&sections, subset_rows.len());
+    assert_eq!(
+        section_pairs(&sections),
+        [("Alpha Album", 2), ("Beta Album", 1)]
+    );
+
+    // The grouped orders filter the same subset through SQL.
+    let mut subset_by_name = artist_songs_ordered(&pool, "ar1", "Name").await.unwrap();
+    subset_by_name.retain(|song| subset.contains(&song.id.as_str()));
+    assert_eq!(
+        song_row_ids(&subset_by_name),
+        ["s-alpha", "s-beta", "s-gamma"]
+    );
+    let sections = artist_songs_sections_filtered(&pool, "ar1", "Name", &subset)
+        .await
+        .unwrap();
+    assert_sections_partition(&sections, subset_by_name.len());
+    assert_eq!(section_pairs(&sections), [("A", 1), ("B", 1), ("G", 1)]);
+    // Offline mode keeps the active order: the same subset grouped by year
+    // and by month.
+    let mut subset_by_year = artist_songs_ordered(&pool, "ar1", "Year").await.unwrap();
+    subset_by_year.retain(|song| subset.contains(&song.id.as_str()));
+    let sections = artist_songs_sections_filtered(&pool, "ar1", "Year", &subset)
+        .await
+        .unwrap();
+    assert_sections_partition(&sections, subset_by_year.len());
+    assert_eq!(
+        section_pairs(&sections),
+        [("2001", 1), ("2000", 1), ("Unknown Year", 1)]
+    );
+    let mut subset_by_recent = artist_songs_ordered(&pool, "ar1", "Recent").await.unwrap();
+    subset_by_recent.retain(|song| subset.contains(&song.id.as_str()));
+    let sections = artist_songs_sections_filtered(&pool, "ar1", "Recent", &subset)
+        .await
+        .unwrap();
+    assert_sections_partition(&sections, subset_by_recent.len());
+    assert_eq!(
+        section_pairs(&sections),
+        [("January 2026", 1), ("May 2024", 1), ("Unknown Date", 1)]
+    );
+
+    // An empty downloaded subset has no rows and paints no headers in any
+    // order, and the id slice is intersected with the artist (another
+    // artist's song drops out).
+    let no_downloads: [&str; 0] = [];
+    let mut no_rows = artist_songs_ordered(&pool, "ar1", DOWNLOADED_ORDER)
+        .await
+        .unwrap();
+    no_rows.retain(|song| no_downloads.contains(&song.id.as_str()));
+    assert!(no_rows.is_empty());
+    for order in ARTIST_SONG_ORDERS {
+        assert!(
+            artist_songs_sections_filtered(&pool, "ar1", order, &no_downloads)
+                .await
+                .unwrap()
+                .is_empty(),
+            "{order}: an empty downloaded subset has no sections"
+        );
+    }
+    // The grouped filtered orders apply the same artist intersection: another
+    // artist's song id is not a downloaded song of this artist, so the buckets
+    // stay empty for every grouped order.
+    for order in ["Name", "Year", "Recent"] {
+        assert!(
+            artist_songs_sections_filtered(&pool, "ar1", order, &["s-foreign"])
+                .await
+                .unwrap()
+                .is_empty(),
+            "{order}: another artist's song id must not paint a header"
+        );
+    }
+
+    // Artist id scoping: the other artist only sees its own song.
+    let foreign = artist_songs_ordered(&pool, "ar2", "Album").await.unwrap();
+    assert_eq!(song_row_ids(&foreign), ["s-foreign"]);
+    let sections = artist_songs_sections(&pool, "ar2", "Album").await.unwrap();
+    assert_sections_partition(&sections, foreign.len());
+    assert_eq!(section_pairs(&sections), [("Foreign", 1)]);
+}
+
+/// B1 regression: two albums of one artist with the same case-insensitive
+/// title must still be album-major. Without the `s.album_id` identity
+/// tiebreaker their rows interleave by disc/track and the album-run sections
+/// split into one section per interleaved run (with duplicate labels) instead
+/// of one section per album.
+#[tokio::test]
+async fn artist_album_major_order_keeps_same_titled_albums_contiguous() {
+    let pool = library_pool().await;
+    for (id, artist_id) in [("al-gh-a", "ar1"), ("al-gh-b", "ar1")] {
+        sqlx::query("INSERT INTO albums (id, artist_id, name) VALUES (?1, ?2, 'Greatest Hits')")
+            .bind(id)
+            .bind(artist_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    // (id, album_id, disc, track, title). Both albums have a track 1, so a
+    // title-only album ordering would interleave A1, B1, A2, B2.
+    for (id, album_id, disc, track, title) in [
+        ("s-a1", "al-gh-a", Some(1), 1, "First A"),
+        ("s-a2", "al-gh-a", Some(1), 2, "Second A"),
+        ("s-b1", "al-gh-b", None, 1, "First B"),
+        ("s-b2", "al-gh-b", Some(2), 1, "Third B"),
+    ] {
+        sqlx::query(
+            "INSERT INTO songs
+                 (id, album_id, artist_id, title, artist, album, disc_number, track)
+             VALUES (?1, ?2, 'ar1', ?3, 'Radiohead', 'Greatest Hits', ?4, ?5)",
+        )
+        .bind(id)
+        .bind(album_id)
+        .bind(title)
+        .bind(disc)
+        .bind(track)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    // Each album is one contiguous run (`al-gh-a` sorts before `al-gh-b`).
+    let ordered = artist_songs_ordered(&pool, "ar1", "Album").await.unwrap();
+    assert_eq!(
+        song_row_ids(&ordered),
+        ["s-a1", "s-a2", "s-b1", "s-b2"],
+        "the album-major order must group each album's rows together"
+    );
+    assert_eq!(
+        ordered
+            .iter()
+            .map(|song| song.album_id.as_deref())
+            .collect::<Vec<_>>(),
+        [
+            Some("al-gh-a"),
+            Some("al-gh-a"),
+            Some("al-gh-b"),
+            Some("al-gh-b")
+        ]
+    );
+
+    // The painted projection: exactly two album runs with the shared label,
+    // contiguous data spans and a total that covers every row.
+    let sections = artist_songs_sections(&pool, "ar1", "Album").await.unwrap();
+    assert_sections_partition(&sections, ordered.len());
+    assert_eq!(
+        section_pairs(&sections),
+        [("Greatest Hits", 2), ("Greatest Hits", 2)]
+    );
+    assert_eq!(sections[0].data_start, 0);
+    assert_eq!(sections[1].data_start, 2);
+    // The run builder over the materialized rows is the same projection the
+    // `Downloaded` path uses after filtering.
+    assert_eq!(song_sections_by_album(&ordered), sections);
+
+    // `Downloaded` shares the album-major arm: the same two runs survive the
+    // id slice (filter the ordered rows like the bridge does).
+    let downloaded = ["s-a1", "s-b2"];
+    let mut filtered = artist_songs_ordered(&pool, "ar1", DOWNLOADED_ORDER)
+        .await
+        .unwrap();
+    filtered.retain(|song| downloaded.contains(&song.id.as_str()));
+    let sections = artist_songs_sections_filtered(&pool, "ar1", DOWNLOADED_ORDER, &downloaded)
+        .await
+        .unwrap();
+    assert_sections_partition(&sections, filtered.len());
+    assert_eq!(
+        section_pairs(&sections),
+        [("Greatest Hits", 1), ("Greatest Hits", 1)]
+    );
+}
+
+/// The album-run section builder: contiguous runs, `Unknown Album` for
+/// untagged rows, one section per run when a title collides across albums.
+#[test]
+fn song_sections_by_album_groups_contiguous_runs() {
+    fn row(id: &str, album_id: Option<&str>, album: Option<&str>) -> SongRow {
+        SongRow {
+            id: id.to_string(),
+            title: id.to_string(),
+            artist: None,
+            album: album.map(str::to_string),
+            album_id: album_id.map(str::to_string),
+            track: None,
+            disc_number: None,
+            duration: None,
+            suffix: None,
+            cover_art: None,
+            starred: None,
+        }
+    }
+
+    assert!(song_sections_by_album(&[]).is_empty());
+
+    let songs = vec![
+        row("s1", Some("al1"), Some("First")),
+        row("s2", Some("al1"), Some("First")),
+        row("s3", None, None),
+        row("s4", Some("al2"), Some("Second")),
+        // A same-titled album later in the order starts its own run: the run
+        // builder may only emit contiguous spans.
+        row("s5", Some("al3"), Some("First")),
+    ];
+    let sections = song_sections_by_album(&songs);
+    assert_sections_partition(&sections, songs.len());
+    assert_eq!(
+        section_pairs(&sections),
+        [
+            ("First", 2),
+            ("Unknown Album", 1),
+            ("Second", 1),
+            ("First", 1)
+        ]
+    );
+    assert!(
+        sections
+            .iter()
+            .all(|section| section.kind == crate::model::SectionKind::Letter)
+    );
+
+    // An untagged-but-texted album label is trimmed; whitespace means unknown.
+    let songs = vec![
+        row("s1", Some("al1"), Some("  ")),
+        row("s2", Some("al2"), Some(" Spaced ")),
+    ];
+    let sections = song_sections_by_album(&songs);
+    assert_sections_partition(&sections, songs.len());
+    assert_eq!(
+        section_pairs(&sections),
+        [("Unknown Album", 1), ("Spaced", 1)]
+    );
+}
+
+/// N-08: the artist page's downloaded album grid reports the downloaded track
+/// count through the shared offline filter, not the server's full album size.
+#[tokio::test]
+async fn offline_filter_album_count_reports_downloaded_tracks() {
+    let _guard = lock_offline_catalog().await;
+    crate::offline::clear_cache();
+    let library = library_pool().await;
+    let media = media_pool().await;
+    let download = download_pool().await;
+    for (id, album_id) in [("s1", "al1"), ("s2", "al1"), ("s3", "al2")] {
+        sqlx::query("INSERT INTO songs (id, title, album_id) VALUES (?1, ?1, ?2)")
+            .bind(id)
+            .bind(album_id)
+            .execute(&library)
+            .await
+            .unwrap();
+    }
+    for id in ["s1", "s2"] {
+        crate::download::set_state(&download, id, crate::download::DONE, None)
+            .await
+            .unwrap();
+    }
+    let dbs = dbs_with_download(&library, &media, &download);
+    let filter = crate::offline::load(&dbs, true)
+        .await
+        .unwrap()
+        .expect("offline filter");
+    assert_eq!(filter.album_count("al1"), Some(2));
+    assert_eq!(filter.album_count("al2"), None);
+    assert_eq!(filter.album_count("missing"), None);
+    assert!(filter.contains_album("al1"));
+    assert!(!filter.contains_album("al2"));
 }

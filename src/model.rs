@@ -80,6 +80,128 @@ impl Scope {
     }
 }
 
+/// The two sub-scopes of an Artist page (`Shift-J`/`Shift-K`): the discography
+/// grid or the artist's song list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "consumed by the artist page and its IPC payloads")
+)]
+pub enum ArtistScope {
+    #[default]
+    Albums,
+    Songs,
+}
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "consumed by the artist page and its IPC payloads")
+)]
+impl ArtistScope {
+    /// Every sub-scope, in `Shift-J` cycle order.
+    pub const ALL: [ArtistScope; 2] = [ArtistScope::Albums, ArtistScope::Songs];
+
+    /// The wire/storage spelling.
+    pub fn key(self) -> &'static str {
+        match self {
+            ArtistScope::Albums => "albums",
+            ArtistScope::Songs => "songs",
+        }
+    }
+
+    /// The filter-strip label.
+    pub fn label(self) -> &'static str {
+        match self {
+            ArtistScope::Albums => "Albums",
+            ArtistScope::Songs => "Songs",
+        }
+    }
+
+    /// The next sub-scope (`Shift-J`).
+    pub fn next(self) -> Self {
+        match self {
+            ArtistScope::Albums => ArtistScope::Songs,
+            ArtistScope::Songs => ArtistScope::Albums,
+        }
+    }
+
+    /// The previous sub-scope (`Shift-K`).
+    pub fn prev(self) -> Self {
+        match self {
+            ArtistScope::Albums => ArtistScope::Songs,
+            ArtistScope::Songs => ArtistScope::Albums,
+        }
+    }
+}
+
+/// The Artist page's sub-scope plus order index, carried by the `load_page`
+/// RPC, `Event::Page` and the Travel history so a revisit restores the exact
+/// view. `Default` is the discography view (`Albums` / `Year`); the fields
+/// also serde-default individually, so older/partial payloads keep decoding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(default)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "consumed by the artist page and its IPC payloads")
+)]
+pub struct ArtistView {
+    pub scope: ArtistScope,
+    pub order: usize,
+}
+
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "consumed by the artist page and its IPC payloads")
+)]
+impl ArtistView {
+    /// A view at `order` of `scope` (callers usually start from
+    /// [`ArtistView::default`] and [`Self::with_scope`]).
+    pub fn new(scope: ArtistScope, order: usize) -> Self {
+        Self { scope, order }
+    }
+
+    /// The order vocabulary of the active sub-scope.
+    fn orders(self) -> &'static [&'static str] {
+        crate::library::orders_for_artist_scope(self.scope)
+    }
+
+    /// How many orders the active sub-scope offers.
+    pub fn order_len(self) -> usize {
+        self.orders().len()
+    }
+
+    /// The active order label; an out-of-range index clamps to the scope's
+    /// last order instead of panicking.
+    pub fn order_label(self) -> &'static str {
+        let orders = self.orders();
+        orders[self.order.min(orders.len() - 1)]
+    }
+
+    /// Cycles the active order by `delta` (wrapping both ways), reusing the
+    /// library's shared order cycler so the vocabulary never drifts.
+    pub fn cycle_order(&mut self, delta: i64) {
+        let orders = self.orders();
+        let next = crate::library::cycle_in(orders, self.order_label(), delta);
+        self.order = orders.iter().position(|order| *order == next).unwrap_or(0);
+    }
+
+    /// Switches the sub-scope and resets to that scope's default order
+    /// (`Albums` = `Year`, `Songs` = `Album`).
+    pub fn with_scope(self, scope: ArtistScope) -> Self {
+        Self { scope, order: 0 }
+    }
+
+    /// `Shift-J`: the next sub-scope at its default order.
+    pub fn next_scope(self) -> Self {
+        self.with_scope(self.scope.next())
+    }
+
+    /// `Shift-K`: the previous sub-scope at its default order.
+    pub fn prev_scope(self) -> Self {
+        self.with_scope(self.scope.prev())
+    }
+}
+
 /// The canonical item vocabulary: the five things a row, page or queue entry
 /// can name. Each surface keeps its own narrow enum (a library row has no
 /// Radio, a `:` command suggestion names tracks) and adapts to this one, so
@@ -424,5 +546,125 @@ mod serde_tests {
             serde_json::from_str::<PageDescriptor>(&json).unwrap(),
             descriptor
         );
+    }
+}
+
+#[cfg(test)]
+mod artist_view_tests {
+    use super::*;
+    use crate::library::{
+        ARTIST_ALBUM_ORDERS, ARTIST_SONG_ORDERS, DOWNLOADED_ORDER, orders_for_artist_scope,
+    };
+
+    #[test]
+    fn artist_scope_round_trips_labels_keys_and_cycling() {
+        assert_eq!(ArtistScope::ALL, [ArtistScope::Albums, ArtistScope::Songs]);
+        assert_eq!(ArtistScope::default(), ArtistScope::Albums);
+        for scope in ArtistScope::ALL {
+            assert_eq!(scope.key(), scope.label().to_ascii_lowercase());
+            assert_eq!(scope.next().prev(), scope);
+            assert_eq!(scope.prev().next(), scope);
+            assert_ne!(scope.next(), scope);
+        }
+        assert_eq!(ArtistScope::Albums.key(), "albums");
+        assert_eq!(ArtistScope::Songs.key(), "songs");
+        assert_eq!(ArtistScope::Albums.label(), "Albums");
+        assert_eq!(ArtistScope::Songs.label(), "Songs");
+    }
+
+    #[test]
+    fn artist_view_default_is_albums_by_year() {
+        let view = ArtistView::default();
+        assert_eq!(view, ArtistView::new(ArtistScope::Albums, 0));
+        assert_eq!(view.order_label(), "Year");
+        assert_eq!(view.order_len(), ARTIST_ALBUM_ORDERS.len());
+        assert_eq!(
+            orders_for_artist_scope(ArtistScope::Albums),
+            &ARTIST_ALBUM_ORDERS[..]
+        );
+    }
+
+    #[test]
+    fn artist_view_order_label_clamps_out_of_range_indices() {
+        // An out-of-range index (a stale payload) clamps to the last order of
+        // the active scope instead of panicking.
+        assert_eq!(
+            ArtistView::new(ArtistScope::Albums, usize::MAX).order_label(),
+            DOWNLOADED_ORDER
+        );
+        assert_eq!(
+            ArtistView::new(ArtistScope::Songs, 99).order_label(),
+            DOWNLOADED_ORDER
+        );
+        // Clamped cycling starts from the visible label: Albums' last order
+        // (`Downloaded`) + 1 wraps to the first (`Year`).
+        let mut view = ArtistView::new(ArtistScope::Albums, 99);
+        view.cycle_order(1);
+        assert_eq!(view.order, 0);
+        assert_eq!(view.order_label(), "Year");
+    }
+
+    #[test]
+    fn artist_view_cycles_orders_both_ways() {
+        let mut view = ArtistView::default();
+        let mut seen = vec![view.order_label()];
+        for _ in 1..ARTIST_ALBUM_ORDERS.len() {
+            view.cycle_order(1);
+            seen.push(view.order_label());
+        }
+        assert_eq!(seen, ARTIST_ALBUM_ORDERS.to_vec());
+        // One more step wraps back to the first order.
+        view.cycle_order(1);
+        assert_eq!(view.order, 0);
+        // Backwards from the first order wraps to the last.
+        view.cycle_order(-1);
+        assert_eq!(view.order_label(), DOWNLOADED_ORDER);
+        // Songs has its own vocabulary (`Album` default, five orders).
+        let mut songs = view.with_scope(ArtistScope::Songs);
+        assert_eq!(songs.order_label(), "Album");
+        songs.cycle_order(-1);
+        assert_eq!(songs.order_label(), DOWNLOADED_ORDER);
+        songs.cycle_order(1);
+        assert_eq!(songs.order, 0);
+    }
+
+    #[test]
+    fn artist_view_scope_switch_resets_to_the_scope_default() {
+        let songs = ArtistView::new(ArtistScope::Albums, 2).with_scope(ArtistScope::Songs);
+        assert_eq!(songs.scope, ArtistScope::Songs);
+        assert_eq!(songs.order, 0);
+        assert_eq!(songs.order_label(), "Album");
+        assert_eq!(songs.order_len(), ARTIST_SONG_ORDERS.len());
+        assert_eq!(
+            orders_for_artist_scope(ArtistScope::Songs),
+            &ARTIST_SONG_ORDERS[..]
+        );
+        // Shift-J / Shift-K reuse `next`/`prev` and seed the default order.
+        let view = ArtistView::default();
+        assert_eq!(view.next_scope().scope, ArtistScope::Songs);
+        assert_eq!(view.next_scope().order, 0);
+        assert_eq!(view.prev_scope().scope, ArtistScope::Songs);
+        assert_eq!(view.prev_scope().order, 0);
+        assert_eq!(
+            view.next_scope().next_scope(),
+            ArtistView::new(ArtistScope::Albums, 0)
+        );
+    }
+
+    #[test]
+    fn artist_view_decodes_partial_and_round_trips_full_payloads() {
+        // A legacy payload with no `artist_view` decodes into the default.
+        assert_eq!(
+            serde_json::from_str::<ArtistView>("{}").unwrap(),
+            ArtistView::default()
+        );
+        let songs: ArtistView = serde_json::from_str(r#"{"scope":"Songs"}"#).unwrap();
+        assert_eq!(songs, ArtistView::new(ArtistScope::Songs, 0));
+        let named: ArtistView = serde_json::from_str(r#"{"order":2}"#).unwrap();
+        assert_eq!(named.scope, ArtistScope::Albums);
+        assert_eq!(named.order_label(), "Recent");
+        let view = ArtistView::new(ArtistScope::Songs, 1);
+        let json = serde_json::to_string(&view).unwrap();
+        assert_eq!(serde_json::from_str::<ArtistView>(&json).unwrap(), view);
     }
 }

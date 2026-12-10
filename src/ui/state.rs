@@ -243,10 +243,6 @@ impl ViewState {
     }
 
     /// Painted row at a display index.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "consumed by the library header segment")
-    )]
     pub fn display_slot(&self, display_idx: usize) -> Option<DisplaySlot<'_>> {
         if self.display_projection_current() {
             self.sections.display_to_slot(display_idx)
@@ -256,10 +252,6 @@ impl ViewState {
     }
 
     /// Display index of a data row.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "consumed by the library header segment")
-    )]
     pub fn display_index_for_row(&self, data_idx: usize) -> usize {
         if self.display_projection_current() {
             self.sections.data_to_display(data_idx)
@@ -268,10 +260,6 @@ impl ViewState {
         }
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "consumed by the library header segment")
-    )]
     pub fn display_cursor(&self) -> usize {
         self.display_index_for_row(self.list.cursor)
     }
@@ -290,10 +278,6 @@ impl ViewState {
     }
 
     /// Data range covered by a painted display window.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "consumed by the library windowing segment")
-    )]
     pub fn data_range_for_display(&self, lo: usize, hi: usize) -> Option<(usize, usize)> {
         if self.display_projection_current() {
             self.sections.data_range_for_display(lo, hi)

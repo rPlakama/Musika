@@ -11,7 +11,10 @@ impl AppRoot {
         }
         self.view.loading = true;
         self.view.rows.clear();
+        self.view.sections = SectionIndex::default();
         self.view.covers.clear();
+        self.warm.clear();
+        self.preloaded = false;
         self.marks.signature = None;
         // The core owns the generation counter; it arrives with the events.
         self.generation = 0;
@@ -63,10 +66,11 @@ impl AppRoot {
     pub(in crate::ui) fn follow_queue(&mut self, animated: bool) {
         self.status_focus = None;
         self.clock.tick();
+        let sections = SectionIndex::queue(self.player.len(), self.player.index());
         state::follow_rows(
             &mut self.queue_scroll_modal,
-            self.player.len(),
-            self.queue_list.cursor,
+            sections.display_len(),
+            sections.display_scroll_target(self.queue_list.cursor),
             animated,
             self.clock.now,
         );
@@ -136,22 +140,20 @@ impl AppRoot {
         self.status_focus = None;
         self.reset_row_scales();
         let data_len = self.player.len();
+        let sections = SectionIndex::queue(data_len, self.player.index());
+        let target = sections.display_scroll_target(index);
         state::land_rows(
             &mut self.queue_list,
             &mut self.queue_scroll_modal,
             data_len,
-            data_len,
-            index,
+            sections.display_len(),
+            target,
             index,
         );
     }
 
     pub(in crate::ui) fn ensure_library_window(&mut self) {
-        if self.page.is_some() || self.view.scope == Scope::Playlists {
-            return;
-        }
-        let count = self.view.rows.count;
-        if count == 0 || self.view.rows.generation == 0 {
+        if self.page.is_some() {
             return;
         }
         let (top, measured) = {
@@ -160,22 +162,30 @@ impl AppRoot {
             let height = f32::from(state.base_handle.bounds().size.height);
             (top, (height > 0.0).then_some(height))
         };
-        let row_count = self.view.rows.count;
-        if let Some(viewport) = measured
-            && self
-                .library_scroll
-                .ensure_metrics_for_rows(viewport, row_count)
-        {
-            self.view.rows.requested = None;
-            self.follow_library(false);
+        // Short lists and warm hits must still adapt their row height; only
+        // the window request below needs a real generation/count.
+        if let Some(viewport) = measured {
+            self.ensure_library_metrics(viewport);
         }
+        if self.view.scope == Scope::Playlists {
+            return;
+        }
+        let count = self.view.rows.count;
+        if count == 0 || self.view.rows.generation == 0 {
+            return;
+        }
+        let display_len = self.view.display_len();
         let viewport = measured.unwrap_or(600.0);
         let row_h = self.library_scroll.row_h;
         let visible = ((viewport / row_h).ceil() as usize).max(1);
         let overscan = 10;
         let cursor = self.view.list.cursor.min(count - 1);
-        let mut first = top.saturating_sub(overscan);
-        let mut last = (top + visible + overscan).min(count - 1);
+        let display_first = top.saturating_sub(overscan);
+        let display_last = (top + visible + overscan).min(display_len.saturating_sub(1));
+        let (mut first, mut last) = self
+            .view
+            .data_range_for_display(display_first, display_last)
+            .unwrap_or((cursor, cursor));
         first = first.min(cursor);
         last = last.max(cursor);
         let start = first.saturating_sub(20);
@@ -203,6 +213,16 @@ impl AppRoot {
         );
     }
 
+    fn ensure_library_metrics(&mut self, viewport: f32) {
+        if self
+            .library_scroll
+            .ensure_metrics_for_rows(viewport, self.view.display_len())
+        {
+            self.view.rows.requested = None;
+            self.follow_library(false);
+        }
+    }
+
     pub(in crate::ui) fn ensure_queue_metrics(&mut self) {
         let measured = {
             let height = f32::from(
@@ -218,9 +238,10 @@ impl AppRoot {
             (height > 0.0).then_some(height)
         };
         let Some(viewport) = measured else { return };
+        let display_len = SectionIndex::queue(self.player.len(), self.player.index()).display_len();
         if self
             .queue_scroll_modal
-            .ensure_metrics_for_rows(viewport, self.player.len())
+            .ensure_metrics_for_rows(viewport, display_len)
         {
             self.follow_queue(false);
         }
@@ -403,13 +424,15 @@ impl AppRoot {
         self.remember_current();
         self.hovered_row = None;
         let wanted = (scope, 0);
-        if let Some((count, rows)) = self.warm.remove(&wanted) {
+        if let Some((count, sections, rows)) = self.warm.remove(&wanted) {
             self.view.clear_for(scope);
             self.view.rows = RowWindow::full(rows);
             self.view.rows.count = count;
+            self.view.sections = SectionIndex::new(count, sections);
             self.view.rebuild_covers();
             self.view.loading = false;
             self.generation = 0;
+            self.follow_library(false);
             self.bridge.load_library(scope, 0);
         } else {
             self.view.clear_for(scope);

@@ -16,13 +16,6 @@ use crate::ui::widgets::media::icon;
 /// Which list surface paints the header. Decides the exact outer box and the
 /// element id namespace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "the library/queue surfaces land in later segments"
-    )
-)]
 pub(crate) enum SectionSurface {
     Page,
     Library,

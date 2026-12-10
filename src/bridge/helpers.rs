@@ -20,7 +20,7 @@ pub(crate) async fn library_rows(
     scope: crate::model::Scope,
     order: usize,
     offline: bool,
-) -> anyhow::Result<Vec<crate::model::Row>> {
+) -> anyhow::Result<(Vec<crate::model::Row>, Vec<crate::model::Section>)> {
     use crate::model::{Row, RowKind, Scope};
     let dbs = crate::app::dbs().ok_or_else(|| anyhow::anyhow!("databases not ready"))?;
     match scope {
@@ -33,42 +33,45 @@ pub(crate) async fn library_rows(
             let remotes =
                 crate::covers::remote_map_for(&dbs, albums.iter().map(|album| &album.cover_art))
                     .await?;
-            Ok(albums
-                .into_iter()
-                .map(|album| Row {
-                    item: crate::model::ItemMeta {
-                        id: album.id.clone(),
-                        title: album.title,
-                        cover_url: crate::covers::url_for(album.cover_art.as_deref(), &covers),
-                        cover_remote: album
-                            .cover_art
-                            .as_deref()
-                            .and_then(|id| remotes.get(id))
-                            .cloned()
-                            .unwrap_or_default(),
-                        album_id: album.id,
-                    },
-                    track: String::new(),
-                    disc_number: None,
-                    kind: RowKind::Album,
-                    subtitle: format!(
-                        "{}{}",
-                        album.artist.unwrap_or_default(),
-                        album
-                            .year
-                            .map(|year| format!(" · {year}"))
-                            .unwrap_or_default()
-                    ),
-                    meta: if album.song_count == 1 {
-                        "1 track".to_string()
-                    } else {
-                        format!("{} tracks", album.song_count)
-                    },
-                    song_id: String::new(),
-                    starred: album.starred.is_some(),
-                    rating: album.rating,
-                })
-                .collect())
+            Ok((
+                albums
+                    .into_iter()
+                    .map(|album| Row {
+                        item: crate::model::ItemMeta {
+                            id: album.id.clone(),
+                            title: album.title,
+                            cover_url: crate::covers::url_for(album.cover_art.as_deref(), &covers),
+                            cover_remote: album
+                                .cover_art
+                                .as_deref()
+                                .and_then(|id| remotes.get(id))
+                                .cloned()
+                                .unwrap_or_default(),
+                            album_id: album.id,
+                        },
+                        track: String::new(),
+                        disc_number: None,
+                        kind: RowKind::Album,
+                        subtitle: format!(
+                            "{}{}",
+                            album.artist.unwrap_or_default(),
+                            album
+                                .year
+                                .map(|year| format!(" · {year}"))
+                                .unwrap_or_default()
+                        ),
+                        meta: if album.song_count == 1 {
+                            "1 track".to_string()
+                        } else {
+                            format!("{} tracks", album.song_count)
+                        },
+                        song_id: String::new(),
+                        starred: album.starred.is_some(),
+                        rating: album.rating,
+                    })
+                    .collect(),
+                Vec::new(),
+            ))
         }
         Scope::Artists => {
             let order =
@@ -93,41 +96,44 @@ pub(crate) async fn library_rows(
                     .collect::<Vec<_>>(),
             )
             .await?;
-            Ok(artists
-                .into_iter()
-                .map(|artist| {
-                    let local_image = artist_images.get(&artist.id).cloned();
-                    Row {
-                        item: crate::model::ItemMeta {
-                            id: artist.id,
-                            title: artist.name,
-                            cover_url: local_image.unwrap_or_else(|| {
-                                crate::covers::url_for(artist.cover_art.as_deref(), &covers)
-                            }),
-                            cover_remote: artist
-                                .image_url
-                                .clone()
-                                .or_else(|| {
-                                    artist
-                                        .cover_art
-                                        .as_deref()
-                                        .and_then(|id| remotes.get(id))
-                                        .cloned()
-                                })
-                                .unwrap_or_default(),
-                            album_id: String::new(),
-                        },
-                        track: String::new(),
-                        disc_number: None,
-                        kind: RowKind::Artist,
-                        subtitle: albums_label(artist.album_count),
-                        meta: String::new(),
-                        song_id: String::new(),
-                        starred: artist.starred.is_some(),
-                        rating: 0,
-                    }
-                })
-                .collect())
+            Ok((
+                artists
+                    .into_iter()
+                    .map(|artist| {
+                        let local_image = artist_images.get(&artist.id).cloned();
+                        Row {
+                            item: crate::model::ItemMeta {
+                                id: artist.id,
+                                title: artist.name,
+                                cover_url: local_image.unwrap_or_else(|| {
+                                    crate::covers::url_for(artist.cover_art.as_deref(), &covers)
+                                }),
+                                cover_remote: artist
+                                    .image_url
+                                    .clone()
+                                    .or_else(|| {
+                                        artist
+                                            .cover_art
+                                            .as_deref()
+                                            .and_then(|id| remotes.get(id))
+                                            .cloned()
+                                    })
+                                    .unwrap_or_default(),
+                                album_id: String::new(),
+                            },
+                            track: String::new(),
+                            disc_number: None,
+                            kind: RowKind::Artist,
+                            subtitle: albums_label(artist.album_count),
+                            meta: String::new(),
+                            song_id: String::new(),
+                            starred: artist.starred.is_some(),
+                            rating: 0,
+                        }
+                    })
+                    .collect(),
+                Vec::new(),
+            ))
         }
         Scope::Songs => {
             let order = crate::library::ORDERS[order.min(crate::library::ORDERS.len() - 1)];
@@ -137,37 +143,40 @@ pub(crate) async fn library_rows(
             let remotes =
                 crate::covers::remote_map_for(&dbs, songs.iter().map(|song| &song.cover_art))
                     .await?;
-            Ok(songs
-                .into_iter()
-                .map(|song| Row {
-                    item: crate::model::ItemMeta {
-                        id: song.id.clone(),
-                        title: song.title,
-                        cover_url: crate::covers::url_for(song.cover_art.as_deref(), &covers),
-                        cover_remote: song
-                            .cover_art
-                            .as_deref()
-                            .and_then(|id| remotes.get(id))
-                            .cloned()
-                            .unwrap_or_default(),
-                        album_id: song.album_id.unwrap_or_default(),
-                    },
-                    track: String::new(),
-                    disc_number: None,
-                    kind: RowKind::Song,
-                    subtitle: song.artist.unwrap_or_default(),
-                    meta: song.album.clone().unwrap_or_default(),
-                    song_id: song.id,
-                    starred: song.starred.is_some(),
-                    rating: 0,
-                })
-                .collect())
+            Ok((
+                songs
+                    .into_iter()
+                    .map(|song| Row {
+                        item: crate::model::ItemMeta {
+                            id: song.id.clone(),
+                            title: song.title,
+                            cover_url: crate::covers::url_for(song.cover_art.as_deref(), &covers),
+                            cover_remote: song
+                                .cover_art
+                                .as_deref()
+                                .and_then(|id| remotes.get(id))
+                                .cloned()
+                                .unwrap_or_default(),
+                            album_id: song.album_id.unwrap_or_default(),
+                        },
+                        track: String::new(),
+                        disc_number: None,
+                        kind: RowKind::Song,
+                        subtitle: song.artist.unwrap_or_default(),
+                        meta: song.album.clone().unwrap_or_default(),
+                        song_id: song.id,
+                        starred: song.starred.is_some(),
+                        rating: 0,
+                    })
+                    .collect(),
+                Vec::new(),
+            ))
         }
         Scope::Playlists => {
             let order = crate::library::PLAYLIST_ORDERS
                 [order.min(crate::library::PLAYLIST_ORDERS.len() - 1)];
             let downloaded_only = offline || crate::library::is_downloaded_order(order);
-            crate::playlists::list_filtered(&dbs, downloaded_only).await
+            crate::playlists::list_with_sections(&dbs, downloaded_only).await
         }
     }
 }

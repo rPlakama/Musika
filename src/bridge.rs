@@ -124,6 +124,10 @@ pub enum Event {
         scope: crate::model::Scope,
         order: usize,
         count: usize,
+        /// Non-selectable section spans for this scope/order. Empty for old
+        /// peers and for surfaces without headers.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        sections: Vec<crate::model::Section>,
     },
     LibraryWindow {
         generation: u64,
@@ -137,6 +141,8 @@ pub enum Event {
         scope: crate::model::Scope,
         order: usize,
         rows: Vec<crate::model::Row>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        sections: Vec<crate::model::Section>,
     },
     Page {
         generation: u64,
@@ -163,6 +169,8 @@ pub enum Event {
         order: usize,
         count: usize,
         rows: Vec<crate::model::Row>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        sections: Vec<crate::model::Section>,
     },
     RowsPatched {
         kind: crate::model::RowKind,

@@ -77,7 +77,7 @@ use gpui::{
 use crate::bridge::{Event, SyncMode};
 use daemon_client::{AppPlayer, Client, RemoteBridge, UiUpdate};
 use quick_actions::{AltGesture, Direction, QuickKind, QuickMenu, QuickVerb};
-use sections::DisplaySlot;
+use sections::{DisplaySlot, SectionIndex};
 use state::{
     PageDescriptor, PageKind, PageState, Row, RowKind, RowWindow, Scope, Travel, ViewState,
 };
@@ -1121,6 +1121,9 @@ fn connect_unavailable(notice: String) -> StartupConnect {
     (client, updates, Some(notice))
 }
 
+/// Preloaded `(count, sections, first window)` for one scope/order.
+type WarmPayload = (usize, Vec<crate::model::Section>, Vec<Row>);
+
 struct AppRoot {
     focus: FocusHandle,
     bridge: RemoteBridge,
@@ -1297,7 +1300,7 @@ struct AppRoot {
     resize_last_size: Option<(f32, f32)>,
     resize_recenter: bool,
     marks: MarksState,
-    warm: std::collections::HashMap<(Scope, usize), (usize, Vec<Row>)>,
+    warm: std::collections::HashMap<(Scope, usize), WarmPayload>,
     preloaded: bool,
     scale_factor: f32,
     trace: bool,
@@ -1409,6 +1412,9 @@ impl AppRoot {
                             this.player.reset_for_reconnect();
                             this.generation = 0;
                             this.view.rows.generation = 0;
+                            this.view.sections = SectionIndex::default();
+                            this.warm.clear();
+                            this.preloaded = false;
                             this.page_generation = 0;
                             this.marks.generation = 0;
                             this.marks.inflight = false;

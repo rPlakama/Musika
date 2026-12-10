@@ -102,6 +102,7 @@ impl AppRoot {
                 scope,
                 order,
                 count,
+                sections,
             } => {
                 if generation < self.generation
                     || scope != self.view.scope
@@ -111,6 +112,7 @@ impl AppRoot {
                 }
                 self.generation = generation;
                 self.view.rows.install_count(generation, count);
+                self.view.sections = SectionIndex::new(count, sections);
                 self.view.loading = false;
                 self.view.error = None;
                 let saved = crate::scroll_memory::saved_index(scope.key());
@@ -145,6 +147,7 @@ impl AppRoot {
                 scope,
                 order,
                 rows,
+                sections,
             } => {
                 if generation < self.generation
                     || scope != self.view.scope
@@ -155,6 +158,7 @@ impl AppRoot {
                 self.generation = generation;
                 self.view.rows = RowWindow::full(rows);
                 self.view.rows.generation = generation;
+                self.view.sections = SectionIndex::new(self.view.rows.count, sections);
                 self.view.rebuild_covers();
                 self.view.loading = false;
                 self.ensure_marks();
@@ -443,6 +447,7 @@ impl AppRoot {
                 order,
                 count,
                 rows,
+                sections,
             } => {
                 if self.trace {
                     crate::debug_log!(
@@ -452,7 +457,7 @@ impl AppRoot {
                         count
                     );
                 }
-                self.warm.insert((scope, order), (count, rows));
+                self.warm.insert((scope, order), (count, sections, rows));
             }
             Event::Marks { generation, result } => {
                 // The next render re-checks the window signature; while the
@@ -871,6 +876,8 @@ impl AppRoot {
     /// bulk download-format upgrade pass.
     fn refresh_download_surfaces(&mut self) {
         self.marks.signature = None;
+        self.warm.clear();
+        self.preloaded = false;
         self.ensure_marks();
         // The downloaded-catalog views gain or lose rows with the ledger, so
         // they must be rebuilt (marks alone cannot add a row that the

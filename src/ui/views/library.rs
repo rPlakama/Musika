@@ -99,7 +99,7 @@ impl AppRoot {
                 );
         }
 
-        let count = self.view.rows.len();
+        let count = self.view.display_len();
         let scroll = self.library_scroll.handle.clone();
         div()
             .flex()
@@ -114,10 +114,27 @@ impl AppRoot {
                     count,
                     cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
                         let row_h = this.library_scroll.row_h;
+                        let fonts = this.visuals.fonts;
                         let line_query: gpui::SharedString =
                             this.line_search.query().to_string().into();
                         let mut items = Vec::with_capacity(range.len());
-                        for index in range {
+                        for display_index in range {
+                            let Some(display_slot) = this.view.display_slot(display_index) else {
+                                break;
+                            };
+                            let index = match display_slot {
+                                DisplaySlot::Header(section) => {
+                                    items.push(section_header_row(
+                                        display_index,
+                                        section,
+                                        row_h,
+                                        SectionSurface::Library,
+                                        fonts,
+                                    ));
+                                    continue;
+                                }
+                                DisplaySlot::Item(index) => index,
+                            };
                             let selected = index == this.view.list.cursor
                                 || this
                                     .view

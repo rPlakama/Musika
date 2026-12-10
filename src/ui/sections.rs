@@ -127,10 +127,6 @@ impl SectionIndex {
 
     /// Data range covered by the painted display window `disp_lo..=disp_hi`.
     /// Header-only windows return `None` when they have no item before them.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "consumed by the library windowing segment")
-    )]
     pub fn data_range_for_display(&self, disp_lo: usize, disp_hi: usize) -> Option<(usize, usize)> {
         if self.data_len == 0 {
             return None;
@@ -171,10 +167,6 @@ impl SectionIndex {
 
     /// `Played` / `Now Playing` / `Up Next` projection for the queue drawer.
     /// `O(1)` in the queue length: at most three sections are built.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "consumed by the queue drawer segment")
-    )]
     pub fn queue(len: usize, current: usize) -> Self {
         if len == 0 {
             return Self::default();

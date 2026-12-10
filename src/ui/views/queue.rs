@@ -32,6 +32,8 @@ impl AppRoot {
     ) -> gpui::AnyElement {
         let count = self.player.len();
         let current = self.player.index();
+        let sections = SectionIndex::queue(count, current);
+        let display_len = sections.display_len();
         let cursor = self.queue_list.cursor;
         let scroll = self.queue_scroll_modal.handle.clone();
         let position = queue_position_label(current, count);
@@ -78,12 +80,32 @@ impl AppRoot {
                     .child(
                         uniform_list(
                             "queue",
-                            count,
+                            display_len,
                             cx.processor(
                                 move |this, range: std::ops::Range<usize>, _window, cx| {
                                     let queue = this.player.queue_snapshot();
+                                    let row_h = this.queue_scroll_modal.row_h;
+                                    let fonts = this.visuals.fonts;
                                     let mut items = Vec::with_capacity(range.len());
-                                    for index in range {
+                                    for display_index in range {
+                                        let Some(display_slot) =
+                                            sections.display_to_slot(display_index)
+                                        else {
+                                            break;
+                                        };
+                                        let index = match display_slot {
+                                            DisplaySlot::Header(section) => {
+                                                items.push(section_header_row(
+                                                    display_index,
+                                                    section,
+                                                    row_h,
+                                                    SectionSurface::Queue,
+                                                    fonts,
+                                                ));
+                                                continue;
+                                            }
+                                            DisplaySlot::Item(index) => index,
+                                        };
                                         let Some(track) = queue.get(index) else { break };
                                         let title = track.title.clone();
                                         let artist = track.artist.clone();

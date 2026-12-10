@@ -65,13 +65,14 @@ impl Bridge {
         if scope == crate::model::Scope::Playlists {
             crate::app::runtime().spawn(async move {
                 let event = match library_rows(scope, order, offline).await {
-                    Ok(rows) => {
+                    Ok((rows, sections)) => {
                         crate::debug_log!("bridge: {} {} rows", scope.label(), rows.len());
                         Event::Library {
                             generation,
                             scope,
                             order,
                             rows,
+                            sections,
                         }
                     }
                     Err(err) => Event::Error(format!("Library load failed: {err:#}")),
@@ -84,14 +85,21 @@ impl Bridge {
             let event = match crate::app::dbs() {
                 Some(dbs) => {
                     let surface = scope.key();
-                    match crate::rows::count(&dbs, surface, "", &order_name(scope, order), offline)
-                        .await
+                    match crate::rows::count_and_sections(
+                        &dbs,
+                        surface,
+                        "",
+                        &order_name(scope, order),
+                        offline,
+                    )
+                    .await
                     {
-                        Ok(count) => Event::LibraryCount {
+                        Ok(surface) => Event::LibraryCount {
                             generation,
                             scope,
                             order,
-                            count,
+                            count: surface.total,
+                            sections: surface.sections,
                         },
                         Err(err) => Event::Error(format!("Library count failed: {err:#}")),
                     }
@@ -148,12 +156,18 @@ impl Bridge {
         let offline = self.offline();
         crate::app::runtime().spawn(async move {
             let Some(dbs) = crate::app::dbs() else { return };
-            let Ok(count) =
-                crate::rows::count(&dbs, scope.key(), "", &order_name(scope, order), offline).await
+            let Ok(surface) = crate::rows::count_and_sections(
+                &dbs,
+                scope.key(),
+                "",
+                &order_name(scope, order),
+                offline,
+            )
+            .await
             else {
                 return;
             };
-            if count == 0 {
+            if surface.total == 0 {
                 return;
             }
             let Ok(rows) = crate::rows::window(
@@ -172,8 +186,9 @@ impl Bridge {
             _ = tx.send(Event::Preload {
                 scope,
                 order,
-                count,
+                count: surface.total,
                 rows,
+                sections: surface.sections,
             });
         });
     }

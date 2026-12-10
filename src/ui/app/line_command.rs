@@ -202,22 +202,28 @@ impl AppRoot {
 
         if self.queue_open {
             let queue = self.player.queue_snapshot();
-            let range = self.queue_scroll_modal.visible_range(queue.len());
+            let sections = SectionIndex::queue(queue.len(), self.player.index());
+            let range = self
+                .queue_scroll_modal
+                .visible_range(sections.display_len());
             let mut lines = vec![None; queue.len()];
-            for (index, track) in queue.iter().enumerate() {
-                if range.contains(&index) {
-                    let duration =
-                        crate::browse::rows::format_duration(Some(track.duration as i32));
-                    lines[index] = Some(
-                        LineRow::with_extra(
-                            track.title.clone(),
-                            track.artist.clone(),
-                            "",
-                            vec![duration],
-                        )
-                        .with_search_fields([0, 1, 3]),
-                    );
-                }
+            for display_index in range {
+                let Some(DisplaySlot::Item(index)) = sections.display_to_slot(display_index) else {
+                    continue;
+                };
+                let Some(track) = queue.get(index) else {
+                    continue;
+                };
+                let duration = crate::browse::rows::format_duration(Some(track.duration as i32));
+                lines[index] = Some(
+                    LineRow::with_extra(
+                        track.title.clone(),
+                        track.artist.clone(),
+                        "",
+                        vec![duration],
+                    )
+                    .with_search_fields([0, 1, 3]),
+                );
             }
             targets.push(LineTarget::new(lines));
             surfaces.push(LineSurface::Queue);
@@ -285,16 +291,19 @@ impl AppRoot {
         }
 
         let count = self.view.rows.count;
-        let range = self.library_scroll.visible_range(count);
+        let range = self.library_scroll.visible_range(self.view.display_len());
         let mut lines = vec![None; count];
-        for (offset, row) in self.view.rows.live.iter().enumerate() {
-            let index = self.view.rows.live_start + offset;
-            if index < count && range.contains(&index) {
-                lines[index] = Some(
-                    LineRow::new(row.title.clone(), row.subtitle.clone(), row.meta.clone())
-                        .with_search_fields([0]),
-                );
-            }
+        for display_index in range {
+            let Some(DisplaySlot::Item(index)) = self.view.display_slot(display_index) else {
+                continue;
+            };
+            let Some(row) = self.view.rows.get(index) else {
+                continue;
+            };
+            lines[index] = Some(
+                LineRow::new(row.title.clone(), row.subtitle.clone(), row.meta.clone())
+                    .with_search_fields([0]),
+            );
         }
         targets.push(LineTarget::new(lines));
         surfaces.push(LineSurface::Library);

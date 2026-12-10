@@ -275,3 +275,64 @@ fn section_wire_shape_round_trips() {
         assert_eq!(restored, section);
     }
 }
+
+#[test]
+fn library_events_default_missing_sections_to_empty() {
+    use crate::bridge::Event;
+    use crate::model::{Scope, Section, SectionKind};
+
+    // An older peer serializes no `sections` field at all.
+    let old = serde_json::json!({
+        "LibraryCount": {
+            "generation": 1,
+            "scope": "Albums",
+            "order": 0,
+            "count": 2
+        }
+    });
+    let event = serde_json::from_value::<Event>(old).unwrap();
+    let Event::LibraryCount { sections, .. } = event else {
+        panic!("expected LibraryCount");
+    };
+    assert!(sections.is_empty());
+
+    let section = Section {
+        label: "A".to_string(),
+        kind: SectionKind::Letter,
+        data_start: 0,
+        count: 2,
+    };
+    for event in [
+        Event::LibraryCount {
+            generation: 2,
+            scope: Scope::Songs,
+            order: 1,
+            count: 2,
+            sections: vec![section.clone()],
+        },
+        Event::Library {
+            generation: 2,
+            scope: Scope::Playlists,
+            order: 0,
+            rows: Vec::new(),
+            sections: vec![section.clone()],
+        },
+        Event::Preload {
+            scope: Scope::Artists,
+            order: 0,
+            count: 2,
+            rows: Vec::new(),
+            sections: vec![section],
+        },
+    ] {
+        let json = serde_json::to_value(&event).unwrap();
+        let restored: Event = serde_json::from_value(json).unwrap();
+        let (Event::LibraryCount { sections, .. }
+        | Event::Library { sections, .. }
+        | Event::Preload { sections, .. }) = restored
+        else {
+            panic!("expected a library event");
+        };
+        assert_eq!(sections.len(), 1);
+    }
+}

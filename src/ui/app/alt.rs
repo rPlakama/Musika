@@ -236,6 +236,17 @@ impl AppRoot {
             .unwrap_or_else(|| self.alt_anchor_for(&modal.handle, index, modal.row_h))
     }
 
+    /// Alt radial anchor for the queue drawer: display coordinates include
+    /// the Played/Now Playing/Up Next headers.
+    fn queue_alt_anchor(&self) -> (f32, f32) {
+        let sections = SectionIndex::queue(self.player.len(), self.player.index());
+        self.alt_scroll_anchor(
+            &self.queue_scroll_modal,
+            sections.data_to_display(self.queue_list.cursor),
+            sections.display_len(),
+        )
+    }
+
     pub(in crate::ui) fn quick_kind(kind: RowKind) -> QuickKind {
         match kind {
             RowKind::Song => QuickKind::Song,
@@ -497,11 +508,7 @@ impl AppRoot {
             return Some((
                 QuickMenu::selection(QuickKind::Song, all_starred),
                 target,
-                self.alt_scroll_anchor(
-                    &self.queue_scroll_modal,
-                    self.queue_list.cursor,
-                    self.player.len(),
-                ),
+                self.queue_alt_anchor(),
             ));
         }
         if self.queue_open {
@@ -519,15 +526,7 @@ impl AppRoot {
                 ids: vec![track.id.clone()],
                 selection: false,
             };
-            return Some((
-                menu,
-                target,
-                self.alt_scroll_anchor(
-                    &self.queue_scroll_modal,
-                    self.queue_list.cursor,
-                    self.player.len(),
-                ),
-            ));
+            return Some((menu, target, self.queue_alt_anchor()));
         }
         if let Some(page) = self.page.as_ref()
             && page.list.selection.active()
@@ -581,8 +580,8 @@ impl AppRoot {
                 self.view.list.cursor.saturating_sub(lo),
                 self.alt_scroll_anchor(
                     &self.library_scroll,
-                    self.view.list.cursor,
-                    self.view.rows.count,
+                    self.view.display_cursor(),
+                    self.view.display_len(),
                 ),
             ) {
                 return Some(hit);
@@ -594,8 +593,8 @@ impl AppRoot {
             self.alt_target_for_row(row),
             self.alt_scroll_anchor(
                 &self.library_scroll,
-                self.view.list.cursor,
-                self.view.rows.count,
+                self.view.display_cursor(),
+                self.view.display_len(),
             ),
         ))
     }

@@ -260,23 +260,42 @@ impl AppRoot {
         row_flags: page_profile::RowFlags,
         list_pad: f32,
     ) -> impl IntoElement {
-        let count = self.page.as_ref().map_or(0, state::PageState::display_len);
         let scroll = self.page_scroll_modal.handle.clone();
-        let list = uniform_list(
-            "page-rows",
-            count,
-            cx.processor(move |this, range: std::ops::Range<usize>, _window, cx| {
-                let row_h = this.page_scroll_modal.row_h;
-                let fonts = this.visuals.fonts;
-                let line_query: gpui::SharedString = this.line_search.query().to_string().into();
-                let mut items = Vec::with_capacity(range.len());
-                for display_index in range {
-                    let Some(page) = this.page.as_ref() else {
-                        break;
-                    };
-                    let Some(display_slot) = page.display_slot(display_index) else {
-                        break;
-                    };
+        let ellipsis = self.page.as_ref().and_then(|page| {
+            let content_h = page.sections.total_height(
+                self.page_scroll_modal.row_h,
+                self.page_scroll_modal.header_h,
+            );
+            empty_space_ellipsis_overlay(
+                self.page_scroll_modal.viewport_height(),
+                content_h,
+                -self.page_scroll_modal.current_y(&page.sections),
+            )
+        });
+        let list = div()
+            .relative()
+            .h_full()
+            .w_full()
+            .on_scroll_wheel(cx.listener(|this, _, _, _| {
+                this.page_scroll_modal.on_wheel();
+                // A wheel gesture cancels the animated follow, including a fold
+                // follow still waiting for its post-prepaint frame.
+                this.pending_fold_follow = None;
+            }))
+            .child(
+                list(
+                    scroll,
+                    cx.processor(move |this, display_index: usize, _window, cx| {
+                        let row_h = this.page_scroll_modal.row_h;
+                        let fonts = this.visuals.fonts;
+                        let line_query: gpui::SharedString =
+                            this.line_search.query().to_string().into();
+                        let Some(page) = this.page.as_ref() else {
+                            return div().into_any_element();
+                        };
+                        let Some(display_slot) = page.display_slot(display_index) else {
+                            return div().into_any_element();
+                        };
                     let index = match display_slot {
                         DisplaySlot::Header {
                             section_idx,
@@ -310,43 +329,40 @@ impl AppRoot {
                                 selected,
                                 hovered,
                                 hover_fill,
-                                row_h,
                                 surface: SectionSurface::Page,
                                 fonts,
                             });
-                            items.push(
-                                header
-                                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                                        target_row_hover_fill(
-                                            &mut this.page_hover_fill,
-                                            &this.clock,
-                                            display_index,
-                                            selected,
-                                            *hovered,
-                                        );
-                                        if *hovered {
-                                            this.hovered_section =
-                                                Some((SectionSurface::Page, display_index));
-                                        } else if this.hovered_section
-                                            == Some((SectionSurface::Page, display_index))
-                                        {
-                                            this.hovered_section = None;
-                                        }
-                                        cx.notify();
-                                    }))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.status_focus = None;
-                                        this.select_page_display(display_index);
-                                        this.toggle_page_fold(section_idx, false);
-                                        cx.notify();
-                                    })),
-                            );
-                            continue;
+                            return header
+                                .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                    target_row_hover_fill(
+                                        &mut this.page_hover_fill,
+                                        &this.clock,
+                                        display_index,
+                                        selected,
+                                        *hovered,
+                                    );
+                                    if *hovered {
+                                        this.hovered_section =
+                                            Some((SectionSurface::Page, display_index));
+                                    } else if this.hovered_section
+                                        == Some((SectionSurface::Page, display_index))
+                                    {
+                                        this.hovered_section = None;
+                                    }
+                                    cx.notify();
+                                }))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.status_focus = None;
+                                    this.select_page_display(display_index);
+                                    this.toggle_page_fold(section_idx, false);
+                                    cx.notify();
+                                }))
+                                .into_any_element();
                         }
                         DisplaySlot::Item(index) => index,
                     };
                     let Some(row) = page.rows.get(index) else {
-                        break;
+                        return div().into_any_element();
                     };
                     let selected = display_index == page.list.cursor
                         || page
@@ -382,7 +398,7 @@ impl AppRoot {
                         row_h,
                         &this.clock,
                     );
-                    items.push(fold_row(
+                    fold_row(
                         div()
                             .id(gpui::ElementId::named_usize(
                                 if selected {
@@ -438,23 +454,16 @@ impl AppRoot {
                                 emphasis,
                             },
                         ),
-                    ));
-                }
-                items
-            }),
-        )
-        .with_decoration(empty_space_ellipsis())
-        .pt(px(list_pad))
-        .pb(px(list_pad))
-        .h_full()
-        .w_full()
-        .on_scroll_wheel(cx.listener(|this, _, _, _| {
-            this.page_scroll_modal.on_wheel();
-            // A wheel gesture cancels the animated follow, including a fold
-            // follow still waiting for its post-prepaint frame.
-            this.pending_fold_follow = None;
-        }))
-        .track_scroll(scroll);
+                    )
+                    .into_any_element()
+                    }),
+                )
+                .pt(px(list_pad))
+                .pb(px(list_pad))
+                .h_full()
+                .w_full(),
+            )
+            .children(ellipsis);
 
         let Some(page) = self.page.as_ref() else {
             return list.into_any_element();

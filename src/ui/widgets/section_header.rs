@@ -1,9 +1,10 @@
 //! Shared focusable section header row for every list surface.
 //!
-//! GPUI's `uniform_list` measures item 0 and paints every item at that
-//! height, so each surface's header must match its row box exactly. Headers
-//! are real cursor targets: the views attach hover/click handlers, and the
-//! widget paints the selected/hovered/folded state.
+//! Sectioned surfaces use variable-height `gpui::list`, so section headers size
+//! dynamically to their content and compact vertical padding instead of
+//! inheriting the full media row height. Headers are real cursor targets: the
+//! views attach hover/click handlers, and the widget paints the
+//! selected/hovered/folded state.
 
 use gpui::{Div, Stateful, div, prelude::*, px, rgb};
 
@@ -58,25 +59,38 @@ pub(crate) fn row_box(surface: SectionSurface, row_h: f32) -> RowBox {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct HeaderGeometry {
-    height: f32,
     margin_top: f32,
     padding_x: f32,
+    padding_top: f32,
     padding_bottom: f32,
 }
 
-fn header_geometry(surface: SectionSurface, row_h: f32) -> HeaderGeometry {
-    let box_ = row_box(surface, row_h);
-    let (padding_x, padding_bottom) = match surface {
-        SectionSurface::Page => (12.0, 6.0),
-        SectionSurface::Library => (4.0, 8.0),
-        SectionSurface::Queue => (12.0, 8.0),
+fn header_geometry(surface: SectionSurface) -> HeaderGeometry {
+    let margin_top = match surface {
+        SectionSurface::Page => 1.0,
+        SectionSurface::Library | SectionSurface::Queue => 0.0,
+    };
+    let padding_x = match surface {
+        SectionSurface::Page | SectionSurface::Queue => 12.0,
+        SectionSurface::Library => 4.0,
     };
     HeaderGeometry {
-        height: box_.height,
-        margin_top: box_.margin_top,
+        margin_top,
         padding_x,
-        padding_bottom,
+        padding_top: 6.0,
+        padding_bottom: 6.0,
     }
+}
+
+/// Estimated vertical stride of one section header for scroll-target math.
+/// The rendered element has no fixed height and sizes dynamically from its
+/// font metrics and vertical padding.
+pub(crate) fn header_height(surface: SectionSurface, fonts: Fonts) -> f32 {
+    let geometry = header_geometry(surface);
+    let pill_h = fonts.section_count * 1.25 + 4.0;
+    let label_h = fonts.section_label * 1.25;
+    let content_h = label_h.max(pill_h).max(14.0);
+    (content_h + geometry.padding_top + geometry.padding_bottom + geometry.margin_top).round()
 }
 
 /// Everything a view knows about one painted header.
@@ -99,7 +113,6 @@ pub(crate) struct SectionHeaderPaint<'a> {
     pub selected: bool,
     pub hovered: bool,
     pub hover_fill: u32,
-    pub row_h: f32,
     pub surface: SectionSurface,
     pub fonts: Fonts,
 }
@@ -141,9 +154,9 @@ const FOLD_PILL_VISIBLE: f32 = 0.001;
 /// How far the toggle pulse tints the chevron/hairline toward the accent.
 const FOLD_PULSE_TINT: f32 = 0.35;
 
-/// A focusable section separator matching its surface's row geometry.
+/// A focusable section separator sized dynamically to its content.
 pub(crate) fn section_header_row(paint: SectionHeaderPaint<'_>) -> Stateful<Div> {
-    let geometry = header_geometry(paint.surface, paint.row_h);
+    let geometry = header_geometry(paint.surface);
     let fold_progress = paint.fold_progress.clamp(0.0, 1.0);
     let pulse = fold_accent_pulse(fold_progress);
     let label_color = if paint.selected {
@@ -221,9 +234,9 @@ pub(crate) fn section_header_row(paint: SectionHeaderPaint<'_>) -> Stateful<Div>
         ))
         .w_full()
         .flex()
-        .items_end()
-        .h(px(geometry.height))
+        .items_center()
         .px(px(geometry.padding_x))
+        .pt(px(geometry.padding_top))
         .pb(px(geometry.padding_bottom))
         .rounded_sm()
         .when(paint.foldable, |row| row.cursor_pointer())
@@ -259,49 +272,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn headers_match_their_surface_row_box() {
-        let page = header_geometry(SectionSurface::Page, 64.0);
-        let page_box = row_box(SectionSurface::Page, 64.0);
-        assert_eq!(page.height, 62.0);
+    fn headers_use_compact_dynamic_geometry() {
+        let fonts = Fonts::default();
+        let page = header_geometry(SectionSurface::Page);
         assert_eq!(page.margin_top, 1.0);
-        assert_eq!(
-            (page_box.height, page_box.margin_top),
-            (page.height, page.margin_top)
-        );
         assert_eq!(page.padding_x, 12.0);
+        assert_eq!(page.padding_top, 6.0);
         assert_eq!(page.padding_bottom, 6.0);
 
-        let library = header_geometry(SectionSurface::Library, 96.0);
-        let library_box = row_box(SectionSurface::Library, 96.0);
-        assert_eq!(library.height, 96.0);
+        let library = header_geometry(SectionSurface::Library);
         assert_eq!(library.margin_top, 0.0);
-        assert_eq!(
-            (library_box.height, library_box.margin_top),
-            (library.height, library.margin_top)
-        );
         assert_eq!(library.padding_x, 4.0);
-        assert_eq!(library.padding_bottom, 8.0);
 
-        let queue = header_geometry(SectionSurface::Queue, 56.0);
-        let queue_box = row_box(SectionSurface::Queue, 56.0);
-        assert_eq!(queue.height, 56.0);
+        let queue = header_geometry(SectionSurface::Queue);
         assert_eq!(queue.margin_top, 0.0);
-        assert_eq!(
-            (queue_box.height, queue_box.margin_top),
-            (queue.height, queue.margin_top)
-        );
         assert_eq!(queue.padding_x, 12.0);
-        assert_eq!(queue.padding_bottom, 8.0);
-    }
 
-    #[test]
-    fn page_headers_never_shrink_below_the_shared_row_floor() {
-        let geometry = header_geometry(SectionSurface::Page, metrics::MIN_ROW_HEIGHT);
-        assert_eq!(geometry.height, metrics::MIN_ROW_HEIGHT - 2.0);
-        assert_eq!(
-            row_box(SectionSurface::Page, metrics::MIN_ROW_HEIGHT).height,
-            geometry.height
-        );
+        // Dynamic header height stays compact and well below data row heights.
+        let h = header_height(SectionSurface::Library, fonts);
+        assert!((26.0..=36.0).contains(&h));
     }
 
     #[test]
@@ -357,18 +346,15 @@ mod tests {
     }
 
     #[test]
-    fn fold_paint_math_never_touches_the_row_geometry() {
-        // The disclosure animation paints rotation/pill/pulse only: every
-        // surface's outer box and padding stay identical to the row stride.
-        for (surface, row_h) in [
-            (SectionSurface::Page, 64.0),
-            (SectionSurface::Library, 96.0),
-            (SectionSurface::Queue, 56.0),
+    fn fold_paint_math_never_touches_the_header_geometry() {
+        for surface in [
+            SectionSurface::Page,
+            SectionSurface::Library,
+            SectionSurface::Queue,
         ] {
-            let box_ = row_box(surface, row_h);
-            let geometry = header_geometry(surface, row_h);
-            assert_eq!(geometry.height, box_.height);
-            assert_eq!(geometry.margin_top, box_.margin_top);
+            let geometry = header_geometry(surface);
+            assert_eq!(geometry.padding_top, 6.0);
+            assert_eq!(geometry.padding_bottom, 6.0);
         }
     }
 }

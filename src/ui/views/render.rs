@@ -383,9 +383,18 @@ impl Render for AppRoot {
             })
             .detach();
         }
-        let following = self.library_scroll.apply(self.clock.now)
-            | self.page_scroll_modal.apply(self.clock.now)
-            | self.queue_scroll_modal.apply(self.clock.now)
+        let queue_sections = self.queue_sections();
+        let page_following = self
+            .page
+            .as_ref()
+            .is_some_and(|page| self.page_scroll_modal.apply(&page.sections, self.clock.now));
+        let following = self
+            .library_scroll
+            .apply(&self.view.sections, self.clock.now)
+            | page_following
+            | self
+                .queue_scroll_modal
+                .apply(&queue_sections, self.clock.now)
             | self.search_scroll.apply(self.clock.now);
         if following {
             request_frame(window, "follow");
@@ -586,9 +595,9 @@ impl AppRoot {
         let library_len = self.view.display_len();
         let page_len = self.page.as_ref().map_or(0, state::PageState::display_len);
         let queue_len = self.queue_sections().display_len();
-        self.library_scroll.note_measured(library_len);
-        self.page_scroll_modal.note_measured(page_len);
-        self.queue_scroll_modal.note_measured(queue_len);
+        self.library_scroll.sync_count(library_len);
+        self.page_scroll_modal.sync_count(page_len);
+        self.queue_scroll_modal.sync_count(queue_len);
     }
 
     /// Apply a fold follow once the post-fold `uniform_list` layout has

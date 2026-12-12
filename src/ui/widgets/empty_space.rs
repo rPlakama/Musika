@@ -48,6 +48,37 @@ fn dot(side: f32, y_offset: f32) -> impl IntoElement {
         .when(y_offset != 0.0, |dot| dot.mt(px(y_offset)))
 }
 
+fn ellipsis_band(top: f32) -> gpui::Div {
+    div()
+        .absolute()
+        .left(px(0.0))
+        .right(px(0.0))
+        .top(px(top))
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(DOT_GAP))
+        .opacity(DOT_ALPHA)
+        // A tiny stagger reads as "floating" rather than as a loading indicator.
+        .child(dot(DOT_SMALL, 2.0))
+        .child(dot(DOT_LARGE, 0.0))
+        .child(dot(DOT_SMALL, 1.0))
+}
+
+/// Floating ellipsis overlay for variable-height `gpui::list` surfaces.
+pub(crate) fn empty_space_ellipsis_overlay(
+    viewport_h: f32,
+    content_h: f32,
+    scroll_offset_y: f32,
+) -> Option<AnyElement> {
+    if viewport_h <= 0.0 {
+        return None;
+    }
+    let top = ellipsis_top(viewport_h, content_h, DOT_LARGE)?;
+    let top = (top + scroll_offset_y).clamp(0.0, (viewport_h - DOT_LARGE).max(0.0));
+    Some(ellipsis_band(top).into_any_element())
+}
+
 impl UniformListDecoration for EmptySpaceEllipsis {
     fn compute(
         &self,
@@ -72,23 +103,7 @@ impl UniformListDecoration for EmptySpaceEllipsis {
             .relative()
             .w(bounds.size.width)
             .h(bounds.size.height)
-            .child(
-                div()
-                    .absolute()
-                    .left(px(0.0))
-                    .right(px(0.0))
-                    .top(px(top))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(DOT_GAP))
-                    .opacity(DOT_ALPHA)
-                    // A tiny stagger reads as "floating" rather than as a
-                    // loading indicator.
-                    .child(dot(DOT_SMALL, 2.0))
-                    .child(dot(DOT_LARGE, 0.0))
-                    .child(dot(DOT_SMALL, 1.0)),
-            )
+            .child(ellipsis_band(top))
             .into_any_element()
     }
 }

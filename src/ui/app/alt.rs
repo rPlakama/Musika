@@ -167,24 +167,6 @@ impl AppRoot {
         }
     }
 
-    pub(in crate::ui) fn alt_anchor_for(
-        &self,
-        handle: &UniformListScrollHandle,
-        index: usize,
-        row_h: f32,
-    ) -> (f32, f32) {
-        let state = handle.0.borrow();
-        let bounds = state.base_handle.bounds();
-        let offset = state.base_handle.offset();
-        let x = f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5;
-        let y =
-            f32::from(bounds.origin.y) + index as f32 * row_h + f32::from(offset.y) + row_h * 0.5;
-        (
-            x.clamp(30.0, (self.win_w - 30.0).max(30.0)),
-            y.clamp(30.0, (self.win_h - 30.0).max(30.0)),
-        )
-    }
-
     pub(in crate::ui) fn fullscreen_anchor(&self, focus: FullscreenFocus) -> (f32, f32) {
         let anchors = self.fullscreen_anchors.borrow();
         let stored = match focus {
@@ -209,30 +191,26 @@ impl AppRoot {
 
     pub(in crate::ui) fn alt_scroll_anchor(
         &self,
-        modal: &scroll_modal::ScrollModal,
+        modal: &scroll_modal::ListScrollModal,
+        sections: &sections::SectionIndex,
         index: usize,
-        count: usize,
     ) -> (f32, f32) {
         modal
-            .row_center(index, count)
+            .row_center(sections, index)
             .map(|(x, y)| {
                 (
                     x.clamp(30.0, (self.win_w - 30.0).max(30.0)),
                     y.clamp(30.0, (self.win_h - 30.0).max(30.0)),
                 )
             })
-            .unwrap_or_else(|| self.alt_anchor_for(&modal.handle, index, modal.row_h))
+            .unwrap_or((self.win_w * 0.5, self.win_h * 0.5))
     }
 
     /// Alt radial anchor for the queue drawer: display coordinates include
     /// the Played/Now Playing/Up Next headers.
     fn queue_alt_anchor(&self) -> (f32, f32) {
         let sections = self.queue_sections();
-        self.alt_scroll_anchor(
-            &self.queue_scroll_modal,
-            self.queue_list.cursor,
-            sections.display_len(),
-        )
+        self.alt_scroll_anchor(&self.queue_scroll_modal, &sections, self.queue_list.cursor)
     }
 
     pub(in crate::ui) fn quick_kind(kind: RowKind) -> QuickKind {
@@ -575,8 +553,8 @@ impl AppRoot {
                     None,
                     self.alt_scroll_anchor(
                         &self.page_scroll_modal,
+                        &page.sections,
                         page.display_cursor(),
-                        page.display_len(),
                     ),
                 ) {
                     return Some(hit);
@@ -595,8 +573,8 @@ impl AppRoot {
                     target,
                     self.alt_scroll_anchor(
                         &self.page_scroll_modal,
+                        &page.sections,
                         page.display_cursor(),
-                        page.display_len(),
                     ),
                 ));
             }
@@ -606,8 +584,8 @@ impl AppRoot {
                 alt_target_for_row(row),
                 self.alt_scroll_anchor(
                     &self.page_scroll_modal,
+                    &page.sections,
                     page.display_cursor(),
-                    page.display_len(),
                 ),
             ));
         }
@@ -629,8 +607,8 @@ impl AppRoot {
                 let range = self.library_selection_range();
                 let alt_anchor = self.alt_scroll_anchor(
                     &self.library_scroll,
+                    &self.view.sections,
                     self.view.display_cursor(),
-                    self.view.display_len(),
                 );
                 // W1: a whole-section selection can have every row outside the
                 // live window (a section wider than one fetch band). The core
@@ -664,8 +642,8 @@ impl AppRoot {
                 target,
                 self.alt_scroll_anchor(
                     &self.library_scroll,
+                    &self.view.sections,
                     self.view.display_cursor(),
-                    self.view.display_len(),
                 ),
             ));
         }
@@ -675,8 +653,8 @@ impl AppRoot {
             alt_target_for_row(row),
             self.alt_scroll_anchor(
                 &self.library_scroll,
+                &self.view.sections,
                 self.view.display_cursor(),
-                self.view.display_len(),
             ),
         ))
     }

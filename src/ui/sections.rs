@@ -171,22 +171,73 @@ impl SectionIndex {
         self.visible_items_before(hi.saturating_add(1)) - self.visible_items_before(lo)
     }
 
+    /// Number of section headers painted before `display_idx`.
+    pub fn headers_before(&self, display_idx: usize) -> usize {
+        self.entries
+            .partition_point(|entry| entry.header_display < display_idx)
+    }
+
+    /// Whether `display_idx` paints a section header.
+    pub fn is_header(&self, display_idx: usize) -> bool {
+        let p = self.headers_before(display_idx);
+        self.entries
+            .get(p)
+            .is_some_and(|entry| entry.header_display == display_idx)
+    }
+
     /// Painted data rows before `display_idx`. Every painted row is either a
     /// header or an item, so the count is the index minus the headers before it.
     fn visible_items_before(&self, display_idx: usize) -> usize {
-        let headers = self
-            .entries
-            .partition_point(|entry| entry.header_display < display_idx);
-        display_idx.saturating_sub(headers)
+        display_idx.saturating_sub(self.headers_before(display_idx))
     }
 
     /// Number of sections in the projection.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "fold API used by tests and future keybindings")
-    )]
     pub fn section_count(&self) -> usize {
         self.entries.len()
+    }
+
+    /// Vertical pixel offset of `display_idx` when headers are `header_h` tall
+    /// and data rows are `row_h` tall.
+    pub fn y_offset(&self, display_idx: usize, row_h: f32, header_h: f32) -> f32 {
+        let headers = self.headers_before(display_idx);
+        let items = display_idx.saturating_sub(headers);
+        headers as f32 * header_h + items as f32 * row_h
+    }
+
+    /// Height of the single slot at `display_idx`.
+    pub fn slot_height(&self, display_idx: usize, row_h: f32, header_h: f32) -> f32 {
+        if self.is_header(display_idx) {
+            header_h
+        } else {
+            row_h
+        }
+    }
+
+    /// Total painted content height of all visible headers and items.
+    pub fn total_height(&self, row_h: f32, header_h: f32) -> f32 {
+        let headers = self.entries.len();
+        let items = self.display_len().saturating_sub(headers);
+        headers as f32 * header_h + items as f32 * row_h
+    }
+
+    /// Map a vertical pixel offset `y` to `(display_idx, offset_in_item)`.
+    pub fn index_at_y(&self, y: f32, row_h: f32, header_h: f32) -> (usize, f32) {
+        let count = self.display_len();
+        if count == 0 || y <= 0.0 {
+            return (0, 0.0);
+        }
+        let mut lo = 0usize;
+        let mut hi = count;
+        while lo + 1 < hi {
+            let mid = lo + (hi - lo) / 2;
+            if self.y_offset(mid, row_h, header_h) <= y {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let top = self.y_offset(lo, row_h, header_h);
+        (lo, (y - top).max(0.0))
     }
 
     /// Section index and section containing `data_idx`, or `None` for a row

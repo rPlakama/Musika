@@ -343,13 +343,13 @@ impl ListState {
 /// are display coordinates: a sectioned surface paints headers between rows,
 /// so the painted stride is not the data cursor.
 pub fn follow_rows(
-    scroll: &mut scroll_modal::ScrollModal,
-    count: usize,
+    scroll: &mut scroll_modal::ListScrollModal,
+    sections: &super::sections::SectionIndex,
     target: usize,
     animated: bool,
     now: f64,
 ) {
-    scroll.start(count, target, animated, now);
+    scroll.start(sections, target, animated, now);
 }
 
 /// Land the scroll modal on a display target and clamp the shared cursor to
@@ -357,12 +357,12 @@ pub fn follow_rows(
 /// the display target from its [`SectionIndex`].
 pub fn land_rows(
     list: &mut ListState,
-    scroll: &mut scroll_modal::ScrollModal,
-    display_len: usize,
+    scroll: &mut scroll_modal::ListScrollModal,
+    sections: &super::sections::SectionIndex,
     index: usize,
 ) -> usize {
-    list.select(index, display_len);
-    _ = scroll.land(display_len, list.cursor);
+    list.select(index, sections.display_len());
+    _ = scroll.land(sections, list.cursor);
     list.cursor
 }
 

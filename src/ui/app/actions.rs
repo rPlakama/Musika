@@ -1980,7 +1980,7 @@ impl AppRoot {
 /// Rows one PageUp/PageDown motion crosses in the queue overlay: the rows the
 /// measured viewport paints, so a short window pages little and a tall one
 /// pages more (a hard-coded step would scroll past rows the user never saw).
-fn queue_page_rows(scroll: &scroll_modal::ScrollModal) -> usize {
+fn queue_page_rows(scroll: &scroll_modal::ListScrollModal) -> usize {
     let height = scroll.viewport_height();
     if height <= 1.0 {
         return LIST_PAGE_ROWS;

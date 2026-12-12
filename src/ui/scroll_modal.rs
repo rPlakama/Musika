@@ -9,8 +9,9 @@ use std::ops::Range;
 use gpui::{UniformListScrollHandle, point, px};
 
 use crate::ui::metrics;
+use crate::ui::sections::SectionIndex;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ScrollProfile {
     pub row_ratio: f32,
     pub nominal_row_h: f32,
@@ -28,21 +29,27 @@ pub const LIBRARY: ScrollProfile = ScrollProfile {
     row_ratio: 0.105,
     nominal_row_h: 58.0,
     min_row_h: metrics::MIN_ROW_HEIGHT,
-    max_row_h: 96.0,
+    max_row_h: 84.0,
     follow_ms: 300.0,
     adaptive: true,
 };
-/// Page row enrichment: album/artist/playlist rows run 70% taller than the
-/// legacy dense tracklist step so a page row reads as a card (cover plus two
-/// text lines) instead of a compact list line, matching the library list's
-/// presence. The library, queue and search strides keep their own profiles.
-pub const PAGE_ROW_SCALE: f32 = 1.7;
-
+/// Text-only page rows (album tracklists without covers): compact height
+/// sized around two lines of text without oversized vertical margins.
 pub const ALBUM: ScrollProfile = ScrollProfile {
-    row_ratio: 0.06 * PAGE_ROW_SCALE,
-    nominal_row_h: 36.0 * PAGE_ROW_SCALE,
+    row_ratio: 0.06,
+    nominal_row_h: 42.0,
     min_row_h: metrics::MIN_ROW_HEIGHT,
-    max_row_h: 64.0 * PAGE_ROW_SCALE,
+    max_row_h: 52.0,
+    follow_ms: 300.0,
+    adaptive: true,
+};
+/// Page rows with cover art (artist, playlist, radio): card-like presence
+/// with a tighter ceiling so rows do not grow oversized margins.
+pub const PAGE_COVER: ScrollProfile = ScrollProfile {
+    row_ratio: 0.085,
+    nominal_row_h: 54.0,
+    min_row_h: metrics::MIN_ROW_HEIGHT,
+    max_row_h: 84.0,
     follow_ms: 300.0,
     adaptive: true,
 };
@@ -61,7 +68,7 @@ pub const QUEUE: ScrollProfile = ScrollProfile {
     row_ratio: 0.10,
     nominal_row_h: 56.0,
     min_row_h: metrics::MIN_ROW_HEIGHT,
-    max_row_h: 96.0,
+    max_row_h: 84.0,
     follow_ms: 300.0,
     adaptive: true,
 };
@@ -135,14 +142,6 @@ impl ScrollModal {
 
     fn viewport(&self) -> f32 {
         self.viewport_height()
-    }
-
-    /// The absolute row band currently painted by the list. legacy UI
-    /// `SearchContract.rows()` uses exactly this band: rows outside it are
-    /// holes, so `/` can never jump to a row the eye cannot see.
-    pub fn visible_range(&self, count: usize) -> Range<usize> {
-        let offset = -f32::from(self.handle.0.borrow().base_handle.offset().y);
-        visible_index_range(offset, self.viewport_height(), self.row_h, count)
     }
 
     /// The logical row height taffy asked for is rounded per item by the
@@ -255,17 +254,6 @@ impl ScrollModal {
             .set_offset(point(px(0.0), px(-target)));
     }
 
-    /// Set the cursor and pin the viewport instantly (legacy UI `land()`).
-    pub fn land(&mut self, count: usize, cursor: usize) -> usize {
-        let cursor = if count == 0 { 0 } else { cursor.min(count - 1) };
-        self.follow.active = false;
-        let target = self.target_y(count, cursor);
-        self.set_offset_now(target);
-        self.handle
-            .scroll_to_item_strict(cursor, gpui::ScrollStrategy::Center);
-        cursor
-    }
-
     /// Capture the first stable viewport once, then use the legacy UI profile ratio.
     /// Returns true when the row height changed.
     #[cfg_attr(
@@ -281,27 +269,12 @@ impl ScrollModal {
     /// (`max_row_h`); remaining viewport space is for the decorative
     /// empty-space ellipsis instead of giant rows/covers.
     pub fn ensure_metrics_for_rows(&mut self, reference: f32, count: usize) -> bool {
-        if reference <= 0.0 || !self.profile.adaptive {
+        let Some(next) =
+            adaptive_row_height_for_rows(self.profile, reference, self.viewport_height(), count)
+        else {
             return false;
-        }
-        self.row_ref.get_or_insert(reference);
-        let max_row_h = self.profile.max_row_h.max(self.profile.min_row_h);
-        let base = metrics::adaptive_row(
-            reference,
-            self.profile.row_ratio,
-            self.profile.nominal_row_h,
-        )
-        .round()
-        .max(self.profile.min_row_h)
-        .min(max_row_h);
-        let next = if count > 0 {
-            // Reserve a little vertical padding so a filled list does not
-            // immediately overflow its own scroll surface.
-            let usable = (self.viewport_height() - 24.0).max(1.0);
-            base.max(usable / count as f32).ceil().min(max_row_h)
-        } else {
-            base
         };
+        self.row_ref.get_or_insert(reference);
         if (next - self.row_h).abs() >= 0.5 {
             self.row_h = next;
             true
@@ -330,6 +303,245 @@ impl ScrollModal {
     pub fn on_wheel(&mut self) {
         self.follow.active = false;
         self.handle.0.borrow_mut().deferred_scroll_to_item = None;
+    }
+}
+
+fn adaptive_row_height_for_rows(
+    profile: ScrollProfile,
+    reference: f32,
+    viewport_h: f32,
+    count: usize,
+) -> Option<f32> {
+    if reference <= 0.0 || !profile.adaptive {
+        return None;
+    }
+    let max_row_h = profile.max_row_h.max(profile.min_row_h);
+    let base = metrics::adaptive_row(reference, profile.row_ratio, profile.nominal_row_h)
+        .round()
+        .max(profile.min_row_h)
+        .min(max_row_h);
+    let next = if count > 0 {
+        let usable = (viewport_h - 24.0).max(1.0);
+        base.max(usable / count as f32).ceil().min(max_row_h)
+    } else {
+        base
+    };
+    Some(next)
+}
+
+/// Variable-height scroll modal backed by `gpui::ListState` for sectioned lists
+/// whose section headers size dynamically to their content.
+pub struct ListScrollModal {
+    pub handle: gpui::ListState,
+    pub follow: ScrollFollow,
+    pub row_h: f32,
+    pub header_h: f32,
+    pub row_ref: Option<f32>,
+    pub profile: ScrollProfile,
+    pub last_len: usize,
+    pub last_row_h: f32,
+    pub last_header_h: f32,
+}
+
+impl ListScrollModal {
+    pub fn new(profile: ScrollProfile, header_h: f32) -> Self {
+        Self {
+            handle: gpui::ListState::new(0, gpui::ListAlignment::Top, px(240.0)),
+            follow: ScrollFollow::default(),
+            row_h: profile.nominal_row_h,
+            header_h,
+            row_ref: None,
+            profile,
+            last_len: 0,
+            last_row_h: profile.nominal_row_h,
+            last_header_h: header_h,
+        }
+    }
+
+    pub fn set_profile(&mut self, profile: ScrollProfile) -> bool {
+        if self.profile == profile {
+            return false;
+        }
+        self.profile = profile;
+        self.reset_metrics();
+        true
+    }
+
+    pub fn sync_count(&mut self, count: usize) {
+        if count != self.last_len
+            || (self.row_h - self.last_row_h).abs() >= 0.5
+            || (self.header_h - self.last_header_h).abs() >= 0.5
+        {
+            let prev_top = self.handle.logical_scroll_top();
+            self.handle.splice(0..self.last_len, count);
+            if count > 0 {
+                self.handle.scroll_to(gpui::ListOffset {
+                    item_ix: prev_top.item_ix.min(count - 1),
+                    offset_in_item: prev_top.offset_in_item,
+                });
+            }
+            self.last_len = count;
+            self.last_row_h = self.row_h;
+            self.last_header_h = self.header_h;
+        }
+    }
+
+    pub fn viewport_height(&self) -> f32 {
+        let height = f32::from(self.handle.viewport_bounds().size.height);
+        if height > 0.0 { height } else { 600.0 }
+    }
+
+    pub fn current_y(&self, sections: &SectionIndex) -> f32 {
+        let top = self.handle.logical_scroll_top();
+        sections.y_offset(top.item_ix, self.row_h, self.header_h) + f32::from(top.offset_in_item)
+    }
+
+    pub fn max_offset(&self, sections: &SectionIndex) -> f32 {
+        (sections.total_height(self.row_h, self.header_h) - self.viewport_height()).max(0.0)
+    }
+
+    pub fn set_offset_now(&self, sections: &SectionIndex, target: f32) {
+        let count = sections.display_len();
+        if count == 0 {
+            return;
+        }
+        let target = target.clamp(0.0, self.max_offset(sections));
+        let (item_ix, offset_in_item) = sections.index_at_y(target, self.row_h, self.header_h);
+        self.handle.scroll_to(gpui::ListOffset {
+            item_ix,
+            offset_in_item: px(offset_in_item),
+        });
+    }
+
+    pub fn target_y(&self, sections: &SectionIndex, cursor: usize) -> f32 {
+        let count = sections.display_len();
+        if count == 0 {
+            return 0.0;
+        }
+        let cursor = cursor.min(count - 1);
+        let viewport = self.viewport_height();
+        let item_top = sections.y_offset(cursor, self.row_h, self.header_h);
+        let item_h = sections.slot_height(cursor, self.row_h, self.header_h);
+        let center = item_top + item_h * 0.5;
+        let max_y = self.max_offset(sections);
+        (center - viewport * 0.5).clamp(0.0, max_y)
+    }
+
+    pub fn start(
+        &mut self,
+        sections: &SectionIndex,
+        cursor: usize,
+        animated: bool,
+        now: f64,
+    ) {
+        let count = sections.display_len();
+        self.sync_count(count);
+        let target = self.target_y(sections, cursor);
+        let current = self.current_y(sections);
+        let moved = (target - current).abs() > 0.5;
+        let duration = if animated && moved {
+            self.profile.follow_ms / 1000.0
+        } else {
+            0.0
+        };
+        self.follow.start(current, target, now, duration);
+        if !animated && count > 0 {
+            self.set_offset_now(sections, target);
+        }
+    }
+
+    pub fn apply(&mut self, sections: &SectionIndex, now: f64) -> bool {
+        if !self.follow.active {
+            return false;
+        }
+        let y = if self.follow.duration <= 0.0 {
+            self.follow.active = false;
+            self.follow.to
+        } else {
+            let progress = (((now - self.follow.started) / self.follow.duration as f64) as f32)
+                .clamp(0.0, 1.0);
+            let eased = 1.0 - (1.0 - progress).powi(3);
+            let y = self.follow.from + (self.follow.to - self.follow.from) * eased;
+            if progress >= 1.0 {
+                self.follow.active = false;
+            }
+            y
+        };
+        self.set_offset_now(sections, y);
+        self.follow.active
+    }
+
+    pub fn land(&mut self, sections: &SectionIndex, cursor: usize) -> usize {
+        let count = sections.display_len();
+        self.sync_count(count);
+        let cursor = if count == 0 { 0 } else { cursor.min(count - 1) };
+        self.follow.active = false;
+        let target = self.target_y(sections, cursor);
+        self.set_offset_now(sections, target);
+        cursor
+    }
+
+    pub fn visible_range(&self, sections: &SectionIndex) -> Range<usize> {
+        let count = sections.display_len();
+        if count == 0 || self.row_h <= 0.0 {
+            return 0..0;
+        }
+        let viewport = f32::from(self.handle.viewport_bounds().size.height);
+        if viewport <= 0.0 {
+            return 0..count;
+        }
+        let top_y = self.current_y(sections).max(0.0);
+        let (first, _) = sections.index_at_y(top_y, self.row_h, self.header_h);
+        let (last_hit, _) = sections.index_at_y(top_y + viewport, self.row_h, self.header_h);
+        let first = first.min(count - 1);
+        let last = (last_hit + 1).max(first + 1).min(count);
+        first..last
+    }
+
+    pub fn row_center(&self, sections: &SectionIndex, index: usize) -> Option<(f32, f32)> {
+        if let Some(bounds) = self.handle.bounds_for_item(index) {
+            return Some((
+                f32::from(bounds.origin.x) + f32::from(bounds.size.width) * 0.5,
+                f32::from(bounds.origin.y) + f32::from(bounds.size.height) * 0.5,
+            ));
+        }
+        let bounds = self.handle.viewport_bounds();
+        let width = f32::from(bounds.size.width);
+        let height = f32::from(bounds.size.height);
+        if width <= 0.0 || height <= 0.0 {
+            return None;
+        }
+        let item_top = sections.y_offset(index, self.row_h, self.header_h);
+        let item_h = sections.slot_height(index, self.row_h, self.header_h);
+        let scroll_y = self.current_y(sections);
+        Some((
+            f32::from(bounds.origin.x) + width * 0.5,
+            f32::from(bounds.origin.y) + item_top + item_h * 0.5 - scroll_y,
+        ))
+    }
+
+    pub fn ensure_metrics_for_rows(&mut self, reference: f32, count: usize) -> bool {
+        let Some(next) =
+            adaptive_row_height_for_rows(self.profile, reference, self.viewport_height(), count)
+        else {
+            return false;
+        };
+        self.row_ref.get_or_insert(reference);
+        if (next - self.row_h).abs() >= 0.5 {
+            self.row_h = next;
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn reset_metrics(&mut self) {
+        self.row_ref = None;
+        self.row_h = self.profile.nominal_row_h;
+    }
+
+    pub fn on_wheel(&mut self) {
+        self.follow.active = false;
     }
 }
 
@@ -391,16 +603,15 @@ mod tests {
     }
 
     #[test]
-    fn profiles_match_legacy_scroll_profiles() {
+    fn profiles_stay_within_bounds() {
         assert!((LIBRARY.row_ratio - 0.105).abs() < f32::EPSILON);
-        // Page rows deliberately run 70% taller than the legacy 6% step.
-        assert!((PAGE_ROW_SCALE - 1.7).abs() < f32::EPSILON);
-        assert!((ALBUM.row_ratio - 0.06 * PAGE_ROW_SCALE).abs() < f32::EPSILON);
-        assert!((ALBUM.nominal_row_h - 36.0 * PAGE_ROW_SCALE).abs() < f32::EPSILON);
-        assert!((ALBUM.max_row_h - 64.0 * PAGE_ROW_SCALE).abs() < f32::EPSILON);
+        assert!((ALBUM.row_ratio - 0.06).abs() < f32::EPSILON);
+        assert!((ALBUM.nominal_row_h - 42.0).abs() < f32::EPSILON);
+        assert!((ALBUM.max_row_h - 52.0).abs() < f32::EPSILON);
+        assert!((PAGE_COVER.row_ratio - 0.085).abs() < f32::EPSILON);
         assert!((QUEUE.row_ratio - 0.10).abs() < f32::EPSILON);
         assert_eq!(LIBRARY.follow_ms, 300.0);
-        for profile in [LIBRARY, ALBUM, SEARCH, QUEUE] {
+        for profile in [LIBRARY, ALBUM, PAGE_COVER, SEARCH, QUEUE] {
             assert_eq!(profile.min_row_h, metrics::MIN_ROW_HEIGHT);
             assert!(profile.max_row_h >= profile.nominal_row_h);
             assert!(profile.max_row_h >= profile.min_row_h);
@@ -427,7 +638,7 @@ mod tests {
 
     #[test]
     fn short_lists_fill_only_up_to_the_row_height_cap() {
-        // Five page rows grow to the enriched page ceiling, then stop: the
+        // Five page rows grow to the page ceiling, then stop: the
         // remaining viewport is left for the empty-space ellipsis.
         let mut page = ScrollModal::new(ALBUM);
         assert!(page.ensure_metrics_for_rows(400.0, 5));
@@ -437,8 +648,7 @@ mod tests {
         // Many rows keep the adaptive base.
         let mut crowded = ScrollModal::new(ALBUM);
         crowded.ensure_metrics_for_rows(400.0, 100);
-        // The 82% baseline floor still wins over the tiny per-row share
-        // (the page profile's nominal row is now 70% taller).
+        // The 82% baseline floor still wins over the tiny per-row share.
         assert_eq!(crowded.row_h, (ALBUM.nominal_row_h * 0.82).round());
 
         // Library and queue have their own ceilings; a short list never
@@ -578,5 +788,47 @@ mod stale_measurement_tests {
         assert_eq!(modal.last_measured_count, None);
         assert!(!modal.measurement_is_fresh(100));
         assert_eq!(modal.measured_row_h(100), LIBRARY.nominal_row_h);
+    }
+
+    #[test]
+    fn list_scroll_modal_accounts_for_compact_section_headers() {
+        use crate::model::{Section, SectionKind};
+
+        let sections = SectionIndex::new(
+            10,
+            vec![
+                Section {
+                    label: "2026".into(),
+                    kind: SectionKind::Year,
+                    data_start: 0,
+                    count: 4,
+                },
+                Section {
+                    label: "2025".into(),
+                    kind: SectionKind::Year,
+                    data_start: 4,
+                    count: 6,
+                },
+            ],
+        );
+        let row_h = 80.0;
+        let header_h = 30.0;
+
+        // 2 headers (30 px each) + 10 rows (80 px each) = 860 px total.
+        assert_eq!(sections.total_height(row_h, header_h), 860.0);
+        // Header 0 at y = 0, item 0 at y = 30, header 1 at y = 350, item 4 at y = 380.
+        assert_eq!(sections.y_offset(0, row_h, header_h), 0.0);
+        assert_eq!(sections.y_offset(1, row_h, header_h), 30.0);
+        assert_eq!(sections.y_offset(5, row_h, header_h), 350.0);
+        assert_eq!(sections.y_offset(6, row_h, header_h), 380.0);
+        assert_eq!(sections.index_at_y(355.0, row_h, header_h), (5, 5.0));
+        assert_eq!(sections.index_at_y(385.0, row_h, header_h), (6, 5.0));
+
+        let mut modal = ListScrollModal::new(LIBRARY, header_h);
+        modal.row_h = row_h;
+        // Centering item 6 (top 380, height 80 -> center 420) in a 600 px viewport -> y = 120.
+        assert_eq!(modal.target_y(&sections, 6), 120.0);
+        // Last item clamps to total_height - viewport = 260.
+        assert_eq!(modal.target_y(&sections, 11), 260.0);
     }
 }

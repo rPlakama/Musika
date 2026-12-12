@@ -8,5 +8,7 @@ pub mod retained_icon;
 pub mod retained_text;
 pub mod section_header;
 
-pub(crate) use empty_space::empty_space_ellipsis;
-pub(crate) use section_header::{SectionHeaderPaint, SectionSurface, row_box, section_header_row};
+pub(crate) use empty_space::{empty_space_ellipsis, empty_space_ellipsis_overlay};
+pub(crate) use section_header::{
+    SectionHeaderPaint, SectionSurface, header_height, row_box, section_header_row,
+};

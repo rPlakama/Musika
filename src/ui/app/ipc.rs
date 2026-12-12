@@ -229,21 +229,35 @@ impl AppRoot {
             IpcCommand::MoveDown => self.on_move_down(&MoveDown, window, cx),
             IpcCommand::ScrollUp | IpcCommand::ScrollDown => {
                 let down = matches!(command, IpcCommand::ScrollDown);
-                let modal = if self.queue_open {
-                    &mut self.queue_scroll_modal
-                } else if self.page.is_some() {
-                    &mut self.page_scroll_modal
+                if self.queue_open {
+                    let sections = self.queue_sections();
+                    let next = self.queue_scroll_modal.current_y(&sections)
+                        + if down {
+                            self.queue_scroll_modal.row_h
+                        } else {
+                            -self.queue_scroll_modal.row_h
+                        };
+                    self.queue_scroll_modal.on_wheel();
+                    self.queue_scroll_modal.set_offset_now(&sections, next);
+                } else if let Some(page) = self.page.as_ref() {
+                    let next = self.page_scroll_modal.current_y(&page.sections)
+                        + if down {
+                            self.page_scroll_modal.row_h
+                        } else {
+                            -self.page_scroll_modal.row_h
+                        };
+                    self.page_scroll_modal.on_wheel();
+                    self.page_scroll_modal.set_offset_now(&page.sections, next);
                 } else {
-                    &mut self.library_scroll
-                };
-                let current = -f32::from(modal.handle.0.borrow().base_handle.offset().y);
-                let next = current + if down { modal.row_h } else { -modal.row_h };
-                modal.on_wheel();
-                // Clamp both ends: without the upper bound a scroll past the
-                // last row handed the offset to a value the list can never
-                // paint, leaving the surface stuck above its real max.
-                let max = f32::from(modal.handle.0.borrow().base_handle.max_offset().height);
-                modal.set_offset_now(next.clamp(0.0, max.max(0.0)));
+                    let next = self.library_scroll.current_y(&self.view.sections)
+                        + if down {
+                            self.library_scroll.row_h
+                        } else {
+                            -self.library_scroll.row_h
+                        };
+                    self.library_scroll.on_wheel();
+                    self.library_scroll.set_offset_now(&self.view.sections, next);
+                }
             }
             IpcCommand::PageUp => self.on_page_up(&PageUp, window, cx),
             IpcCommand::PageDown => self.on_page_down(&PageDown, window, cx),

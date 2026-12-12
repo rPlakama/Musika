@@ -213,9 +213,7 @@ impl AppRoot {
         if self.queue_open {
             let queue = self.player.queue_snapshot();
             let sections = self.queue_sections();
-            let range = self
-                .queue_scroll_modal
-                .visible_range(sections.display_len());
+            let range = self.queue_scroll_modal.visible_range(&sections);
             let mut lines = vec![None; queue.len()];
             for display_index in range {
                 let Some(DisplaySlot::Item(index)) = sections.display_to_slot(display_index) else {
@@ -271,7 +269,7 @@ impl AppRoot {
         surfaces.push(LineSurface::Status);
 
         if let Some(page) = self.page.as_ref() {
-            let range = self.page_scroll_modal.visible_range(page.display_len());
+            let range = self.page_scroll_modal.visible_range(&page.sections);
             // Data-indexed so `LineHit.row` stays a cursor/track coordinate.
             let mut lines = vec![None; page.rows.len()];
             for display_index in range {
@@ -304,7 +302,7 @@ impl AppRoot {
         }
 
         let count = self.view.rows.count;
-        let range = self.library_scroll.visible_range(self.view.display_len());
+        let range = self.library_scroll.visible_range(&self.view.sections);
         let mut lines = vec![None; count];
         for display_index in range {
             let Some(DisplaySlot::Item(index)) = self.view.display_slot(display_index) else {

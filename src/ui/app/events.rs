@@ -1033,10 +1033,19 @@ impl AppRoot {
         self.settings_cursor = 0;
         self.error = None;
         self.generation = 0;
-        self.library_scroll = scroll_modal::ScrollModal::new(scroll_modal::LIBRARY);
-        self.page_scroll_modal = scroll_modal::ScrollModal::new(scroll_modal::ALBUM);
+        self.library_scroll = scroll_modal::ListScrollModal::new(
+            scroll_modal::LIBRARY,
+            header_height(SectionSurface::Library, self.visuals.fonts),
+        );
+        self.page_scroll_modal = scroll_modal::ListScrollModal::new(
+            scroll_modal::ALBUM,
+            header_height(SectionSurface::Page, self.visuals.fonts),
+        );
         self.page_layout_mode = None;
-        self.queue_scroll_modal = scroll_modal::ScrollModal::new(scroll_modal::QUEUE);
+        self.queue_scroll_modal = scroll_modal::ListScrollModal::new(
+            scroll_modal::QUEUE,
+            header_height(SectionSurface::Queue, self.visuals.fonts),
+        );
         self.search_scroll = scroll_modal::ScrollModal::new(scroll_modal::SEARCH);
         self.view = ViewState::default();
         self.page = None;

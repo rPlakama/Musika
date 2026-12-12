@@ -162,7 +162,7 @@ impl AppRoot {
         self.clock.tick();
         state::follow_rows(
             &mut self.library_scroll,
-            self.view.display_len(),
+            &self.view.sections,
             self.view.display_scroll_target(),
             animated,
             self.clock.now,
@@ -177,7 +177,7 @@ impl AppRoot {
         };
         state::follow_rows(
             &mut self.page_scroll_modal,
-            page.display_len(),
+            &page.sections,
             page.display_scroll_target(),
             animated,
             self.clock.now,
@@ -598,7 +598,7 @@ impl AppRoot {
         let sections = self.queue_sections();
         state::follow_rows(
             &mut self.queue_scroll_modal,
-            sections.display_len(),
+            &sections,
             self.queue_list.cursor,
             animated,
             self.clock.now,
@@ -771,11 +771,10 @@ impl AppRoot {
     pub(in crate::ui) fn land_library(&mut self, index: usize) {
         self.status_focus = None;
         self.reset_row_scales();
-        let display_len = self.view.display_len();
         state::land_rows(
             &mut self.view.list,
             &mut self.library_scroll,
-            display_len,
+            &self.view.sections,
             index,
         );
         self.view.rows.invalidate();
@@ -789,11 +788,10 @@ impl AppRoot {
         let Some(page) = self.page.as_mut() else {
             return;
         };
-        let display_len = page.display_len();
         state::land_rows(
             &mut page.list,
             &mut self.page_scroll_modal,
-            display_len,
+            &page.sections,
             index,
         );
         self.hovered_page = None;
@@ -806,7 +804,7 @@ impl AppRoot {
         state::land_rows(
             &mut self.queue_list,
             &mut self.queue_scroll_modal,
-            sections.display_len(),
+            &sections,
             index,
         );
         self.queue_focus = FocusedSlot::at(&sections, self.queue_list.cursor);
@@ -823,9 +821,8 @@ impl AppRoot {
             return;
         }
         let (top, measured) = {
-            let state = self.library_scroll.handle.0.borrow();
-            let top = state.base_handle.logical_scroll_top().0;
-            let height = f32::from(state.base_handle.bounds().size.height);
+            let top = self.library_scroll.handle.logical_scroll_top().item_ix;
+            let height = f32::from(self.library_scroll.handle.viewport_bounds().size.height);
             (top, (height > 0.0).then_some(height))
         };
         // Short lists and warm hits must still adapt their row height; only
@@ -927,20 +924,10 @@ impl AppRoot {
     }
 
     pub(in crate::ui) fn ensure_queue_metrics(&mut self) {
-        let measured = {
-            let height = f32::from(
-                self.queue_scroll_modal
-                    .handle
-                    .0
-                    .borrow()
-                    .base_handle
-                    .bounds()
-                    .size
-                    .height,
-            );
-            (height > 0.0).then_some(height)
+        let height = f32::from(self.queue_scroll_modal.handle.viewport_bounds().size.height);
+        let Some(viewport) = (height > 0.0).then_some(height) else {
+            return;
         };
-        let Some(viewport) = measured else { return };
         let display_len = self.queue_sections().display_len();
         if self
             .queue_scroll_modal
@@ -951,20 +938,23 @@ impl AppRoot {
     }
 
     pub(in crate::ui) fn ensure_page_metrics(&mut self) {
-        let measured = {
-            let height = f32::from(
-                self.page_scroll_modal
-                    .handle
-                    .0
-                    .borrow()
-                    .base_handle
-                    .bounds()
-                    .size
-                    .height,
-            );
-            (height > 0.0).then_some(height)
+        let height = f32::from(self.page_scroll_modal.handle.viewport_bounds().size.height);
+        let Some(_viewport) = (height > 0.0).then_some(height) else {
+            return;
         };
-        let Some(_viewport) = measured else { return };
+        let page_profile = self.page.as_ref().map(|page| {
+            let flags = page_profile::PageProfile::for_descriptor(&page.descriptor).row_flags;
+            if flags.show_cover {
+                scroll_modal::PAGE_COVER
+            } else {
+                scroll_modal::ALBUM
+            }
+        });
+        if let Some(profile) = page_profile
+            && self.page_scroll_modal.set_profile(profile)
+        {
+            self.marks.signature = None;
+        }
         let layout = metrics::WindowLayout::new(self.win_w, self.win_h).page();
         if self.page_layout_mode != Some(layout.mode) {
             self.page_layout_mode = Some(layout.mode);
@@ -984,15 +974,9 @@ impl AppRoot {
     /// The page rows inside the painted display window, projected back to
     /// data rows. Disc headers occupy a display slot but never a data row.
     fn visible_page_rows<'a>(&self, page: &'a state::PageState) -> impl Iterator<Item = &'a Row> {
-        let (top, viewport) = {
-            let state = self.page_scroll_modal.handle.0.borrow();
-            let top = state.base_handle.logical_scroll_top().0;
-            let viewport = state
-                .last_item_size
-                .map(|size| f32::from(size.item.height))
-                .unwrap_or(600.0);
-            (top, viewport)
-        };
+        let top = self.page_scroll_modal.handle.logical_scroll_top().item_ix;
+        let height = f32::from(self.page_scroll_modal.handle.viewport_bounds().size.height);
+        let viewport = if height > 0.0 { height } else { 600.0 };
         let visible = ((viewport / self.page_scroll_modal.row_h).ceil() as usize).max(1);
         let display_len = page.display_len();
         let lo = top.saturating_sub(10);

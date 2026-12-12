@@ -34,9 +34,17 @@ impl AppRoot {
         let count = self.player.len();
         let current = self.player.index();
         let sections = self.queue_sections();
-        let display_len = sections.display_len();
         let cursor = self.queue_list.cursor;
         let scroll = self.queue_scroll_modal.handle.clone();
+        let content_h = sections.total_height(
+            self.queue_scroll_modal.row_h,
+            self.queue_scroll_modal.header_h,
+        );
+        let ellipsis = empty_space_ellipsis_overlay(
+            self.queue_scroll_modal.viewport_height(),
+            content_h,
+            -self.queue_scroll_modal.current_y(&sections),
+        );
         let position = queue_position_label(current, count);
         div()
             .id("queue-backdrop")
@@ -79,21 +87,29 @@ impl AppRoot {
                     )
                     .child(div().h(px(1.0)).bg(rgb(palette::outline_variant())))
                     .child(
-                        uniform_list(
-                            "queue",
-                            display_len,
-                            cx.processor(
-                                move |this, range: std::ops::Range<usize>, _window, cx| {
-                                    let queue = this.player.queue_snapshot();
-                                    let row_h = this.queue_scroll_modal.row_h;
-                                    let row_geometry = row_box(SectionSurface::Queue, row_h);
-                                    let fonts = this.visuals.fonts;
-                                    let mut items = Vec::with_capacity(range.len());
-                                    for display_index in range {
+                        div()
+                            .relative()
+                            .flex_1()
+                            .w_full()
+                            .min_h_0()
+                            .on_scroll_wheel(cx.listener(|this, _, _, _| {
+                                this.queue_scroll_modal.on_wheel();
+                                // A wheel gesture cancels the animated follow, including a
+                                // fold follow still waiting for its post-prepaint frame.
+                                this.pending_fold_follow = None;
+                            }))
+                            .child(
+                                list(
+                                    scroll,
+                                    cx.processor(move |this, display_index: usize, _window, cx| {
+                                        let queue = this.player.queue_snapshot();
+                                        let row_h = this.queue_scroll_modal.row_h;
+                                        let row_geometry = row_box(SectionSurface::Queue, row_h);
+                                        let fonts = this.visuals.fonts;
                                         let Some(display_slot) =
                                             sections.display_to_slot(display_index)
                                         else {
-                                            break;
+                                            return div().into_any_element();
                                         };
                                         let index = match display_slot {
                                             DisplaySlot::Header {
@@ -130,48 +146,47 @@ impl AppRoot {
                                                         hovered,
                                                         hover_fill: palette::surface_container_high(
                                                         ),
-                                                        row_h,
                                                         surface: SectionSurface::Queue,
                                                         fonts,
                                                     });
-                                                items.push(
-                                                    header
-                                                        .on_hover(cx.listener(
-                                                            move |this, hovered: &bool, _, cx| {
-                                                                if *hovered {
-                                                                    this.hovered_section = Some((
-                                                                        SectionSurface::Queue,
-                                                                        display_index,
-                                                                    ));
-                                                                } else if this.hovered_section
-                                                                    == Some((
-                                                                        SectionSurface::Queue,
-                                                                        display_index,
-                                                                    ))
-                                                                {
-                                                                    this.hovered_section = None;
-                                                                }
-                                                                cx.notify();
-                                                            },
-                                                        ))
-                                                        .on_click(cx.listener(
-                                                            move |this, _, _, cx| {
-                                                                this.select_queue_display(
+                                                return header
+                                                    .on_hover(cx.listener(
+                                                        move |this, hovered: &bool, _, cx| {
+                                                            if *hovered {
+                                                                this.hovered_section = Some((
+                                                                    SectionSurface::Queue,
                                                                     display_index,
-                                                                );
-                                                                this.toggle_queue_fold(
-                                                                    section_idx,
-                                                                    false,
-                                                                );
-                                                                cx.notify();
-                                                            },
-                                                        )),
-                                                );
-                                                continue;
+                                                                ));
+                                                            } else if this.hovered_section
+                                                                == Some((
+                                                                    SectionSurface::Queue,
+                                                                    display_index,
+                                                                ))
+                                                            {
+                                                                this.hovered_section = None;
+                                                            }
+                                                            cx.notify();
+                                                        },
+                                                    ))
+                                                    .on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            this.select_queue_display(
+                                                                display_index,
+                                                            );
+                                                            this.toggle_queue_fold(
+                                                                section_idx,
+                                                                false,
+                                                            );
+                                                            cx.notify();
+                                                        },
+                                                    ))
+                                                    .into_any_element();
                                             }
                                             DisplaySlot::Item(index) => index,
                                         };
-                                        let Some(track) = queue.get(index) else { break };
+                                        let Some(track) = queue.get(index) else {
+                                            return div().into_any_element();
+                                        };
                                         let title = track.title.clone();
                                         let artist = track.artist.clone();
                                         let cover = cover_source_with_remote(
@@ -220,7 +235,7 @@ impl AppRoot {
                                             row_h,
                                             &this.clock,
                                         );
-                                        items.push(fold_row_children(
+                                        fold_row_children(
                                             div()
                                                 .id(gpui::ElementId::named_usize(
                                                     if selected {
@@ -320,23 +335,16 @@ impl AppRoot {
                                                 content.extend(marks);
                                                 content
                                             },
-                                        ));
-                                    }
-                                    items
-                                },
-                            ),
-                        )
-                        .with_decoration(empty_space_ellipsis())
-                        .pt(px(8.0))
-                        .pb(px(8.0))
-                        .h_full()
-                        .on_scroll_wheel(cx.listener(|this, _, _, _| {
-                            this.queue_scroll_modal.on_wheel();
-                            // A wheel gesture cancels the animated follow, including a
-                            // fold follow still waiting for its post-prepaint frame.
-                            this.pending_fold_follow = None;
-                        }))
-                        .track_scroll(scroll),
+                                        )
+                                        .into_any_element()
+                                    }),
+                                )
+                                .pt(px(8.0))
+                                .pb(px(8.0))
+                                .h_full()
+                                .w_full(),
+                            )
+                            .children(ellipsis),
                     )
                     .child(
                         div()

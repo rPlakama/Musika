@@ -100,8 +100,16 @@ impl AppRoot {
                 );
         }
 
-        let count = self.view.display_len();
         let scroll = self.library_scroll.handle.clone();
+        let content_h = self
+            .view
+            .sections
+            .total_height(self.library_scroll.row_h, self.library_scroll.header_h);
+        let ellipsis = empty_space_ellipsis_overlay(
+            self.library_scroll.viewport_height(),
+            content_h,
+            -self.library_scroll.current_y(&self.view.sections),
+        );
         div()
             .flex()
             .flex_col()
@@ -110,58 +118,66 @@ impl AppRoot {
             .px(px(12.0))
             .child(header)
             .child(
-                uniform_list(
-                    "library",
-                    count,
-                    cx.processor(move |this, range: std::ops::Range<usize>, window, cx| {
-                        let row_h = this.library_scroll.row_h;
-                        let fonts = this.visuals.fonts;
-                        let line_query: gpui::SharedString =
-                            this.line_search.query().to_string().into();
-                        let mut items = Vec::with_capacity(range.len());
-                        for display_index in range {
-                            let Some(display_slot) = this.view.display_slot(display_index) else {
-                                break;
-                            };
-                            let index = match display_slot {
-                                DisplaySlot::Header {
-                                    section_idx,
-                                    section,
-                                    ..
-                                } => {
-                                    let selected = display_index == this.view.list.cursor;
-                                    let hovered = this.hovered_section
-                                        == Some((SectionSurface::Library, display_index));
-                                    let hover_fill = row_hover_fill(
-                                        &this.library_hover_fill,
-                                        &this.clock,
-                                        display_index,
-                                        selected,
-                                        hovered,
-                                    );
-                                    let header = section_header_row(SectionHeaderPaint {
+                div()
+                    .relative()
+                    .flex_1()
+                    .w_full()
+                    .min_h_0()
+                    .on_scroll_wheel(cx.listener(|this, _, _, _| {
+                        this.library_scroll.on_wheel();
+                        // A wheel gesture cancels the animated follow, including a
+                        // fold follow still waiting for its post-prepaint frame.
+                        this.pending_fold_follow = None;
+                    }))
+                    .child(
+                        list(
+                            scroll,
+                            cx.processor(move |this, display_index: usize, window, cx| {
+                                let row_h = this.library_scroll.row_h;
+                                let fonts = this.visuals.fonts;
+                                let line_query: gpui::SharedString =
+                                    this.line_search.query().to_string().into();
+                                let Some(display_slot) = this.view.display_slot(display_index)
+                                else {
+                                    return div().into_any_element();
+                                };
+                                let index = match display_slot {
+                                    DisplaySlot::Header {
                                         section_idx,
                                         section,
-                                        fold_progress: this
-                                            .library_fold_motion
-                                            .fold_progress(&section.label, &this.clock),
-                                        // A fold retracts the headers painted
-                                        // below it exactly like the data rows.
-                                        settle: this.library_fold_motion.settle_state(
-                                            display_index,
-                                            row_h,
+                                        ..
+                                    } => {
+                                        let selected = display_index == this.view.list.cursor;
+                                        let hovered = this.hovered_section
+                                            == Some((SectionSurface::Library, display_index));
+                                        let hover_fill = row_hover_fill(
+                                            &this.library_hover_fill,
                                             &this.clock,
-                                        ),
-                                        foldable: true,
-                                        selected,
-                                        hovered,
-                                        hover_fill,
-                                        row_h,
-                                        surface: SectionSurface::Library,
-                                        fonts,
-                                    });
-                                    items.push(
-                                        header
+                                            display_index,
+                                            selected,
+                                            hovered,
+                                        );
+                                        let header = section_header_row(SectionHeaderPaint {
+                                            section_idx,
+                                            section,
+                                            fold_progress: this
+                                                .library_fold_motion
+                                                .fold_progress(&section.label, &this.clock),
+                                            // A fold retracts the headers painted
+                                            // below it exactly like the data rows.
+                                            settle: this.library_fold_motion.settle_state(
+                                                display_index,
+                                                row_h,
+                                                &this.clock,
+                                            ),
+                                            foldable: true,
+                                            selected,
+                                            hovered,
+                                            hover_fill,
+                                            surface: SectionSurface::Library,
+                                            fonts,
+                                        });
+                                        return header
                                             .on_hover(cx.listener(
                                                 move |this, hovered: &bool, _, cx| {
                                                     target_row_hover_fill(
@@ -191,139 +207,128 @@ impl AppRoot {
                                                 this.select_library_display(display_index);
                                                 this.toggle_library_fold(section_idx, false);
                                                 cx.notify();
+                                            }))
+                                            .into_any_element();
+                                    }
+                                    DisplaySlot::Item(index) => index,
+                                };
+                                let selected = display_index == this.view.list.cursor
+                                    || this
+                                        .view
+                                        .list
+                                        .selection
+                                        .contains(this.view.list.cursor, display_index);
+                                let hovered = this.hovered_row == Some(index);
+                                let transform = row_fold_transform(
+                                    &this.library_fold_motion,
+                                    &this.view.sections,
+                                    index,
+                                    display_index,
+                                    row_h,
+                                    &this.clock,
+                                );
+                                let Some(row) = this.view.rows.get(index) else {
+                                    // RowWindow blank slot: a waving grey placeholder
+                                    // until the live window lands. It reveals with
+                                    // its section like a loaded row, so holes never
+                                    // pop ahead of the rows around them.
+                                    perf::request_frame(window, "library-window-hole");
+                                    return fold_row(
+                                        div()
+                                            .id(index)
+                                            .w_full()
+                                            .flex()
+                                            .items_center()
+                                            .h(px(row_box(SectionSurface::Library, row_h).height))
+                                            .px_1()
+                                            .rounded_sm()
+                                            .bg(rgb(if selected {
+                                                palette::secondary_container()
+                                            } else {
+                                                palette::surface()
                                             })),
-                                    );
-                                    continue;
-                                }
-                                DisplaySlot::Item(index) => index,
-                            };
-                            let selected = display_index == this.view.list.cursor
-                                || this
-                                    .view
-                                    .list
-                                    .selection
-                                    .contains(this.view.list.cursor, display_index);
-                            let hovered = this.hovered_row == Some(index);
-                            // Fold reveal/settle is painted inside the fixed
-                            // row box: the outer height must keep matching the
-                            // `uniform_list` stride.
-                            let transform = row_fold_transform(
-                                &this.library_fold_motion,
-                                &this.view.sections,
-                                index,
-                                display_index,
-                                row_h,
-                                &this.clock,
-                            );
-                            let Some(row) = this.view.rows.get(index) else {
-                                // RowWindow blank slot: a waving grey placeholder
-                                // until the live window lands. It reveals with
-                                // its section like a loaded row, so holes never
-                                // pop ahead of the rows around them.
-                                perf::request_frame(window, "library-window-hole");
-                                items.push(fold_row(
+                                        transform,
+                                        loading_placeholder(index, row_h),
+                                    )
+                                    .into_any_element();
+                                };
+                                let (scale, text_scale) = this.row_emphasis(
+                                    LineSurface::Library,
+                                    this.view.scope as usize,
+                                    index,
+                                    selected,
+                                );
+                                let cover_scale = this.visuals.row_cover_scale(scale);
+                                let emphasis = this.visuals.row_text_emphasis(text_scale);
+                                let hover_fill = row_hover_fill(
+                                    &this.library_hover_fill,
+                                    &this.clock,
+                                    index,
+                                    selected,
+                                    hovered,
+                                );
+                                fold_row(
                                     div()
-                                        .id(index)
+                                        .id(gpui::ElementId::named_usize(
+                                            if selected {
+                                                "library-row-selected"
+                                            } else {
+                                                "library-row"
+                                            },
+                                            index,
+                                        ))
                                         .w_full()
                                         .flex()
                                         .items_center()
                                         .h(px(row_box(SectionSurface::Library, row_h).height))
                                         .px_1()
                                         .rounded_sm()
-                                        .bg(rgb(if selected {
-                                            palette::secondary_container()
-                                        } else {
-                                            palette::surface()
+                                        .bg(row_bg_color(selected, hover_fill))
+                                        .cursor_pointer()
+                                        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                            target_row_hover_fill(
+                                                &mut this.library_hover_fill,
+                                                &this.clock,
+                                                index,
+                                                selected,
+                                                *hovered,
+                                            );
+                                            if *hovered {
+                                                this.hovered_row = Some(index);
+                                            } else if this.hovered_row == Some(index) {
+                                                this.hovered_row = None;
+                                            }
+                                            cx.notify();
+                                        }))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.select_library_display(display_index);
+                                            cx.notify();
                                         })),
                                     transform,
-                                    loading_placeholder(index, row_h),
-                                ));
-                                continue;
-                            };
-                            let (scale, text_scale) = this.row_emphasis(
-                                LineSurface::Library,
-                                this.view.scope as usize,
-                                index,
-                                selected,
-                            );
-                            let cover_scale = this.visuals.row_cover_scale(scale);
-                            let emphasis = this.visuals.row_text_emphasis(text_scale);
-                            let hover_fill = row_hover_fill(
-                                &this.library_hover_fill,
-                                &this.clock,
-                                index,
-                                selected,
-                                hovered,
-                            );
-                            items.push(fold_row(
-                                div()
-                                    .id(gpui::ElementId::named_usize(
-                                        if selected {
-                                            "library-row-selected"
-                                        } else {
-                                            "library-row"
-                                        },
-                                        index,
-                                    ))
-                                    .w_full()
-                                    .flex()
-                                    .items_center()
-                                    .h(px(row_box(SectionSurface::Library, row_h).height))
-                                    .px_1()
-                                    .rounded_sm()
-                                    .bg(row_bg_color(selected, hover_fill))
-                                    .cursor_pointer()
-                                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                                        target_row_hover_fill(
-                                            &mut this.library_hover_fill,
-                                            &this.clock,
+                                    this.row_content(
+                                        row,
+                                        this.view.cover(index),
+                                        &line_query,
+                                        RowPaint {
+                                            flags: LIBRARY_ROW_FLAGS,
+                                            surface: LineSurface::Library,
                                             index,
                                             selected,
-                                            *hovered,
-                                        );
-                                        if *hovered {
-                                            this.hovered_row = Some(index);
-                                        } else if this.hovered_row == Some(index) {
-                                            this.hovered_row = None;
-                                        }
-                                        cx.notify();
-                                    }))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.select_library_display(display_index);
-                                        cx.notify();
-                                    })),
-                                transform,
-                                this.row_content(
-                                    row,
-                                    this.view.cover(index),
-                                    &line_query,
-                                    RowPaint {
-                                        flags: LIBRARY_ROW_FLAGS,
-                                        surface: LineSurface::Library,
-                                        index,
-                                        selected,
-                                        height: row_h,
-                                        cover_scale,
-                                        emphasis,
-                                    },
-                                ),
-                            ));
-                        }
-                        items
-                    }),
-                )
-                .with_decoration(empty_space_ellipsis())
-                .pt(px(8.0))
-                .pb(px(8.0))
-                .h_full()
-                .w_full()
-                .on_scroll_wheel(cx.listener(|this, _, _, _| {
-                    this.library_scroll.on_wheel();
-                    // A wheel gesture cancels the animated follow, including a
-                    // fold follow still waiting for its post-prepaint frame.
-                    this.pending_fold_follow = None;
-                }))
-                .track_scroll(scroll),
+                                            height: row_h,
+                                            cover_scale,
+                                            emphasis,
+                                        },
+                                    ),
+                                )
+                                .into_any_element()
+                            }),
+                        )
+                        .pt(px(8.0))
+                        .pb(px(8.0))
+                        .h_full()
+                        .w_full(),
+                    )
+                    .children(ellipsis),
             )
     }
 
@@ -351,7 +356,7 @@ impl AppRoot {
                 | LineSurface::Lyrics
                 | LineSurface::Status => "retained-cover",
             };
-            let cover_side = paint.height * 0.78;
+            let cover_side = paint.height * 0.84;
             body = body.child(div().mr_3().child(CoverImage::new(
                 id_name,
                 paint.index,

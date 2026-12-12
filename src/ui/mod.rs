@@ -70,8 +70,8 @@ use self::widgets::retained_text::RetainedText;
 
 use gpui::{
     Animation, AnimationExt, App, Application, AssetSource, Bounds, Context, FocusHandle,
-    HighlightStyle, KeyBinding, Render, StyledText, UniformListScrollHandle, Window, WindowBounds,
-    WindowOptions, actions, div, prelude::*, px, relative, rgb, size, svg, uniform_list,
+    HighlightStyle, KeyBinding, Render, StyledText, Window, WindowBounds,
+    WindowOptions, actions, div, list, prelude::*, px, relative, rgb, size, svg, uniform_list,
 };
 
 use crate::bridge::{Event, SyncMode};
@@ -84,7 +84,10 @@ use state::{
     ViewState,
 };
 use visuals::Visuals;
-use widgets::{SectionHeaderPaint, SectionSurface, section_header_row};
+use widgets::{
+    SectionHeaderPaint, SectionSurface, empty_space_ellipsis_overlay, header_height,
+    section_header_row,
+};
 
 actions!(
     musika,
@@ -1316,11 +1319,11 @@ struct AppRoot {
     settings_cursor: usize,
     error: Option<String>,
     generation: u64,
-    library_scroll: scroll_modal::ScrollModal,
-    page_scroll_modal: scroll_modal::ScrollModal,
+    library_scroll: scroll_modal::ListScrollModal,
+    page_scroll_modal: scroll_modal::ListScrollModal,
     /// Layout mode at the last page-row metric capture.
     page_layout_mode: Option<metrics::PageMode>,
-    queue_scroll_modal: scroll_modal::ScrollModal,
+    queue_scroll_modal: scroll_modal::ListScrollModal,
     search_scroll: scroll_modal::ScrollModal,
     page: Option<PageState>,
     travel: Travel,
@@ -1691,10 +1694,19 @@ impl AppRoot {
             settings_cursor: 0,
             error: None,
             generation: 0,
-            library_scroll: scroll_modal::ScrollModal::new(scroll_modal::LIBRARY),
-            page_scroll_modal: scroll_modal::ScrollModal::new(scroll_modal::ALBUM),
+            library_scroll: scroll_modal::ListScrollModal::new(
+                scroll_modal::LIBRARY,
+                header_height(SectionSurface::Library, visuals.fonts),
+            ),
+            page_scroll_modal: scroll_modal::ListScrollModal::new(
+                scroll_modal::ALBUM,
+                header_height(SectionSurface::Page, visuals.fonts),
+            ),
             page_layout_mode: None,
-            queue_scroll_modal: scroll_modal::ScrollModal::new(scroll_modal::QUEUE),
+            queue_scroll_modal: scroll_modal::ListScrollModal::new(
+                scroll_modal::QUEUE,
+                header_height(SectionSurface::Queue, visuals.fonts),
+            ),
             search_scroll: scroll_modal::ScrollModal::new(scroll_modal::SEARCH),
             page: None,
             travel: Travel::default(),

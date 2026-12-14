@@ -3,9 +3,18 @@
 use super::super::*;
 use gpui::SharedString;
 
+const TRANSPORT_BUTTON_BOX_SCALE: f32 = 1.3;
+
+/// Total horizontal width occupied by [`transport_controls`].
+pub(crate) fn transport_controls_width(unit: f32, play: f32, spacing: f32) -> f32 {
+    2.0 * (unit * TRANSPORT_BUTTON_BOX_SCALE)
+        + (play * TRANSPORT_BUTTON_BOX_SCALE)
+        + 2.0 * spacing
+}
+
 fn transport_button(icon_name: &str, base: f32, color: u32, scale: f32) -> gpui::AnyElement {
     div()
-        .size(px(base * 1.3))
+        .size(px(base * TRANSPORT_BUTTON_BOX_SCALE))
         .flex()
         .items_center()
         .justify_center()
@@ -21,7 +30,7 @@ fn transport_loading_button(
     degrees: f32,
 ) -> gpui::AnyElement {
     div()
-        .size(px(base * 1.3))
+        .size(px(base * TRANSPORT_BUTTON_BOX_SCALE))
         .flex()
         .items_center()
         .justify_center()

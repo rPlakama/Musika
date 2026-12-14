@@ -446,7 +446,7 @@ impl Render for AppRoot {
         {
             request_frame(window, "sync");
         }
-        let status = self.player_bar();
+        let status = self.player_bar(window);
         #[cfg(debug_assertions)]
         let frame_hud = if debug::hud_enabled() {
             self.frame_hud.view()

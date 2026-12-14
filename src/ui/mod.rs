@@ -63,7 +63,7 @@ use self::widgets::media::{
     CoverRole, CoverSource, RowMarks, collage_art_from_sources, cover_source_with_remote,
     format_time, full_cover_source_with_remote, highlighted_text, icon, icon_rotated,
     loading_placeholder, loading_skeleton, page_key, progress_bar, repeat_label, row_mark_icons,
-    spinning_icon, transport_controls, volume_meter,
+    spinning_icon, transport_controls, transport_controls_width, volume_meter,
 };
 use self::widgets::retained_icon::RetainedIcon;
 use self::widgets::retained_text::RetainedText;

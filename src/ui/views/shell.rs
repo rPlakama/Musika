@@ -970,7 +970,7 @@ impl AppRoot {
         }
     }
 
-    pub(in crate::ui) fn player_bar(&self) -> impl IntoElement {
+    pub(in crate::ui) fn player_bar(&self, window: &Window) -> impl IntoElement {
         let track = self.player.current().cloned();
         let state = self.player.state();
         let position = self.player.position_now();
@@ -989,6 +989,22 @@ impl AppRoot {
             None => ("Nothing playing".to_string(), String::new()),
         };
         let m = metrics::PlayerBarMetrics::new(self.win_h);
+        let repeat_visible = self.repeat != crate::player::Repeat::Off;
+        let repeat_width = if repeat_visible {
+            line_width(window, repeat_label(self.repeat), m.time_size, 400.0)
+        } else {
+            0.0
+        };
+        let eq_width = if self.eq_profile.is_some() {
+            line_width(window, "EQ", m.time_size, 700.0)
+        } else {
+            0.0
+        };
+        let current_time = format_time(position);
+        let full_time = format!("{current_time} / {}", format_time(duration));
+        let full_time_width = line_width(window, &full_time, m.time_size, 400.0);
+        let time_budget = player_bar_time_budget(self.win_w, &m, repeat_width, eq_width);
+        let time_label = fit_player_bar_time(current_time, full_time, full_time_width, time_budget);
         div()
             .relative()
             .w_full()
@@ -1094,13 +1110,9 @@ impl AppRoot {
                                     .text_right()
                                     .whitespace_nowrap()
                                     .text_ellipsis()
-                                    .child(format!(
-                                        "{} / {}",
-                                        format_time(position),
-                                        format_time(duration)
-                                    )),
+                                    .child(time_label),
                             )
-                            .when(self.repeat != crate::player::Repeat::Off, |this| {
+                            .when(repeat_visible, |this| {
                                 this.child(
                                     div()
                                         .text_size(px(m.time_size))
@@ -1131,6 +1143,46 @@ impl AppRoot {
                             ),
                     ),
             )
+    }
+}
+
+/// Width available for the player-bar time label inside the right flex zone.
+///
+/// The bar splits its inner width (`win_w - 2 * padding_x - transport - 2 * gap`)
+/// equally between the left track-identity zone and the right status zone.
+/// Within the right zone, the time label takes whatever remains after the
+/// volume meter, optional repeat/EQ badges, and the inter-child gaps.
+pub(in crate::ui) fn player_bar_time_budget(
+    win_w: f32,
+    m: &metrics::PlayerBarMetrics,
+    repeat_width: f32,
+    eq_width: f32,
+) -> f32 {
+    let transport_w = transport_controls_width(m.transport_unit, m.play_size, m.transport_spacing);
+    let inner_w = (win_w - 2.0 * m.padding_x - transport_w - 2.0 * m.gap).max(0.0);
+    let right_zone_w = inner_w / 2.0;
+    let mut fixed = m.volume_bar + m.gap;
+    if repeat_width > 0.0 {
+        fixed += repeat_width + m.gap;
+    }
+    if eq_width > 0.0 {
+        fixed += eq_width + m.gap;
+    }
+    (right_zone_w - fixed).max(0.0)
+}
+
+/// Show `current / total` when it fits cleanly in the time slot; otherwise
+/// fall back to `current` alone so the leading digits are never clipped.
+pub(in crate::ui) fn fit_player_bar_time(
+    current: String,
+    full: String,
+    full_width: f32,
+    available_width: f32,
+) -> String {
+    if full_width + 1.0 <= available_width {
+        full
+    } else {
+        current
     }
 }
 
@@ -1341,5 +1393,53 @@ mod topbar_info_tests {
     fn topbar_info_starts_empty() {
         let info = TopBarInfo::default();
         assert!(info.codec.is_empty() && info.bitrate.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod player_bar_time_tests {
+    use super::{fit_player_bar_time, metrics, player_bar_time_budget};
+
+    #[test]
+    fn shows_full_time_when_it_fits_and_falls_back_to_current_when_tight() {
+        assert_eq!(
+            fit_player_bar_time("1:25".into(), "1:25 / 3:45".into(), 48.0, 60.0),
+            "1:25 / 3:45"
+        );
+        assert_eq!(
+            fit_player_bar_time("1:25".into(), "1:25 / 3:45".into(), 48.0, 49.0),
+            "1:25 / 3:45"
+        );
+        // Inside the 1px rounding margin or narrower: drop total duration.
+        assert_eq!(
+            fit_player_bar_time("1:25".into(), "1:25 / 3:45".into(), 48.0, 48.5),
+            "1:25"
+        );
+        assert_eq!(
+            fit_player_bar_time("1:25".into(), "1:25 / 3:45".into(), 48.0, 30.0),
+            "1:25"
+        );
+        assert_eq!(
+            fit_player_bar_time("1:25".into(), "1:25 / 3:45".into(), 48.0, 0.0),
+            "1:25"
+        );
+    }
+
+    #[test]
+    fn time_budget_accounts_for_window_width_and_right_zone_badges() {
+        let m = metrics::PlayerBarMetrics::new(metrics::REFERENCE_HEIGHT);
+        let wide = player_bar_time_budget(metrics::REFERENCE_WIDTH, &m, 0.0, 0.0);
+        let narrow = player_bar_time_budget(440.0, &m, 0.0, 0.0);
+        assert!(wide > 100.0);
+        assert!(narrow < wide);
+
+        let with_repeat = player_bar_time_budget(600.0, &m, 20.0, 0.0);
+        let plain = player_bar_time_budget(600.0, &m, 0.0, 0.0);
+        assert!((plain - with_repeat - (20.0 + m.gap)).abs() < 1e-4);
+
+        let with_both = player_bar_time_budget(600.0, &m, 20.0, 16.0);
+        assert!((with_repeat - with_both - (16.0 + m.gap)).abs() < 1e-4);
+
+        assert_eq!(player_bar_time_budget(200.0, &m, 20.0, 16.0), 0.0);
     }
 }

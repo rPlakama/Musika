@@ -416,7 +416,7 @@ impl AppRoot {
                 | LineSurface::Lyrics
                 | LineSurface::Status => "retained-cover",
             };
-            let cover_side = paint.height * 0.84;
+            let cover_side = paint.height * ROW_COVER_RATIO;
             body = body.child(div().mr_3().child(CoverImage::new(
                 id_name,
                 paint.index,

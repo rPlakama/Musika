@@ -1027,6 +1027,11 @@ fn next_tab_slot(order: &[usize], current: Option<usize>, backward: bool) -> Opt
 /// fraction of the row height; both surfaces previously restated `0.714`.
 pub(in crate::ui) const OVERLAY_ROW_COVER_RATIO: f32 = 0.714;
 
+/// Library and page list rows size their square cover as this fraction of the
+/// painted row box height, leaving balanced top/bottom margin even when the
+/// selected row scales the cover by `1 + row_cover_selected`.
+pub(in crate::ui) const ROW_COVER_RATIO: f32 = 0.74;
+
 /// Calm M3 resting row fill: all unselected rows share `surface` instead of
 /// alternating dark zebra boxes.
 pub(in crate::ui) fn row_base_fill(_index: usize) -> u32 {

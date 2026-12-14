@@ -419,7 +419,7 @@ impl AppRoot {
                                 surface: LineSurface::Page,
                                 index,
                                 selected,
-                                height: row_h,
+                                height: box_.height,
                                 cover_scale,
                                 emphasis,
                             },

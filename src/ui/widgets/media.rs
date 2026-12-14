@@ -86,7 +86,7 @@ pub(crate) fn loading_placeholder(index: usize, row_h: f32) -> gpui::AnyElement 
         palette::surface_container_highest()
     };
     let muted = palette::surface_container_highest();
-    let cover_side = row_h * 0.78;
+    let cover_side = row_h * ROW_COVER_RATIO;
     div()
         .w_full()
         .h(px(row_h))

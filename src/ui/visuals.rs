@@ -41,10 +41,20 @@ impl Shapes {
     /// (list rows, section headers, and cover art surfaces).
     pub const SQUIRCLE_RATIO: f32 = 0.03;
 
+    /// Reference thumbnail side (px) capping cover corner radius so large hero,
+    /// collage, and fullscreen covers keep the same crisp radius as thumbs.
+    const COVER_THUMB_CAP: f32 = 56.0;
+
     /// 3% squircle corner radius derived from a segment's shorter extent
     /// (side length for square covers, row height for full-width rows).
     pub fn squircle_radius(extent: f32) -> f32 {
         extent.max(0.0) * Self::SQUIRCLE_RATIO
+    }
+
+    /// Corner radius for every cover surface (thumbs, hero, collage, fullscreen),
+    /// capped to the thumbnail scale so large covers match row/bar thumbs.
+    pub fn cover_radius(side: f32) -> f32 {
+        Self::squircle_radius(side.min(Self::COVER_THUMB_CAP))
     }
 }
 
@@ -287,5 +297,7 @@ mod tests {
         assert!((Shapes::squircle_radius(100.0) - 3.0).abs() < 1e-6);
         assert_eq!(Shapes::squircle_radius(0.0), 0.0);
         assert_eq!(Shapes::squircle_radius(-10.0), 0.0);
+        assert!((Shapes::cover_radius(40.0) - 1.2).abs() < 1e-6);
+        assert!((Shapes::cover_radius(500.0) - Shapes::cover_radius(56.0)).abs() < 1e-6);
     }
 }

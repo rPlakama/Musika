@@ -161,7 +161,7 @@ impl AppRoot {
                 cover_side,
                 cover_scale,
                 gpui::ObjectFit::Contain,
-                visuals::Shapes::squircle_radius(cover_side),
+                visuals::Shapes::cover_radius(cover_side),
             ))
             .child(
                 div()

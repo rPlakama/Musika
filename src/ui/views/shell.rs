@@ -1029,7 +1029,7 @@ impl AppRoot {
                                 m.cover_side,
                                 m.cover_side,
                                 gpui::ObjectFit::Contain,
-                                visuals::Shapes::squircle_radius(m.cover_side),
+                                visuals::Shapes::cover_radius(m.cover_side),
                                 cover_fade,
                             ))
                             .child(

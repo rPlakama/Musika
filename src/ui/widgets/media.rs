@@ -96,7 +96,7 @@ pub(crate) fn loading_placeholder(index: usize, row_h: f32) -> gpui::AnyElement 
         .child(
             div()
                 .size(px(cover_side))
-                .rounded(px(visuals::Shapes::squircle_radius(cover_side)))
+                .rounded(px(visuals::Shapes::cover_radius(cover_side)))
                 .bg(rgb(shade)),
         )
         .child(
@@ -403,7 +403,7 @@ pub(crate) fn collage_art_from_sources(
     let mut mosaic = div()
         .relative()
         .size(px(side))
-        .rounded(px(visuals::Shapes::squircle_radius(side)))
+        .rounded(px(visuals::Shapes::cover_radius(side)))
         .overflow_hidden()
         .bg(rgb(palette::surface_container_high()));
     if sources.is_empty() {

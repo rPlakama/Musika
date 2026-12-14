@@ -237,7 +237,7 @@ impl AppRoot {
             .unwrap_or_default();
         let focus = self.visuals.focus;
         let underline_fade = focus.line_fade.min(metadata_width * 0.25);
-        let cover_radius = visuals::Shapes::squircle_radius(layout.cover_side);
+        let cover_radius = visuals::Shapes::cover_radius(layout.cover_side);
         let ring_radius = cover_radius + focus.ring_inset;
         // The floating lyrics overlay is a focused view of the same document;
         // fade the inline column out with the scrim so the two lyric columns

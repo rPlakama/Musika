@@ -83,29 +83,18 @@ fn mean(values: &[f32]) -> f32 {
     values.iter().sum::<f32>() / values.len() as f32
 }
 
-/// Resident set size in MiB, read from `/proc/self/status` (Linux).
+/// Resident set size in MiB, derived from [`crate::linux::rss_kib`].
 fn rss_mib() -> f32 {
-    let Ok(status) = std::fs::read_to_string("/proc/self/status") else {
-        return 0.0;
-    };
-    for line in status.lines() {
-        let Some(rest) = line.strip_prefix("VmRSS:") else {
-            continue;
-        };
-        let kb = rest
-            .split_whitespace()
-            .next()
-            .and_then(|value| value.parse::<f32>().ok())
-            .unwrap_or(0.0);
-        return kb / 1024.0;
-    }
-    0.0
+    crate::linux::rss_kib().unwrap_or(0) as f32 / 1024.0
 }
 
 /// Records one completed `render()` and prints a summary every
 /// [`REPORT_EVERY`] frames. Call only when the main window rendered (the login
 /// screen is not measured).
 pub(crate) fn record_frame(started: Instant, root: &AppRoot) {
+    if !enabled() {
+        return;
+    }
     let render_ms = started.elapsed().as_secs_f32() * 1000.0;
     let interval_ms = root.clock.dt * 1000.0;
     let shapes = super::widgets::retained_text::shape_count();

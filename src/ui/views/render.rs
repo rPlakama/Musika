@@ -447,7 +447,25 @@ impl Render for AppRoot {
             request_frame(window, "lyrics-behaviors");
         }
         if self.player.state() == crate::player::State::Playing {
-            request_frame(window, "playing");
+            let position = self.player.position_now();
+            let duration = self
+                .player
+                .current()
+                .map(|track| track.duration as f64)
+                .unwrap_or(0.0);
+            let next_lyric_ms = if self.fullscreen || self.lyrics_overlay {
+                self.lyrics.as_ref().filter(|l| l.synced).and_then(|l| {
+                    let pos_ms = (position * 1000.0) as i64;
+                    l.lines
+                        .iter()
+                        .filter_map(|(ts, _)| *ts)
+                        .find(|&ts| ts > pos_ms)
+                })
+            } else {
+                None
+            };
+            let delay = next_playing_wake_delay(position, duration, self.win_w, next_lyric_ms);
+            wake_after(cx, delay);
         }
         if self.player.is_loading() || self.player.is_retrying() {
             request_frame(window, "loading");
@@ -747,13 +765,41 @@ pub(in crate::ui) fn wake_after(cx: &Context<AppRoot>, delay: std::time::Duratio
     }
     cx.spawn(async move |this, cx| {
         cx.background_executor().timer(delay).await;
-        WAKE_DUE.with(|slot| slot.set(None));
+        WAKE_DUE.with(|slot| {
+            if slot.get() == Some(due) {
+                slot.set(None);
+            }
+        });
         _ = this.update(cx, |this, cx| {
             this.clock.tick();
             cx.notify();
         });
     })
     .detach();
+}
+
+/// Minimum delay until playback visibly changes: next whole-second clock tick,
+/// next progress-bar pixel advance, or next synced lyric line (when visible).
+fn next_playing_wake_delay(
+    position: f64,
+    duration: f64,
+    bar_width: f32,
+    next_lyric_ms: Option<i64>,
+) -> std::time::Duration {
+    let pos = position.max(0.0);
+    let mut delay_s = (1.0 - pos.fract()).clamp(0.01, 1.0);
+    if duration > 0.0 && bar_width > 1.0 {
+        let px_step_s = duration / f64::from(bar_width);
+        delay_s = delay_s.min(px_step_s.max(0.016));
+    }
+    if let Some(next_ms) = next_lyric_ms {
+        let pos_ms = (pos * 1000.0) as i64;
+        if next_ms > pos_ms {
+            let lyric_s = (next_ms - pos_ms) as f64 / 1000.0;
+            delay_s = delay_s.min(lyric_s.max(0.005));
+        }
+    }
+    std::time::Duration::from_secs_f64(delay_s.clamp(0.005, 1.0))
 }
 
 /// One-frame resize settlement: returns `true` on the first stable frame after
@@ -805,7 +851,9 @@ fn root_key_context(
 
 #[cfg(test)]
 mod tests {
-    use super::{fold_follow_due, resize_recenter_now, root_key_context};
+    use super::{
+        fold_follow_due, next_playing_wake_delay, resize_recenter_now, root_key_context,
+    };
 
     #[test]
     fn settings_and_description_modals_own_the_key_context() {
@@ -867,5 +915,18 @@ mod tests {
         assert!(!resize_recenter_now(true, &mut pending));
         assert!(resize_recenter_now(false, &mut pending));
         assert!(!resize_recenter_now(false, &mut pending));
+    }
+
+    #[test]
+    fn playing_wake_delay_paces_to_earliest_visible_change() {
+        // 200 s track across 1000 px -> 200 ms per pixel, sooner than next 1 s tick.
+        let px_paced = next_playing_wake_delay(10.0, 200.0, 1000.0, None);
+        assert_eq!(px_paced.as_millis(), 200);
+        // Near a second boundary (0.95 s), clock tick wins over 200 ms pixel step.
+        let tick_paced = next_playing_wake_delay(10.95, 200.0, 1000.0, None);
+        assert!((45..=55).contains(&tick_paced.as_millis()));
+        // Upcoming synced lyric timestamp in 30 ms wins over both.
+        let lyric_paced = next_playing_wake_delay(10.0, 200.0, 1000.0, Some(10_030));
+        assert_eq!(lyric_paced.as_millis(), 30);
     }
 }

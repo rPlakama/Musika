@@ -91,6 +91,7 @@ struct MarqueeCache {
     viewport: f32,
     span: f32,
     started: Instant,
+    wake_due: Option<Instant>,
 }
 
 impl MarqueeCache {
@@ -122,6 +123,7 @@ impl MarqueeCache {
             viewport,
             span: marquee_loop_width(content),
             started: Instant::now(),
+            wake_due: None,
         }
     }
 
@@ -258,7 +260,7 @@ impl Element for MarqueeText {
             };
         };
         window.with_element_state::<MarqueeCache, _>(id, |cache, window| {
-            let cache = match cache {
+            let mut cache = match cache {
                 Some(cache) if cache.key == key => cache,
                 _ => MarqueeCache::shape(key, window),
             };
@@ -270,24 +272,32 @@ impl Element for MarqueeText {
             if cache.overflowing() && super::super::perf::frames_wanted(window.is_window_active()) {
                 match marquee_next_change(cache.content, cache.viewport, elapsed) {
                     // Travelling: the offset changes on every frame.
-                    None => super::super::perf::request_frame(window, "marquee"),
+                    None => {
+                        cache.wake_due = None;
+                        super::super::perf::request_frame(window, "marquee");
+                    }
                     // Held at an end: wake once for the next leg instead of
                     // spinning on vsync through the pause.
                     Some(delay) => {
-                        window
-                            .spawn(cx, async move |async_cx| {
-                                async_cx
-                                    .background_executor()
-                                    .timer(std::time::Duration::from_secs_f32(delay.max(0.001)))
-                                    .await;
-                                // `request_animation_frame` unwraps the
-                                // currently rendering view and panics when the
-                                // stack is empty (async task): refresh the
-                                // window instead, which schedules the redraw
-                                // from outside the draw phase.
-                                _ = async_cx.update(|window, _| window.refresh());
-                            })
-                            .detach();
+                        let delay = std::time::Duration::from_secs_f32(delay.max(0.001));
+                        let due = now + delay;
+                        let already_armed = cache.wake_due.is_some_and(|armed| {
+                            armed > now && armed <= due + std::time::Duration::from_millis(20)
+                        });
+                        if !already_armed {
+                            cache.wake_due = Some(due);
+                            window
+                                .spawn(cx, async move |async_cx| {
+                                    async_cx.background_executor().timer(delay).await;
+                                    // `request_animation_frame` unwraps the
+                                    // currently rendering view and panics when the
+                                    // stack is empty (async task): refresh the
+                                    // window instead, which schedules the redraw
+                                    // from outside the draw phase.
+                                    _ = async_cx.update(|window, _| window.refresh());
+                                })
+                                .detach();
+                        }
                     }
                 }
             }

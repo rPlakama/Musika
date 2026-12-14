@@ -5,8 +5,8 @@
 //! crossfade in AppRoot; `publish` makes the current sample available to the
 //! retained GPUI element tree.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
-use std::sync::{OnceLock, RwLock};
 
 use crate::ui::anim;
 
@@ -262,22 +262,16 @@ impl PaletteMotion {
     }
 }
 
-static CURRENT: OnceLock<RwLock<Palette>> = OnceLock::new();
+thread_local! {
+    static CURRENT: Cell<Palette> = Cell::new(Palette::default());
+}
 
 pub fn publish(palette: Palette) {
-    if let Ok(mut current) = CURRENT
-        .get_or_init(|| RwLock::new(Palette::default()))
-        .write()
-    {
-        *current = palette;
-    }
+    CURRENT.with(|current| current.set(palette));
 }
 
 pub fn current() -> Palette {
-    *CURRENT
-        .get_or_init(|| RwLock::new(Palette::default()))
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    CURRENT.with(Cell::get)
 }
 
 macro_rules! roles {

@@ -9,8 +9,39 @@ use crate::ui::anim::{Curve, STANDARD_MS};
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Visuals {
     pub fonts: Fonts,
+    pub shapes: Shapes,
     pub motion: Motion,
     pub focus: FocusStyle,
+}
+
+/// Material 3 Expressive corner radius scale.
+///
+/// Every view and widget pulls radii from this single scale instead of
+/// scattering ad-hoc `rounded_sm` / `rounded_md` / `px(4.0)` literals.
+#[derive(Debug, Clone, Copy)]
+pub struct Shapes {
+    /// Subtle rounding (4px): progress tracks, compact indicators.
+    pub extra_small: f32,
+    /// Small containers (8px): row cover art, snackbars, compact chips.
+    pub small: f32,
+    /// Standard containers (12px): list/queue/search/settings rows, inputs, tiles.
+    pub medium: f32,
+    /// Prominent containers (16px): hero cover art, playing expressive button, cards.
+    pub large: f32,
+    /// Modal / sheet containers (28px): dialogs, side sheets, search modal, command bar.
+    pub extra_large: f32,
+}
+
+impl Default for Shapes {
+    fn default() -> Self {
+        Self {
+            extra_small: 4.0,
+            small: 8.0,
+            medium: 12.0,
+            large: 16.0,
+            extra_large: 28.0,
+        }
+    }
 }
 
 impl Visuals {
@@ -52,25 +83,40 @@ pub struct Fonts {
     pub section_count: f32,
     /// Compact settings category heading.
     pub settings_category: f32,
+    /// M3 destination headline (Library, Artist, Album).
+    pub headline: f32,
+    /// M3 modal / sheet title.
+    pub title_large: f32,
+    /// M3 body copy.
+    pub body_medium: f32,
+    /// M3 control & chip label.
+    pub label_medium: f32,
+    /// M3 compact caption / hint floor (never below 11px).
+    pub label_small: f32,
 }
 
 impl Default for Fonts {
     fn default() -> Self {
         Self {
-            row_title: 18.0,
+            row_title: 17.0,
             row_title_compact: 15.0,
-            row_subtitle: 12.0,
-            row_subtitle_compact: 11.0,
-            row_meta: 11.0,
-            row_rating: 10.0,
+            row_subtitle: 13.0,
+            row_subtitle_compact: 12.0,
+            row_meta: 12.0,
+            row_rating: 11.0,
             queue_title: 14.0,
-            queue_meta: 10.0,
+            queue_meta: 11.0,
             search_title: 15.0,
-            search_subtitle: 11.0,
-            search_meta: 11.0,
-            section_label: 12.0,
-            section_count: 11.0,
-            settings_category: 10.0,
+            search_subtitle: 12.0,
+            search_meta: 12.0,
+            section_label: 13.0,
+            section_count: 12.0,
+            settings_category: 12.0,
+            headline: 28.0,
+            title_large: 22.0,
+            body_medium: 14.0,
+            label_medium: 12.0,
+            label_small: 11.0,
         }
     }
 }
@@ -124,16 +170,16 @@ pub struct Motion {
 
 impl Default for Motion {
     fn default() -> Self {
-        let row_cover_ms = 80.0;
+        let row_cover_ms = 140.0;
         Self {
             row_cover_ms,
-            // 80% slower than the cover so glyphs do not pop ahead of art.
-            row_text_ms: row_cover_ms * 1.8,
-            row_curve: Curve::Linear,
-            row_cover_selected: 0.20,
-            row_text_selected: 0.08,
+            // Text settles slightly after the cover so glyphs do not pop ahead of art.
+            row_text_ms: 200.0,
+            row_curve: Curve::ExpressiveFastSpatial,
+            row_cover_selected: 0.14,
+            row_text_selected: 0.06,
             search_cover_selected: 0.08,
-            search_text_selected: 0.08,
+            search_text_selected: 0.06,
             lyrics_scrim: 0.525,
             lyrics_line_ms: 400.0,
             lyrics_fade_ms: 400.0,
@@ -187,15 +233,25 @@ mod tests {
     #[test]
     fn defaults_are_snappy_and_centralized() {
         let visuals = Visuals::default();
-        assert_eq!(visuals.motion.row_cover_ms, 80.0);
-        assert_eq!(visuals.motion.row_text_ms, 144.0);
-        assert_eq!(visuals.motion.row_curve, Curve::Linear);
+        assert_eq!(visuals.motion.row_cover_ms, 140.0);
+        assert_eq!(visuals.motion.row_text_ms, 200.0);
+        assert_eq!(visuals.motion.row_curve, Curve::ExpressiveFastSpatial);
+        assert_eq!(visuals.shapes.extra_small, 4.0);
+        assert_eq!(visuals.shapes.small, 8.0);
+        assert_eq!(visuals.shapes.medium, 12.0);
+        assert_eq!(visuals.shapes.large, 16.0);
+        assert_eq!(visuals.shapes.extra_large, 28.0);
         assert_eq!(visuals.fonts.row_title(true), 15.0);
-        assert_eq!(visuals.fonts.row_title(false), 18.0);
-        assert_eq!(visuals.fonts.row_subtitle(true), 11.0);
-        assert_eq!(visuals.fonts.section_label, 12.0);
-        assert_eq!(visuals.fonts.section_count, 11.0);
-        assert_eq!(visuals.fonts.settings_category, 10.0);
+        assert_eq!(visuals.fonts.row_title(false), 17.0);
+        assert_eq!(visuals.fonts.row_subtitle(true), 12.0);
+        assert_eq!(visuals.fonts.section_label, 13.0);
+        assert_eq!(visuals.fonts.section_count, 12.0);
+        assert_eq!(visuals.fonts.settings_category, 12.0);
+        assert_eq!(visuals.fonts.headline, 28.0);
+        assert_eq!(visuals.fonts.title_large, 22.0);
+        assert_eq!(visuals.fonts.body_medium, 14.0);
+        assert_eq!(visuals.fonts.label_medium, 12.0);
+        assert_eq!(visuals.fonts.label_small, 11.0);
         assert_eq!(visuals.motion.lyrics_scrim, 0.525);
         assert_eq!(visuals.motion.lyrics_line_ms, 400.0);
         assert_eq!(visuals.motion.lyrics_scroll_ms, 300.0);

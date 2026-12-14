@@ -30,16 +30,20 @@ pub struct Palette {
     pub primary_container: u32,
     pub on_primary_container: u32,
     pub secondary: u32,
+    pub on_secondary: u32,
     pub secondary_container: u32,
     pub on_secondary_container: u32,
     pub tertiary: u32,
+    pub on_tertiary: u32,
     pub tertiary_container: u32,
     pub on_tertiary_container: u32,
     pub error: u32,
+    pub on_error: u32,
     pub error_container: u32,
     pub on_error_container: u32,
     pub inverse_surface: u32,
     pub on_inverse_surface: u32,
+    pub inverse_primary: u32,
     pub surface_tint: u32,
     pub outline: u32,
     pub outline_variant: u32,
@@ -67,16 +71,20 @@ impl Default for Palette {
             primary_container: 0x4F378B,
             on_primary_container: 0xEADDFF,
             secondary: 0xCCC2DC,
+            on_secondary: 0x332D41,
             secondary_container: 0x4A4458,
             on_secondary_container: 0xE8DEF8,
             tertiary: 0xEFB8C8,
+            on_tertiary: 0x492532,
             tertiary_container: 0x633B48,
             on_tertiary_container: 0xFFD8E4,
             error: 0xF2B8B5,
+            on_error: 0x601410,
             error_container: 0x8C1D18,
             on_error_container: 0xF9DEDC,
             inverse_surface: 0xE6E0E9,
             on_inverse_surface: 0x322F35,
+            inverse_primary: 0x6750A4,
             surface_tint: 0xD0BCFF,
             outline: 0x938F99,
             outline_variant: 0x49454F,
@@ -113,16 +121,22 @@ impl Palette {
         role!("primary_container", primary_container);
         role!("on_primary_container", on_primary_container);
         role!("secondary", secondary);
+        role!("on_secondary", on_secondary);
         role!("secondary_container", secondary_container);
         role!("on_secondary_container", on_secondary_container);
         role!("tertiary", tertiary);
+        role!("on_tertiary", on_tertiary);
         role!("tertiary_container", tertiary_container);
         role!("on_tertiary_container", on_tertiary_container);
         role!("error", error);
+        role!("on_error", on_error);
         role!("error_container", error_container);
         role!("on_error_container", on_error_container);
         role!("inverse_surface", inverse_surface);
+        // `colors::scheme` emits `inverse_on_surface`; accept both names.
+        role!("inverse_on_surface", on_inverse_surface);
         role!("on_inverse_surface", on_inverse_surface);
+        role!("inverse_primary", inverse_primary);
         role!("surface_tint", surface_tint);
         role!("outline", outline);
         role!("outline_variant", outline_variant);
@@ -155,16 +169,20 @@ impl Palette {
             primary_container: mix!(primary_container),
             on_primary_container: mix!(on_primary_container),
             secondary: mix!(secondary),
+            on_secondary: mix!(on_secondary),
             secondary_container: mix!(secondary_container),
             on_secondary_container: mix!(on_secondary_container),
             tertiary: mix!(tertiary),
+            on_tertiary: mix!(on_tertiary),
             tertiary_container: mix!(tertiary_container),
             on_tertiary_container: mix!(on_tertiary_container),
             error: mix!(error),
+            on_error: mix!(on_error),
             error_container: mix!(error_container),
             on_error_container: mix!(on_error_container),
             inverse_surface: mix!(inverse_surface),
             on_inverse_surface: mix!(on_inverse_surface),
+            inverse_primary: mix!(inverse_primary),
             surface_tint: mix!(surface_tint),
             outline: mix!(outline),
             outline_variant: mix!(outline_variant),
@@ -235,7 +253,7 @@ impl PaletteMotion {
         Palette::lerp(
             self.from,
             self.to,
-            anim::Curve::Standard.sample(t.clamp(0.0, 1.0)),
+            anim::Curve::ExpressiveDefaultEffects.sample(t.clamp(0.0, 1.0)),
         )
     }
 
@@ -289,8 +307,12 @@ roles!(
     error,
     error_container,
     on_error_container,
+    inverse_surface,
+    on_inverse_surface,
+    inverse_primary,
     outline,
     outline_variant,
+    scrim,
 );
 
 #[cfg(test)]
@@ -313,11 +335,15 @@ mod tests {
         let mut roles = BTreeMap::new();
         roles.insert("primary".to_string(), "#112233".to_string());
         roles.insert("surface_container_high".to_string(), "445566".to_string());
+        roles.insert("inverse_on_surface".to_string(), "#222222".to_string());
+        roles.insert("inverse_primary".to_string(), "#334455".to_string());
         roles.insert("bogus".to_string(), "#FFFFFF".to_string());
         roles.insert("error".to_string(), "not-a-color".to_string());
         let p = Palette::from_roles(&roles);
         assert_eq!(p.primary, 0x112233);
         assert_eq!(p.surface_container_high, 0x445566);
+        assert_eq!(p.on_inverse_surface, 0x222222);
+        assert_eq!(p.inverse_primary, 0x334455);
         assert_eq!(p.error, Palette::default().error);
     }
 

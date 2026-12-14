@@ -264,6 +264,7 @@ fn role_map(dynamic: &DynamicScheme) -> BTreeMap<String, String> {
     put("on_surface_variant", dynamic.on_surface_variant());
     put("inverse_surface", dynamic.inverse_surface());
     put("inverse_on_surface", dynamic.inverse_on_surface());
+    put("inverse_primary", dynamic.inverse_primary());
     put("outline", dynamic.outline());
     put("outline_variant", dynamic.outline_variant());
     put("scrim", dynamic.scrim());

@@ -41,6 +41,26 @@ pub enum Curve {
         expect(dead_code, reason = "only the GPUI unit tests exercise this helper")
     )]
     OutCubic,
+    /// Material 3 Expressive fast spatial spring (damping 0.6, stiffness 800):
+    /// lively bounce for buttons, chips, pills, and selection emphasis.
+    ExpressiveFastSpatial,
+    /// Material 3 Expressive default spatial spring (damping 0.8, stiffness 380):
+    /// smooth spatial settle for drawers, sheets, dialogs, and folds.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "central M3 Expressive motion token")
+    )]
+    ExpressiveDefaultSpatial,
+    /// Material 3 Expressive fast effects spring (critically damped, stiffness 3800):
+    /// crisp zero-overshoot settle for hover/press/color state layers.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "central M3 Expressive motion token")
+    )]
+    ExpressiveFastEffects,
+    /// Material 3 Expressive default effects spring (critically damped, stiffness 1600):
+    /// smooth zero-overshoot settle for palette crossfades and opacity.
+    ExpressiveDefaultEffects,
 }
 
 impl Curve {
@@ -59,7 +79,39 @@ impl Curve {
                 1.0 + c3 * u * u * u + c1 * u * u
             }
             Curve::OutCubic => 1.0 - (1.0 - t).powi(3),
+            Curve::ExpressiveFastSpatial => spring_sample(0.6, 800.0_f32.sqrt(), 0.28, t),
+            Curve::ExpressiveDefaultSpatial => spring_sample(0.8, 380.0_f32.sqrt(), 0.36, t),
+            Curve::ExpressiveFastEffects => spring_sample(1.0, 3800.0_f32.sqrt(), 0.14, t),
+            Curve::ExpressiveDefaultEffects => spring_sample(1.0, 1600.0_f32.sqrt(), 0.22, t),
         }
+    }
+}
+
+/// Closed-form unit step response of a damped harmonic oscillator, normalized
+/// so `t = 0.0 -> 0.0` and `t = 1.0 -> 1.0` without an endpoint snap.
+fn spring_sample(damping_ratio: f32, omega: f32, duration_s: f32, t: f32) -> f32 {
+    if t <= 0.0 {
+        return 0.0;
+    }
+    if t >= 1.0 {
+        return 1.0;
+    }
+    let raw = |s: f32| -> f32 {
+        if damping_ratio < 1.0 {
+            let decay = (-damping_ratio * omega * s).exp();
+            let wd = omega * (1.0 - damping_ratio * damping_ratio).sqrt();
+            let k = damping_ratio / (1.0 - damping_ratio * damping_ratio).sqrt();
+            1.0 - decay * ((wd * s).cos() + k * (wd * s).sin())
+        } else {
+            let decay = (-omega * s).exp();
+            1.0 - decay * (1.0 + omega * s)
+        }
+    };
+    let end = raw(duration_s);
+    if end.abs() <= f32::EPSILON {
+        t
+    } else {
+        raw(t * duration_s) / end
     }
 }
 
@@ -1252,5 +1304,37 @@ mod fold_motion_tests {
         assert!(!motion.on_toggle(0, &sections, &clock));
         assert_eq!(motion.fold_progress("A", &clock), 0.0);
         assert!(!motion.is_animating(&clock));
+    }
+
+    #[test]
+    fn expressive_spatial_springs_overshoot_and_effects_do_not() {
+        for curve in [
+            Curve::ExpressiveFastSpatial,
+            Curve::ExpressiveDefaultSpatial,
+        ] {
+            assert_eq!(curve.sample(0.0), 0.0);
+            assert_eq!(curve.sample(1.0), 1.0);
+            let peak = (1..100)
+                .map(|i| curve.sample(i as f32 / 100.0))
+                .fold(0.0_f32, f32::max);
+            assert!(
+                peak > 1.0,
+                "spatial spring {curve:?} should overshoot slightly, got peak {peak}"
+            );
+        }
+        for curve in [
+            Curve::ExpressiveFastEffects,
+            Curve::ExpressiveDefaultEffects,
+        ] {
+            assert_eq!(curve.sample(0.0), 0.0);
+            assert_eq!(curve.sample(1.0), 1.0);
+            let peak = (1..100)
+                .map(|i| curve.sample(i as f32 / 100.0))
+                .fold(0.0_f32, f32::max);
+            assert!(
+                peak <= 1.0 + 1e-5,
+                "effects spring {curve:?} must not overshoot, got peak {peak}"
+            );
+        }
     }
 }

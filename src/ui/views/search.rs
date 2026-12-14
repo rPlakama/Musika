@@ -64,15 +64,14 @@ impl AppRoot {
         let field = div()
             .h(px(height))
             .w_full()
-            .rounded_md()
-            .border_1()
-            .border_color(rgb(if denied > 0.0 {
-                palette::error()
-            } else if search.typing {
-                palette::primary()
-            } else {
-                palette::outline_variant()
-            }))
+            .rounded_full()
+            .when(denied > 0.0 || search.typing, |this| {
+                this.border_1().border_color(rgb(if denied > 0.0 {
+                    palette::error()
+                } else {
+                    palette::primary()
+                }))
+            })
             .bg(rgb(palette::surface_container_highest()))
             .px_4()
             .flex()
@@ -131,7 +130,7 @@ impl AppRoot {
             .gap_3()
             .h(px(row_h))
             .px_3()
-            .rounded_md()
+            .rounded(px(self.visuals.shapes.medium))
             .cursor_pointer()
             .when(selected, |this| this.bg(rgb(palette::primary_container())))
             .when(hovered && !selected, |this| {
@@ -161,7 +160,7 @@ impl AppRoot {
                 row_h * OVERLAY_ROW_COVER_RATIO,
                 cover_scale,
                 gpui::ObjectFit::Contain,
-                4.0,
+                self.visuals.shapes.small,
             ))
             .child(
                 div()
@@ -274,7 +273,7 @@ impl AppRoot {
                     for index in range {
                         let Some(row) = rows.get(index) else { break };
                         let selected = index == cursor || search.selection.contains(cursor, index);
-                        let hovered = this.hovered_row == Some(index);
+                        let hovered = this.hovered_row == Some(search_hover_id(index));
                         let active = selected || hovered;
                         let (scale, text_scale) =
                             this.row_emphasis(LineSurface::Search, scope, index, active);
@@ -302,29 +301,31 @@ impl AppRoot {
             .into_any_element()
         };
 
+        let shapes = self.visuals.shapes;
+        let fonts = self.visuals.fonts;
         let scopes = (0..4)
             .map(|scope| {
                 let active = scope == search.scope;
                 let count = search.scope_count(scope);
                 div()
                     .id(("search-scope", scope))
-                    .h(px(28.0))
+                    .h(px(32.0))
                     .px_3()
                     .rounded_full()
                     .cursor_pointer()
                     .flex()
                     .items_center()
-                    .text_size(px(11.0))
-                    .bg(rgb(if active {
-                        palette::primary()
-                    } else {
-                        palette::surface_container_high()
-                    }))
-                    .text_color(rgb(if active {
-                        palette::on_primary()
-                    } else {
-                        palette::on_surface_variant()
-                    }))
+                    .text_size(px(fonts.label_medium))
+                    .when(active, |this| {
+                        this.font_weight(gpui::FontWeight::MEDIUM)
+                            .bg(rgb(palette::secondary_container()))
+                            .text_color(rgb(palette::on_secondary_container()))
+                    })
+                    .when(!active, |this| {
+                        this.bg(rgb(palette::surface_container()))
+                            .text_color(rgb(palette::on_surface_variant()))
+                            .hover(|style| style.bg(rgb(palette::surface_container_highest())))
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(search) = this.search.as_mut() {
                             search.scope_cursors[search.scope] = search.cursor();
@@ -347,7 +348,7 @@ impl AppRoot {
             .size_full()
             .flex()
             .justify_center()
-            .bg(gpui::black().opacity(0.50 * progress))
+            .bg(palette::scrim_alpha(0.50 * progress))
             .opacity(progress)
             .on_click(cx.listener(|this, _, _, cx| {
                 this.search_open = false;
@@ -361,12 +362,10 @@ impl AppRoot {
                     .top(px(self.win_h * 0.14))
                     .w(px(panel_w))
                     .h(px(panel_h))
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(rgb(palette::outline_variant()))
-                    .bg(rgb(palette::surface_container()))
+                    .rounded(px(shapes.extra_large))
+                    .bg(rgb(palette::surface_container_high()))
                     .shadow_lg()
-                    .p_4()
+                    .p_5()
                     .flex()
                     .flex_col()
                     .gap_3()
@@ -376,11 +375,11 @@ impl AppRoot {
                         search,
                         field_h,
                         denied,
-                        (panel_w - 76.0 - field_h * 0.40).max(1.0),
+                        (panel_w - 84.0 - field_h * 0.40).max(1.0),
                     ))
                     .child(
                         div()
-                            .h(px(30.0))
+                            .h(px(32.0))
                             .flex()
                             .items_center()
                             .justify_center()
@@ -394,7 +393,7 @@ impl AppRoot {
                                 .px_1()
                                 .flex()
                                 .items_center()
-                                .text_size(px(11.0))
+                                .text_size(px(fonts.label_medium))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(rgb(palette::on_surface_variant()))
                                 .child("Most Played"),
@@ -422,7 +421,7 @@ impl AppRoot {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .text_size(px(10.0))
+                            .text_size(px(fonts.label_small))
                             .text_color(rgb(palette::on_surface_variant()))
                             .child(footer),
                     ),

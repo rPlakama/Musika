@@ -288,7 +288,6 @@ macro_rules! roles {
 roles!(
     background,
     surface,
-    surface_container_lowest,
     surface_container_low,
     surface_container,
     surface_container_high,

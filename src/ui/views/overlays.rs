@@ -10,6 +10,9 @@ impl AppRoot {
         cx: &Context<Self>,
     ) -> Option<gpui::AnyElement> {
         let description = self.description.as_ref()?;
+        let shapes = self.visuals.shapes;
+        let fonts = self.visuals.fonts;
+        let max_h = (self.win_h - 64.0).max(200.0);
         Some(
             div()
                 .id("description-scrim")
@@ -19,7 +22,7 @@ impl AppRoot {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(gpui::black().opacity(0.50))
+                .bg(palette::scrim_alpha(0.50))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.description = None;
                     cx.notify();
@@ -32,20 +35,22 @@ impl AppRoot {
                         .id("description-card")
                         .w(relative(0.72))
                         .max_w(px(720.0))
-                        .h_full()
-                        .rounded_md()
-                        .bg(gpui::black().opacity(0.72))
-                        .p_4()
+                        .max_h(px(max_h))
+                        .rounded(px(shapes.extra_large))
+                        .bg(rgb(palette::surface_container_high()))
+                        .shadow_lg()
+                        .p_6()
                         .flex()
                         .flex_col()
-                        .gap_2()
+                        .gap_3()
                         // Only the scrim closes the reader: clicks inside the
                         // card must not bubble out to the backdrop.
                         .on_click(cx.listener(|_, _, _, cx| cx.stop_propagation()))
                         .child(
                             div()
-                                .text_size(px(24.0))
+                                .text_size(px(fonts.title_large))
                                 .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(rgb(palette::on_surface()))
                                 .whitespace_nowrap()
                                 .text_ellipsis()
                                 .child(description.title.clone()),
@@ -53,7 +58,7 @@ impl AppRoot {
                         .when(!description.subtitle.is_empty(), |this| {
                             this.child(
                                 div()
-                                    .text_size(px(13.0))
+                                    .text_size(px(fonts.label_medium))
                                     .text_color(rgb(palette::on_surface_variant()))
                                     .whitespace_nowrap()
                                     .text_ellipsis()
@@ -68,14 +73,14 @@ impl AppRoot {
                                 .w_full()
                                 .overflow_y_scroll()
                                 .track_scroll(&self.description_scroll)
-                                .text_size(px(14.0))
+                                .text_size(px(fonts.body_medium))
                                 .text_color(rgb(palette::on_surface()))
                                 .whitespace_normal()
                                 .child(description.body.clone()),
                         )
                         .child(
                             div()
-                                .text_size(px(10.0))
+                                .text_size(px(fonts.label_small))
                                 .text_color(rgb(palette::on_surface_variant()))
                                 .child("j/k scroll · Ctrl-D/U page · gg/G ends · Esc/Q close"),
                         ),
@@ -89,19 +94,22 @@ impl AppRoot {
             return None;
         }
         let rows = self.settings_actions();
+        let shapes = self.visuals.shapes;
+        let fonts = self.visuals.fonts;
         // The panel is taller than a short window: bound it to the viewport
         // (minus the window margins) and let the list scroll instead of
         // painting past the bottom edge.
         let max_h = (self.win_h - 48.0).max(160.0);
         let mut panel = div()
             .id("settings-panel")
-            .w(px(440.0))
+            .w(px(460.0))
             .max_w(relative(1.0))
             .max_h(px(max_h))
             .overflow_y_scroll()
-            .rounded_md()
-            .bg(gpui::black().opacity(0.86))
-            .p_4()
+            .rounded(px(shapes.extra_large))
+            .bg(rgb(palette::surface_container_high()))
+            .shadow_lg()
+            .p_6()
             .flex()
             .flex_col()
             .gap_1()
@@ -109,13 +117,15 @@ impl AppRoot {
             .track_scroll(&self.settings_scroll)
             .child(
                 div()
-                    .text_size(px(18.0))
-                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_size(px(fonts.title_large))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(palette::on_surface()))
                     .child("Settings"),
             )
             .child(
                 div()
-                    .text_size(px(10.0))
+                    .pb_2()
+                    .text_size(px(fonts.label_medium))
                     .text_color(rgb(palette::on_surface_variant()))
                     .child("j/k move · Enter change · Esc close"),
             );
@@ -126,7 +136,7 @@ impl AppRoot {
                 if let Some(category) = category {
                     panel = panel.child(settings_category_heading(
                         category,
-                        self.visuals.fonts.settings_category,
+                        fonts.settings_category,
                     ));
                 }
                 previous_category = category;
@@ -136,14 +146,18 @@ impl AppRoot {
                 div()
                     .id(("settings-row", index))
                     .w_full()
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
+                    .px_3()
+                    .py_2()
+                    .rounded(px(shapes.medium))
                     .cursor_pointer()
                     .flex()
+                    .items_center()
                     .justify_between()
                     .when(selected, |row| {
-                        row.bg(rgb(palette::surface_container_high()))
+                        row.bg(rgb(palette::secondary_container()))
+                    })
+                    .when(!selected, |row| {
+                        row.hover(|style| style.bg(rgb(palette::surface_container_highest())))
                     })
                     // Mouse parity with the keyboard: a click selects the row
                     // and applies it (same handler as Enter).
@@ -153,9 +167,9 @@ impl AppRoot {
                     }))
                     .child(
                         div()
-                            .text_size(px(13.0))
+                            .text_size(px(fonts.body_medium))
                             .text_color(rgb(if selected {
-                                palette::primary()
+                                palette::on_secondary_container()
                             } else {
                                 palette::on_surface()
                             }))
@@ -163,8 +177,12 @@ impl AppRoot {
                     )
                     .child(
                         div()
-                            .text_size(px(12.0))
-                            .text_color(rgb(palette::on_surface_variant()))
+                            .text_size(px(fonts.label_medium))
+                            .text_color(rgb(if selected {
+                                palette::on_secondary_container()
+                            } else {
+                                palette::on_surface_variant()
+                            }))
                             .child(value.clone()),
                     ),
             );
@@ -178,7 +196,7 @@ impl AppRoot {
                 .flex()
                 .items_center()
                 .justify_center()
-                .bg(gpui::black().opacity(0.35))
+                .bg(palette::scrim_alpha(0.35))
                 // A modal scrim: a click outside the panel dismisses, and the
                 // wheel never reaches the surface beneath.
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -278,19 +296,21 @@ impl AppRoot {
             };
             let left = cx - size * 0.5;
             let top = cy - size * 0.5;
+            let tile_radius = if aimed {
+                self.visuals.shapes.large
+            } else {
+                self.visuals.shapes.medium
+            };
             let mut tile = div()
                 .absolute()
                 .left(px(left))
                 .top(px(top))
                 .w(px(size))
                 .h(px(size))
-                .rounded_md()
-                .border_1()
-                .border_color(rgb(if aimed {
-                    palette::primary()
-                } else {
-                    palette::outline_variant()
-                }))
+                .rounded(px(tile_radius))
+                .when(aimed, |this| {
+                    this.border_1().border_color(rgb(palette::primary()))
+                })
                 .bg(rgb(bg))
                 .opacity(opacity)
                 .flex()
@@ -349,8 +369,8 @@ impl AppRoot {
             window,
             TextBoxStyle {
                 placeholder: "Search this surface",
-                text_size: bar_h * 0.18,
-                caret_h: bar_h * 0.28,
+                text_size: (bar_h * 0.34).max(13.0),
+                caret_h: (bar_h * 0.44).max(16.0),
                 max_width: width,
                 caret: true,
                 mask: false,
@@ -372,14 +392,14 @@ impl AppRoot {
             }
             _ => String::new(),
         };
-        let bar_h = (self.win_h * 0.07).max(32.0);
+        let bar_h = (self.win_h * 0.07).max(40.0);
         let field_w = (self.win_w * 0.738).max(1.0);
         let denied = self.line_search_denied_opacity();
         div()
             .absolute()
             .inset_0()
             .size_full()
-            .bg(gpui::black().opacity(0.50 * progress))
+            .bg(palette::scrim_alpha(0.50 * progress))
             .child(
                 div()
                     .absolute()
@@ -387,15 +407,15 @@ impl AppRoot {
                     .right_0()
                     .bottom(px(-(1.0 - progress) * bar_h))
                     .h(px(bar_h))
-                    .rounded_md()
-                    .bg(rgb(palette::surface()))
+                    .rounded_t(px(self.visuals.shapes.extra_large))
+                    .bg(rgb(palette::surface_container_high()))
                     .px(px(self.win_w * 0.04))
                     .flex()
                     .items_center()
-                    .gap(px(bar_h * 0.012))
+                    .gap_2()
                     .child(
                         div()
-                            .text_size(px(bar_h * 0.42))
+                            .text_size(px((bar_h * 0.42).max(16.0)))
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(rgb(palette::primary()))
                             .child("/"),
@@ -403,7 +423,7 @@ impl AppRoot {
                     .child(self.line_search_field(window, bar_h, field_w))
                     .child(
                         div()
-                            .text_size(px(bar_h * 0.30))
+                            .text_size(px((bar_h * 0.30).max(12.0)))
                             .text_color(rgb(palette::on_surface_variant()))
                             .child(counter),
                     )
@@ -431,8 +451,8 @@ impl AppRoot {
             window,
             TextBoxStyle {
                 placeholder: "Type a command…",
-                text_size: bar_h * 0.18,
-                caret_h: bar_h * 0.28,
+                text_size: (bar_h * 0.34).max(13.0),
+                caret_h: (bar_h * 0.44).max(16.0),
                 max_width: width,
                 caret: true,
                 mask: false,
@@ -445,9 +465,10 @@ impl AppRoot {
         window: &gpui::Window,
         progress: f32,
     ) -> gpui::Div {
-        let bar_h = (self.win_h * 0.07).max(32.0);
+        let bar_h = (self.win_h * 0.07).max(40.0);
         let field_w = (self.win_w * 0.55).max(1.0);
-        let row_h = (bar_h * 0.44).max(18.0);
+        let row_h = (bar_h * 0.62).max(28.0);
+        let shapes = self.visuals.shapes;
         let suggestions: Vec<_> = self
             .command_line
             .visible_suggestions()
@@ -456,11 +477,12 @@ impl AppRoot {
                 div()
                     .h(px(row_h))
                     .px(px(self.win_w * 0.04))
+                    .rounded(px(shapes.medium))
                     .flex()
                     .items_center()
                     .gap(px(bar_h * 0.12))
                     .bg(if selected {
-                        rgb(palette::primary_container())
+                        rgb(palette::secondary_container())
                     } else {
                         rgb(palette::surface_container())
                     })
@@ -471,9 +493,9 @@ impl AppRoot {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .text_size(px(row_h * 0.44))
+                            .text_size(px((row_h * 0.44).max(13.0)))
                             .text_color(if selected {
-                                rgb(palette::on_primary_container())
+                                rgb(palette::on_secondary_container())
                             } else {
                                 rgb(palette::on_surface())
                             })
@@ -486,9 +508,9 @@ impl AppRoot {
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .text_size(px(row_h * 0.36))
+                            .text_size(px((row_h * 0.38).max(12.0)))
                             .text_color(if selected {
-                                rgb(palette::on_primary_container())
+                                rgb(palette::on_secondary_container())
                             } else {
                                 rgb(palette::on_surface_variant())
                             })
@@ -502,7 +524,7 @@ impl AppRoot {
             .absolute()
             .inset_0()
             .size_full()
-            .bg(gpui::black().opacity(0.50 * progress))
+            .bg(palette::scrim_alpha(0.50 * progress))
             .child(
                 div()
                     .absolute()
@@ -510,6 +532,8 @@ impl AppRoot {
                     .right_0()
                     .bottom(px(bar_h))
                     .h(px(list_h))
+                    .rounded_t(px(shapes.large))
+                    .overflow_hidden()
                     .bg(rgb(palette::surface_container()))
                     .opacity(if progress > 0.0 { progress } else { 0.0 })
                     .flex()
@@ -523,15 +547,17 @@ impl AppRoot {
                     .right_0()
                     .bottom(px(-(1.0 - progress) * bar_h))
                     .h(px(bar_h))
-                    .rounded_md()
-                    .bg(rgb(palette::surface()))
+                    .when(list_h <= 0.0, |this| {
+                        this.rounded_t(px(shapes.extra_large))
+                    })
+                    .bg(rgb(palette::surface_container_high()))
                     .px(px(self.win_w * 0.04))
                     .flex()
                     .items_center()
                     .gap(px(bar_h * 0.08))
                     .child(
                         div()
-                            .text_size(px(bar_h * 0.42))
+                            .text_size(px((bar_h * 0.42).max(16.0)))
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(rgb(palette::primary()))
                             .child(":"),
@@ -539,7 +565,7 @@ impl AppRoot {
                     .child(self.command_line_field(window, bar_h, field_w))
                     .child(
                         div()
-                            .text_size(px(bar_h * 0.28))
+                            .text_size(px((bar_h * 0.28).max(12.0)))
                             .text_color(if self.command_line.denied_text.is_empty() {
                                 rgb(palette::on_surface_variant())
                             } else {
@@ -553,7 +579,7 @@ impl AppRoot {
                     )
                     .child(
                         div()
-                            .text_size(px(bar_h * 0.24))
+                            .text_size(px((bar_h * 0.24).max(11.0)))
                             .text_color(rgb(palette::on_surface_variant()))
                             .child("Tab complete"),
                     )
@@ -580,17 +606,17 @@ impl AppRoot {
             .flex()
             .items_center()
             .justify_center()
-            .bg(gpui::black().opacity(0.62))
+            .bg(palette::scrim_alpha(0.68))
             .child(
                 div()
                     .flex()
                     .gap_1()
                     .children(letters.into_iter().map(|letter| {
-                        let scale = 0.6 + 0.4 * anim::Curve::OutBack.sample(progress);
+                        let scale = 0.6 + 0.4 * anim::Curve::ExpressiveFastSpatial.sample(progress);
                         div()
                             .text_size(px(72.0 * scale))
                             .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(gpui::white())
+                            .text_color(rgb(palette::on_surface()))
                             .opacity(progress)
                             .child(letter)
                     })),
@@ -648,30 +674,31 @@ impl AppRoot {
         retry: Option<(RetryAction, usize)>,
         cx: &Context<Self>,
     ) -> gpui::Div {
+        let shapes = self.visuals.shapes;
+        let fonts = self.visuals.fonts;
         div()
             .relative()
             .top(px(rise))
-            .max_w(px(280.0))
+            .max_w(px(320.0))
             .max_h(px(150.0))
             .px_4()
             .py_3()
-            .rounded_lg()
-            .border_1()
-            .border_color(rgb(palette::outline_variant()))
-            .bg(rgb(palette::surface_container()))
+            .rounded(px(shapes.small))
+            .bg(rgb(palette::inverse_surface()))
+            .shadow_lg()
             .opacity(opacity)
             .flex()
             .items_center()
-            .gap_2()
+            .gap_3()
             .when_some(icon_name, |this, name| {
-                this.child(icon(name, 14.0, palette::on_surface_variant()))
+                this.child(icon(name, 16.0, palette::on_inverse_surface()))
             })
             .child(
                 div()
                     .flex()
                     .flex_1()
-                    .text_size(px(12.0))
-                    .text_color(rgb(palette::on_surface()))
+                    .text_size(px(fonts.label_medium))
+                    .text_color(rgb(palette::on_inverse_surface()))
                     .whitespace_normal()
                     .child(message.to_string()),
             )
@@ -679,12 +706,12 @@ impl AppRoot {
                 this.child(
                     div()
                         .id(("toast-retry", retry_id))
-                        .px_3()
+                        .px_2()
                         .py_1()
-                        .rounded_md()
-                        .bg(rgb(palette::primary_container()))
-                        .text_size(px(11.0))
-                        .text_color(rgb(palette::on_primary_container()))
+                        .rounded_full()
+                        .text_size(px(fonts.label_medium))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(palette::inverse_primary()))
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.retry(retry);
@@ -738,8 +765,10 @@ impl AppRoot {
         // Bare `relative(0.224)` collapsed to an unusable sliver on narrow
         // windows; clamp the form to a real minimum (and a sensible maximum
         // on very wide ones), then derive the text width from that column.
-        let panel_w = (self.win_w * 0.224).clamp(280.0, 420.0);
-        let field_w = (panel_w - 26.0).max(1.0);
+        let panel_w = (self.win_w * 0.26).clamp(300.0, 420.0);
+        let field_w = (panel_w - 32.0).max(1.0);
+        let shapes = self.visuals.shapes;
+        let fonts = self.visuals.fonts;
         div()
             .size_full()
             .bg(rgb(palette::background()))
@@ -766,122 +795,160 @@ impl AppRoot {
                             .flex_col()
                             .flex_shrink_0()
                             .w(px(panel_w))
-                            .min_w(px(240.0))
-                            .gap_3()
+                            .min_w(px(260.0))
+                            .gap_4()
                             .child(
                                 div()
-                                    .text_size(px(26.0))
+                                    .text_size(px(fonts.headline))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(rgb(palette::primary()))
                                     .text_center()
                                     .child("MUSIKA"),
                             )
                             .child(
-                                div().flex().flex_row().gap_2().w_full().children(
-                                    [
-                                        (LoginAuth::Password, "Password"),
-                                        (LoginAuth::ApiKey, "API key"),
-                                    ]
-                                    .into_iter()
-                                    .map(|(mode, label)| {
-                                        let active = auth == mode;
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .gap_1()
+                                    .p_1()
+                                    .w_full()
+                                    .rounded_full()
+                                    .bg(rgb(palette::surface_container_high()))
+                                    .children(
+                                        [
+                                            (LoginAuth::Password, "Password"),
+                                            (LoginAuth::ApiKey, "API key"),
+                                        ]
+                                        .into_iter()
+                                        .map(|(mode, label)| {
+                                            let active = auth == mode;
+                                            div()
+                                                .id((
+                                                    "login-auth",
+                                                    if mode == LoginAuth::ApiKey {
+                                                        1usize
+                                                    } else {
+                                                        0usize
+                                                    },
+                                                ))
+                                                .flex_1()
+                                                .h(px(36.0))
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .rounded_full()
+                                                .when(active, |this| {
+                                                    this.bg(rgb(palette::secondary_container()))
+                                                        .text_color(rgb(
+                                                            palette::on_secondary_container(),
+                                                        ))
+                                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                })
+                                                .when(!active, |this| {
+                                                    this.text_color(rgb(
+                                                        palette::on_surface_variant(),
+                                                    ))
+                                                    .hover(|style| {
+                                                        style.bg(rgb(
+                                                            palette::surface_container_highest(),
+                                                        ))
+                                                    })
+                                                })
+                                                .text_size(px(fonts.label_medium))
+                                                .cursor_pointer()
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    this.set_login_auth(mode);
+                                                    cx.notify();
+                                                }))
+                                                .child(label)
+                                        }),
+                                    ),
+                            )
+                            .children(fields.into_iter().map(|(label, input, index, mask)| {
+                                let active = login.field == index;
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_1()
+                                    .child(
                                         div()
-                                            .id((
-                                                "login-auth",
-                                                if mode == LoginAuth::ApiKey {
-                                                    1usize
-                                                } else {
-                                                    0usize
-                                                },
-                                            ))
-                                            .flex_1()
-                                            .h(px(34.0))
+                                            .px_1()
+                                            .text_size(px(fonts.label_medium))
+                                            .font_weight(gpui::FontWeight::MEDIUM)
+                                            .text_color(rgb(if active {
+                                                palette::primary()
+                                            } else {
+                                                palette::on_surface_variant()
+                                            }))
+                                            .child(label),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(("login-field", index))
+                                            .h(px(48.0))
+                                            .px_4()
                                             .flex()
                                             .items_center()
-                                            .justify_center()
-                                            .rounded_md()
+                                            .min_w_0()
+                                            .overflow_hidden()
+                                            .rounded(px(shapes.medium))
                                             .border_1()
                                             .border_color(rgb(if active {
                                                 palette::primary()
                                             } else {
                                                 palette::outline_variant()
                                             }))
-                                            .bg(rgb(if active {
-                                                palette::primary_container()
-                                            } else {
-                                                palette::surface_container_highest()
-                                            }))
-                                            .text_color(rgb(if active {
-                                                palette::on_primary_container()
-                                            } else {
-                                                palette::on_surface_variant()
-                                            }))
-                                            .text_size(px(12.0))
+                                            .bg(rgb(palette::surface_container_highest()))
+                                            // Mouse parity: a click moves the focused
+                                            // field (Tab still walks them; the caret
+                                            // stays at the field's text end).
                                             .cursor_pointer()
                                             .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.set_login_auth(mode);
+                                                let Some(login) = this.login.as_mut() else {
+                                                    return;
+                                                };
+                                                login.field = index;
                                                 cx.notify();
                                             }))
-                                            .child(label)
-                                    }),
-                                ),
-                            )
-                            .children(fields.into_iter().map(|(label, input, index, mask)| {
-                                let active = login.field == index;
-                                div()
-                                    .id(("login-field", index))
-                                    .h(px(52.0))
-                                    .px_3()
-                                    .flex()
-                                    .items_center()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(rgb(if active {
-                                        palette::primary()
-                                    } else {
-                                        palette::outline_variant()
-                                    }))
-                                    .bg(rgb(palette::surface_container_highest()))
-                                    // Mouse parity: a click moves the focused
-                                    // field (Tab still walks them; the caret
-                                    // stays at the field's text end).
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        let Some(login) = this.login.as_mut() else {
-                                            return;
-                                        };
-                                        login.field = index;
-                                        cx.notify();
-                                    }))
-                                    .child(input.render(
-                                        window,
-                                        TextBoxStyle {
-                                            placeholder: label,
-                                            text_size: 14.0,
-                                            caret_h: 20.0,
-                                            max_width: field_w,
-                                            caret: active,
-                                            mask,
-                                        },
-                                    ))
+                                            .child(input.render(
+                                                window,
+                                                TextBoxStyle {
+                                                    placeholder: label,
+                                                    text_size: fonts.body_medium,
+                                                    caret_h: 20.0,
+                                                    max_width: field_w,
+                                                    caret: active,
+                                                    mask,
+                                                },
+                                            )),
+                                    )
                             }))
                             .child(
                                 div()
                                     .id("login-submit")
-                                    .h(px(52.0))
+                                    .h(px(48.0))
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .rounded_md()
-                                    .bg(rgb(palette::primary_container()))
-                                    .text_size(px(14.0))
-                                    .text_color(rgb(palette::on_primary_container()))
+                                    .gap_2()
+                                    .rounded_full()
+                                    .bg(rgb(palette::primary()))
+                                    .text_size(px(fonts.body_medium))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(palette::on_primary()))
                                     .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.login_submit(cx);
                                     }))
+                                    .when(login.busy, |this| {
+                                        this.child(spinning_icon(
+                                            "login-busy-spin",
+                                            0,
+                                            "loading-loop.svg",
+                                            16.0,
+                                            palette::on_primary(),
+                                        ))
+                                    })
                                     .child(if login.busy {
                                         "Working…"
                                     } else if login.mode == LoginMode::AddAccount {
@@ -892,20 +959,18 @@ impl AppRoot {
                             )
                             .child(
                                 div()
-                                    .min_h(px(52.0))
+                                    .min_h(px(44.0))
                                     .w_full()
-                                    .px_2()
+                                    .px_3()
                                     .py_2()
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .rounded_md()
+                                    .rounded(px(shapes.medium))
                                     .when(login.error.is_some(), |this| {
-                                        this.border_1()
-                                            .border_color(rgb(palette::error()))
-                                            .bg(rgb(palette::error_container()))
+                                        this.bg(rgb(palette::error_container()))
                                     })
-                                    .text_size(px(11.0))
+                                    .text_size(px(fonts.label_medium))
                                     .text_color(rgb(if login.error.is_some() {
                                         palette::on_error_container()
                                     } else {
@@ -924,22 +989,11 @@ impl AppRoot {
 fn settings_category_heading(category: SettingsCategory, font_size: f32) -> gpui::Div {
     div()
         .w_full()
-        .pt(px(8.0))
-        .pb(px(2.0))
-        .flex()
-        .items_center()
-        .gap_2()
-        .child(
-            div()
-                .text_size(px(font_size))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(rgb(palette::on_surface_variant()))
-                .child(category.label().to_uppercase()),
-        )
-        .child(
-            div()
-                .flex_1()
-                .h(px(1.0))
-                .bg(rgb(palette::outline_variant())),
-        )
+        .pt(px(12.0))
+        .pb(px(4.0))
+        .px_3()
+        .text_size(px(font_size))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(rgb(palette::primary()))
+        .child(category.label())
 }

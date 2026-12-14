@@ -405,17 +405,14 @@ impl BoundedImageCache {
         cx: &mut App,
     ) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
         let key = hash(resource);
-        let local = cappable_path(resource).is_some();
+        let local = is_cappable(resource);
         let edge = if local {
-            let requested = display_edge.unwrap_or_else(decode_max_edge);
+            let max_edge = decode_max_edge();
+            let requested = display_edge.unwrap_or(max_edge);
             // Decode edges are quantized so one decoded texture serves a
             // range of window sizes (hero -> fullscreen) instead of forcing a
             // new full decode for every pixel change.
-            quantize_edge(
-                requested
-                    .min(decode_max_edge())
-                    .max(DISPLAY_DECODE_MIN_EDGE),
-            )
+            quantize_edge(requested.min(max_edge).max(DISPLAY_DECODE_MIN_EDGE))
         } else {
             0
         };
@@ -442,9 +439,6 @@ impl BoundedImageCache {
                     EntryItem::Loading(_) => None,
                     EntryItem::Loaded(result) => Some(result.clone()),
                 };
-                if let Some(Ok(image)) = loaded.as_ref() {
-                    _ = self.lru.record(key, image_bytes(image));
-                }
                 self.touch(key);
                 return loaded;
             }
@@ -723,22 +717,40 @@ fn record_load(loads: &Mutex<LoadWindow>, started: Instant) {
         .push(micros);
 }
 
-/// Local files that decode through [`decode_capped_file`]. Animated cover
-/// formats (GIF) and SVG-backed assets keep gpui's loader.
+/// Whether `resource` is a local image eligible for [`decode_capped_file`].
+/// Animated cover formats (GIF) and SVG-backed assets keep gpui's loader.
+fn is_cappable(resource: &Resource) -> bool {
+    let Resource::Path(path) = resource else {
+        return false;
+    };
+    let Some(extension) = path.extension().and_then(|ext| ext.to_str()) else {
+        return false;
+    };
+    extension.eq_ignore_ascii_case("jpg")
+        || extension.eq_ignore_ascii_case("jpeg")
+        || extension.eq_ignore_ascii_case("png")
+        || extension.eq_ignore_ascii_case("webp")
+        || extension.eq_ignore_ascii_case("bmp")
+        || extension.eq_ignore_ascii_case("tif")
+        || extension.eq_ignore_ascii_case("tiff")
+}
+
+/// Local files that decode through [`decode_capped_file`].
 fn cappable_path(resource: &Resource) -> Option<Arc<std::path::Path>> {
+    if !is_cappable(resource) {
+        return None;
+    }
     let Resource::Path(path) = resource else {
         return None;
     };
-    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
-    matches!(
-        extension.as_str(),
-        "jpg" | "jpeg" | "png" | "webp" | "bmp" | "tif" | "tiff"
-    )
-    .then(|| Arc::clone(path))
+    Some(Arc::clone(path))
 }
 
 fn decode_max_edge() -> u32 {
-    decode_edge_from(std::env::var("MUSIKA_COVER_MAX_EDGE").ok().as_deref())
+    static MAX_EDGE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *MAX_EDGE.get_or_init(|| {
+        decode_edge_from(std::env::var("MUSIKA_COVER_MAX_EDGE").ok().as_deref())
+    })
 }
 
 /// Parses the decode-cap override, defaulting and clamping so a typo can

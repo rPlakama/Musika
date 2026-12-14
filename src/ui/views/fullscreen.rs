@@ -140,9 +140,9 @@ impl AppRoot {
         window: &Window,
         cx: &Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let track = self.player.current().cloned();
+        let track = self.player.current();
         let has_track = track.is_some();
-        let (title, artist, cover) = match &track {
+        let (title, artist, cover) = match track {
             // Identity-cached full source: a same-album track change reuses
             // the exact same cover (no re-resolve, no reload, no refade).
             Some(track) => (

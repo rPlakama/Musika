@@ -252,14 +252,13 @@ impl AppRoot {
                 // follow still waiting for its post-prepaint frame.
                 this.pending_fold_follow = None;
             }))
-            .child(
+            .child({
+                let line_query: gpui::SharedString = self.line_search.query().to_string().into();
                 list(
                     scroll,
                     cx.processor(move |this, display_index: usize, _window, cx| {
                         let row_h = this.page_scroll_modal.row_h;
                         let fonts = this.visuals.fonts;
-                        let line_query: gpui::SharedString =
-                            this.line_search.query().to_string().into();
                         let Some(page) = this.page.as_ref() else {
                             return div().into_any_element();
                         };
@@ -431,8 +430,8 @@ impl AppRoot {
                 .pt(px(list_pad))
                 .pb(px(list_pad))
                 .h_full()
-                .w_full(),
-            )
+                .w_full()
+            })
             .children(ellipsis);
 
         let Some(page) = self.page.as_ref() else {

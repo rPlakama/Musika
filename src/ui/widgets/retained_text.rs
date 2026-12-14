@@ -6,6 +6,8 @@
 //! selection, highlight or palette changes. Painting reuses those lines at
 //! the row's current origin.
 
+use std::sync::Arc;
+
 use gpui::{
     App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, LayoutId, Pixels,
     ShapedLine, SharedString, Style, TextAlign, TextRun, Window, point, px, rgb, size,
@@ -403,7 +405,7 @@ impl IntoElement for RetainedText {
 
 impl Element for RetainedText {
     type RequestLayoutState = ();
-    type PrepaintState = CachedText;
+    type PrepaintState = Arc<CachedText>;
 
     fn id(&self) -> Option<ElementId> {
         Some(ElementId::named_usize(self.id_name, self.index))
@@ -438,14 +440,14 @@ impl Element for RetainedText {
         let width = bounds.size.width.max(px(1.0));
         let key = self.key(width);
         let Some(global_id) = id else {
-            return self.shape(width, window);
+            return Arc::new(self.shape(width, window));
         };
-        window.with_element_state::<CachedText, _>(global_id, |cached, window| {
-            let next = match cached.as_ref() {
-                Some(cached) if cached.key == key => cached.clone(),
-                _ => self.shape(width, window),
+        window.with_element_state::<Arc<CachedText>, _>(global_id, |cached, window| {
+            let next = match cached {
+                Some(cached) if cached.key == key => cached,
+                _ => Arc::new(self.shape(width, window)),
             };
-            (next.clone(), next)
+            (Arc::clone(&next), next)
         })
     }
 

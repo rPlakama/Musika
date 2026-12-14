@@ -185,14 +185,14 @@ impl AppRoot {
                         // fold follow still waiting for its post-prepaint frame.
                         this.pending_fold_follow = None;
                     }))
-                    .child(
+                    .child({
+                        let line_query: gpui::SharedString =
+                            self.line_search.query().to_string().into();
                         list(
                             scroll,
                             cx.processor(move |this, display_index: usize, window, cx| {
                                 let row_h = this.library_scroll.row_h;
                                 let fonts = this.visuals.fonts;
-                                let line_query: gpui::SharedString =
-                                    this.line_search.query().to_string().into();
                                 let Some(display_slot) = this.view.display_slot(display_index)
                                 else {
                                     return div().into_any_element();
@@ -386,8 +386,8 @@ impl AppRoot {
                         .pt(px(8.0))
                         .pb(px(8.0))
                         .h_full()
-                        .w_full(),
-                    )
+                        .w_full()
+                    })
                     .children(ellipsis),
             )
     }

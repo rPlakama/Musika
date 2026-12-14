@@ -166,6 +166,22 @@ pub(crate) fn line_width(window: &Window, text: &str, size: f32, weight: f32) ->
     if text.is_empty() {
         return 0.0;
     }
+    const MAX_ENTRIES: usize = 64;
+    let size_bits = size.to_bits();
+    let weight_bits = weight.to_bits();
+    thread_local! {
+        static WIDTH_CACHE: std::cell::RefCell<Vec<(String, u32, u32, f32)>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+    if let Some(cached) = WIDTH_CACHE.with(|cache| {
+        cache
+            .borrow()
+            .iter()
+            .find(|(k, s, w, _)| *s == size_bits && *w == weight_bits && k.as_str() == text)
+            .map(|(_, _, _, width)| *width)
+    }) {
+        return cached;
+    }
     let mut font = gpui::font("Overused Grotesk Roman");
     font.weight = gpui::FontWeight(weight);
     let color = gpui::rgb(0).into();
@@ -181,7 +197,15 @@ pub(crate) fn line_width(window: &Window, text: &str, size: f32, weight: f32) ->
     let line = window
         .text_system()
         .shape_line(shaped_text, px(size), &[run], None);
-    f32::from(line.width)
+    let width = f32::from(line.width);
+    WIDTH_CACHE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        if cache.len() >= MAX_ENTRIES {
+            cache.clear();
+        }
+        cache.push((text.to_owned(), size_bits, weight_bits, width));
+    });
+    width
 }
 
 impl MarqueeText {

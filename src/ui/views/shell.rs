@@ -868,18 +868,16 @@ impl AppRoot {
     /// immutable view borrows. Same-album track changes reuse both the thumb
     /// and the full-resolution source; neither surface reloads or refades.
     pub(in crate::ui) fn refresh_current_cover(&mut self) {
-        let Some(track) = self.player.current().cloned() else {
+        let Some(track) = self.player.current() else {
             self.current_cover.clear();
             return;
         };
-        let key = current_cover_key(&track);
-        let url = track.cover_url.clone();
-        let remote = track.cover_remote.clone();
+        let key = current_cover_key(track);
         self.current_cover.resolve(
             key,
             &track.cover_art,
-            || cover_source_with_remote(&url, &remote),
-            || full_cover_source_with_remote(&url, &remote),
+            || cover_source_with_remote(&track.cover_url, &track.cover_remote),
+            || full_cover_source_with_remote(&track.cover_url, &track.cover_remote),
         );
     }
 
@@ -937,19 +935,9 @@ impl AppRoot {
         radius: f32,
         fade_id: Option<gpui::SharedString>,
     ) -> gpui::AnyElement {
-        let image = CoverImage::new(
-            id_name,
-            index,
-            source.map(std::sync::Arc::new),
-            self.image_cache.clone(),
-            width,
-            height,
-            1.0,
-            fit,
-            radius,
-        )
-        .with_preview(preview.map(std::sync::Arc::new))
-        .retained();
+        let image = self.cover_view(
+            id_name, index, source, preview, width, height, 1.0, fit, radius,
+        );
         match fade_id {
             Some(id) => div()
                 .child(image)
@@ -959,12 +947,12 @@ impl AppRoot {
                     |this, delta| this.opacity(delta),
                 )
                 .into_any_element(),
-            None => image.into_any_element(),
+            None => image,
         }
     }
 
     pub(in crate::ui) fn player_bar(&self, window: &Window) -> impl IntoElement {
-        let track = self.player.current().cloned();
+        let track = self.player.current();
         let state = self.player.state();
         let position = self.player.position_now();
         let duration = self.player.duration();
@@ -977,7 +965,7 @@ impl AppRoot {
         };
         let cover = self.current_cover.thumb();
         let cover_fade = self.current_cover.fade_id("player", cover.as_ref());
-        let (title, artist) = match &track {
+        let (title, artist) = match track {
             Some(track) => (track.title.clone(), track.artist.clone()),
             None => ("Nothing playing".to_string(), String::new()),
         };

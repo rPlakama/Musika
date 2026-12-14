@@ -134,11 +134,13 @@ impl AppRoot {
                                     // fold follow still waiting for its post-prepaint frame.
                                     this.pending_fold_follow = None;
                                 }))
-                                .child(
+                                .child({
+                                    let line_query: gpui::SharedString =
+                                        self.line_search.query().to_string().into();
                                     list(
                                         scroll,
                                         cx.processor(move |this, display_index: usize, _window, cx| {
-                                        let queue = this.player.queue_snapshot();
+                                        let queue = this.player.queue();
                                         let row_h = this.queue_scroll_modal.row_h;
                                         let row_geometry = row_box(SectionSurface::Queue, row_h);
                                         let fonts = this.visuals.fonts;
@@ -349,12 +351,9 @@ impl AppRoot {
                                                         .child(RetainedText::new(
                                                             "retained-text-queue",
                                                             index,
-                                                            title.clone().into(),
-                                                            artist.clone().into(),
-                                                            this.line_search
-                                                                .query()
-                                                                .to_string()
-                                                                .into(),
+                                                            title.into(),
+                                                            artist.into(),
+                                                            line_query.clone(),
                                                             this.line_search_current(
                                                                 LineSurface::Queue,
                                                                 index,
@@ -389,8 +388,8 @@ impl AppRoot {
                                 .pt(px(8.0))
                                 .pb(px(8.0))
                                 .h_full()
-                                .w_full(),
-                                )
+                                .w_full()
+                                })
                                 .children(ellipsis)
                                 .into_any_element()
                         },

@@ -64,7 +64,7 @@ impl AppRoot {
         let field = div()
             .h(px(height))
             .w_full()
-            .rounded_full()
+            .rounded(px(self.visuals.shapes.small))
             .when(denied > 0.0 || search.typing, |this| {
                 this.border_1().border_color(rgb(if denied > 0.0 {
                     palette::error()
@@ -308,13 +308,17 @@ impl AppRoot {
                 let count = search.scope_count(scope);
                 div()
                     .id(("search-scope", scope))
-                    .h(px(32.0))
-                    .px_3()
-                    .rounded_full()
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(30.0))
+                    .px_2()
+                    .rounded(px(shapes.small))
+                    .overflow_hidden()
                     .cursor_pointer()
                     .flex()
                     .items_center()
-                    .text_size(px(fonts.label_medium))
+                    .justify_center()
+                    .text_size(px(fonts.label_small))
                     .when(active, |this| {
                         this.font_weight(gpui::FontWeight::MEDIUM)
                             .bg(rgb(palette::secondary_container()))
@@ -336,7 +340,14 @@ impl AppRoot {
                         this.follow_search(false);
                         cx.notify();
                     }))
-                    .child(format!("{} {count}", search_scope_label(scope)))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(format!("{} {count}", search_scope_label(scope))),
+                    )
             })
             .collect::<Vec<_>>();
 
@@ -361,10 +372,10 @@ impl AppRoot {
                     .top(px(self.win_h * 0.14))
                     .w(px(panel_w))
                     .h(px(panel_h))
-                    .rounded(px(shapes.extra_large))
+                    .rounded(px(shapes.medium))
                     .bg(rgb(palette::surface_container_high()))
                     .shadow_lg()
-                    .p_5()
+                    .p_4()
                     .flex()
                     .flex_col()
                     .gap_3()
@@ -374,15 +385,16 @@ impl AppRoot {
                         search,
                         field_h,
                         denied,
-                        (panel_w - 84.0 - field_h * 0.40).max(1.0),
+                        (panel_w - 76.0 - field_h * 0.40).max(1.0),
                     ))
                     .child(
                         div()
-                            .h(px(32.0))
+                            .w_full()
+                            .min_w_0()
+                            .h(px(30.0))
                             .flex()
                             .items_center()
-                            .justify_center()
-                            .gap_2()
+                            .gap(px(6.0))
                             .children(scopes),
                     )
                     .when(query_empty, |this| {

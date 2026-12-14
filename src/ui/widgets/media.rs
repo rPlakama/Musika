@@ -12,65 +12,16 @@ pub(crate) fn transport_controls_width(unit: f32, play: f32, spacing: f32) -> f3
         + 2.0 * spacing
 }
 
-/// Transport button corner radius: subtle 4% rounding.
-pub(crate) fn play_button_radius(_playing: bool, box_size: f32) -> f32 {
-    box_size * 0.04
-}
-
-fn transport_step_button(
-    icon_name: &str,
-    base: f32,
-    scale: f32,
-) -> gpui::AnyElement {
+fn transport_button(icon_name: &str, base: f32, scale: f32) -> gpui::AnyElement {
     let box_size = base * TRANSPORT_BUTTON_BOX_SCALE;
-    let icon_size = base * 0.72 * scale;
+    let icon_size = base * scale;
     div()
         .flex_none()
         .size(px(box_size))
-        .rounded(px(play_button_radius(false, box_size)))
-        .bg(rgb(palette::surface_container_high()))
         .flex()
         .items_center()
         .justify_center()
-        .child(
-            div()
-                .flex_none()
-                .size(px(icon_size))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icon(icon_name, icon_size, palette::on_surface())),
-        )
-        .into_any_element()
-}
-
-fn transport_play_button(
-    icon_name: &str,
-    base: f32,
-    playing: bool,
-    scale: f32,
-) -> gpui::AnyElement {
-    let box_size = base * TRANSPORT_BUTTON_BOX_SCALE;
-    let icon_size = base * 0.66 * scale;
-    // The play triangle's optical centre sits slightly right of its viewBox centre.
-    let optical_pl = if playing { 0.0 } else { icon_size * 0.08 };
-    div()
-        .flex_none()
-        .size(px(box_size))
-        .rounded(px(play_button_radius(playing, box_size)))
-        .bg(rgb(palette::primary()))
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(
-            div()
-                .flex_none()
-                .pl(px(optical_pl))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icon(icon_name, icon_size, palette::on_primary())),
-        )
+        .child(icon(icon_name, icon_size, palette::on_surface()))
         .into_any_element()
 }
 
@@ -81,29 +32,19 @@ fn transport_loading_button(
     degrees: f32,
 ) -> gpui::AnyElement {
     let box_size = base * TRANSPORT_BUTTON_BOX_SCALE;
-    let icon_size = base * 0.66 * scale;
+    let icon_size = base * scale;
     div()
         .flex_none()
         .size(px(box_size))
-        .rounded(px(play_button_radius(false, box_size)))
-        .bg(rgb(palette::primary_container()))
         .flex()
         .items_center()
         .justify_center()
-        .child(
-            div()
-                .flex_none()
-                .size(px(icon_size))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(icon_rotated(
-                    icon_name,
-                    icon_size,
-                    palette::on_primary_container(),
-                    degrees,
-                )),
-        )
+        .child(icon_rotated(
+            icon_name,
+            icon_size,
+            palette::on_surface(),
+            degrees,
+        ))
         .into_any_element()
 }
 
@@ -611,7 +552,7 @@ pub(crate) fn transport_controls(
         .flex_none()
         .items_center()
         .gap(px(spacing))
-        .child(transport_step_button(
+        .child(transport_button(
             crate::assets::ICON_PREVIOUS,
             unit,
             scales[0],
@@ -620,18 +561,17 @@ pub(crate) fn transport_controls(
             transport_loading_button("loading-loop.svg", play, scales[1], loading_angle)
         } else {
             let playing = state == crate::player::State::Playing;
-            transport_play_button(
+            transport_button(
                 if playing {
                     crate::assets::ICON_PAUSE
                 } else {
                     crate::assets::ICON_PLAY
                 },
                 play,
-                playing,
                 scales[1],
             )
         })
-        .child(transport_step_button(
+        .child(transport_button(
             crate::assets::ICON_NEXT,
             unit,
             scales[2],
@@ -753,12 +693,5 @@ mod tests {
         assert_eq!(volume_fill_color(false), palette::primary());
         assert_eq!(volume_fill_color(true), palette::outline());
         assert_ne!(volume_fill_color(true), volume_fill_color(false));
-    }
-
-    #[test]
-    fn play_button_uses_four_percent_corner_radius() {
-        let box_size = 50.0;
-        assert!((play_button_radius(false, box_size) - 2.0).abs() < 1e-6);
-        assert!((play_button_radius(true, box_size) - 2.0).abs() < 1e-6);
     }
 }

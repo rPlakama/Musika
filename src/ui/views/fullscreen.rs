@@ -7,7 +7,7 @@ use super::super::*;
 const PLAYER_ROW_GAP: f32 = 8.0;
 /// Room between the metadata text and its focus hairline.
 const UNDERLINE_GAP: f32 = 6.0;
-const COVER_RADIUS: f32 = 4.0;
+const COVER_RADIUS: f32 = 20.0;
 
 impl AppRoot {
     pub(in crate::ui) fn lyric_line_elements(
@@ -86,7 +86,9 @@ impl AppRoot {
             .flex()
             .items_center()
             .justify_center()
-            .bg(gpui::black().opacity(self.visuals.motion.lyrics_scrim * progress))
+            .bg(palette::scrim_alpha(
+                self.visuals.motion.lyrics_scrim * progress,
+            ))
             .opacity(progress.clamp(0.0, 1.0))
             .on_scroll_wheel(cx.listener(Self::on_lyrics_wheel))
             // The keybind insight is chrome: it must stay put while the lyric
@@ -94,17 +96,24 @@ impl AppRoot {
             .child(
                 div()
                     .absolute()
-                    .top(px(12.0))
+                    .top(px(14.0))
                     .left_0()
                     .w_full()
                     .flex()
                     .justify_center()
-                    .text_size(px(10.0))
-                    .text_color(rgb(palette::on_surface_variant()))
-                    .child(format!(
-                        "Lyrics · {} · j/k scroll · ? closes",
-                        lyrics.source
-                    )),
+                    .child(
+                        div()
+                            .px_3()
+                            .py_1()
+                            .rounded_full()
+                            .bg(rgb(palette::surface_container_high()))
+                            .text_size(px(self.visuals.fonts.label_medium))
+                            .text_color(rgb(palette::on_surface_variant()))
+                            .child(format!(
+                                "Lyrics · {} · j/k scroll · ? closes",
+                                lyrics.source
+                            )),
+                    ),
             )
             .child(
                 div()
@@ -156,7 +165,7 @@ impl AppRoot {
         let repeat_visible = self.repeat != crate::player::Repeat::Off;
         let repeat_text = repeat_label(self.repeat);
         let repeat_width = if repeat_visible {
-            line_width(window, repeat_text, 12.0, 400.0) + PLAYER_ROW_GAP
+            line_width(window, repeat_text, 12.0, 500.0) + 16.0 + PLAYER_ROW_GAP
         } else {
             0.0
         };
@@ -262,19 +271,19 @@ impl AppRoot {
                 .child(
                     div()
                         .flex_none()
-                        .text_size(px(10.0))
+                        .text_size(px(self.visuals.fonts.label_medium))
                         .text_color(rgb(palette::on_surface_variant()))
                         .child(format_time(position)),
                 )
                 .child(
-                    progress_bar(progress_ratio, self.seek_preview(), 4.0, true)
+                    progress_bar(progress_ratio, self.seek_preview(), 6.0, true)
                         .flex_1()
                         .min_w(px(80.0)),
                 )
                 .child(
                     div()
                         .flex_none()
-                        .text_size(px(10.0))
+                        .text_size(px(self.visuals.fonts.label_medium))
                         .text_color(rgb(palette::on_surface_variant()))
                         .child(format_time(duration)),
                 )
@@ -470,14 +479,19 @@ impl AppRoot {
                                                 )
                                             })
                                             .when(repeat_visible, |this| {
-                                                // Repeat insight: the same
-                                                // "one"/"all" label the bottom
-                                                // player bar uses.
+                                                // Repeat pill: matches the bottom player bar.
                                                 this.child(
                                                     div()
                                                         .flex_none()
+                                                        .px_2()
+                                                        .py(px(1.0))
+                                                        .rounded_full()
+                                                        .bg(rgb(palette::secondary_container()))
                                                         .text_size(px(12.0))
-                                                        .text_color(rgb(palette::primary()))
+                                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                                        .text_color(rgb(
+                                                            palette::on_secondary_container(),
+                                                        ))
                                                         .child(repeat_text),
                                                 )
                                             }),
@@ -526,7 +540,7 @@ impl AppRoot {
                                     div()
                                         .relative()
                                         .pb(px(4.0))
-                                        .text_size(px(10.0))
+                                        .text_size(px(self.visuals.fonts.label_medium))
                                         .text_color(rgb(palette::on_surface_variant()))
                                         .child(lyrics_label)
                                         .when(lyrics_focus, |this| {

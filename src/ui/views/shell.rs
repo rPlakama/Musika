@@ -284,13 +284,15 @@ impl AppRoot {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(m.action_radius))
-            .border_1()
-            .border_color(rgb(if focused {
-                palette::primary()
-            } else {
-                palette::surface_container_low()
-            }))
+            .rounded_full()
+            .when(focused, |this| {
+                this.bg(rgb(palette::secondary_container()))
+                    .border_1()
+                    .border_color(rgb(palette::primary()))
+            })
+            .when(!focused, |this| {
+                this.hover(|style| style.bg(rgb(palette::surface_container_high())))
+            })
             .on_children_prepainted(move |bounds, _, _| {
                 if let Some(first) = bounds.first() {
                     let x = f32::from(first.origin.x) + f32::from(first.size.width) * 0.5;
@@ -762,8 +764,8 @@ impl AppRoot {
         }
     }
 
-    /// One shell for the page and home top bars: they share the height,
-    /// surface, padding and bottom rule.
+    /// One shell for the page and home top bars: tonal surface elevation
+    /// separates the bar cleanly from the canvas without a hairline rule.
     pub(in crate::ui) fn top_bar_shell(&self, content: impl IntoElement) -> impl IntoElement {
         let m = self.top_bar_metrics();
         div()
@@ -774,15 +776,6 @@ impl AppRoot {
             .flex()
             .items_center()
             .child(content)
-            .child(
-                div()
-                    .absolute()
-                    .left_0()
-                    .right_0()
-                    .bottom_0()
-                    .h(px(1.0))
-                    .bg(rgb(palette::outline_variant())),
-            )
     }
 
     pub(in crate::ui) fn top_bar(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -989,20 +982,22 @@ impl AppRoot {
             None => ("Nothing playing".to_string(), String::new()),
         };
         let m = metrics::PlayerBarMetrics::new(self.win_h);
+        let time_size = m.time_size.max(self.visuals.fonts.label_small);
+        let chip_pad_x = 16.0;
         let repeat_visible = self.repeat != crate::player::Repeat::Off;
         let repeat_width = if repeat_visible {
-            line_width(window, repeat_label(self.repeat), m.time_size, 400.0)
+            line_width(window, repeat_label(self.repeat), time_size, 500.0) + chip_pad_x
         } else {
             0.0
         };
         let eq_width = if self.eq_profile.is_some() {
-            line_width(window, "EQ", m.time_size, 700.0)
+            line_width(window, "EQ", time_size, 700.0) + chip_pad_x
         } else {
             0.0
         };
         let current_time = format_time(position);
         let full_time = format!("{current_time} / {}", format_time(duration));
-        let full_time_width = line_width(window, &full_time, m.time_size, 400.0);
+        let full_time_width = line_width(window, &full_time, time_size, 400.0);
         let time_budget = player_bar_time_budget(self.win_w, &m, repeat_width, eq_width);
         let time_label = fit_player_bar_time(current_time, full_time, full_time_width, time_budget);
         div()
@@ -1020,7 +1015,7 @@ impl AppRoot {
                         progress,
                         self.seek_preview(),
                         m.progress_h,
-                        false,
+                        true,
                     )),
             )
             .child(
@@ -1046,7 +1041,7 @@ impl AppRoot {
                                 m.cover_side,
                                 m.cover_side,
                                 gpui::ObjectFit::Contain,
-                                m.cover_radius,
+                                self.visuals.shapes.small,
                                 cover_fade,
                             ))
                             .child(
@@ -1105,7 +1100,7 @@ impl AppRoot {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_size(px(m.time_size))
+                                    .text_size(px(time_size))
                                     .text_color(rgb(palette::on_surface_variant()))
                                     .text_right()
                                     .whitespace_nowrap()
@@ -1115,8 +1110,14 @@ impl AppRoot {
                             .when(repeat_visible, |this| {
                                 this.child(
                                     div()
-                                        .text_size(px(m.time_size))
-                                        .text_color(rgb(palette::primary()))
+                                        .flex_none()
+                                        .px_2()
+                                        .py(px(2.0))
+                                        .rounded_full()
+                                        .bg(rgb(palette::secondary_container()))
+                                        .text_size(px(time_size))
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(rgb(palette::on_secondary_container()))
                                         .child(repeat_label(self.repeat)),
                                 )
                             })
@@ -1127,9 +1128,13 @@ impl AppRoot {
                                 this.child(
                                     div()
                                         .flex_none()
-                                        .text_size(px(m.time_size))
+                                        .px_2()
+                                        .py(px(2.0))
+                                        .rounded_full()
+                                        .bg(rgb(palette::primary_container()))
+                                        .text_size(px(time_size))
                                         .font_weight(gpui::FontWeight::BOLD)
-                                        .text_color(rgb(palette::primary()))
+                                        .text_color(rgb(palette::on_primary_container()))
                                         .child("EQ"),
                                 )
                             })

@@ -329,11 +329,23 @@ impl Render for AppRoot {
                 .top_0()
                 .left_0()
                 .right_0()
-                .px_3()
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .px_4()
                 .py_1()
-                .bg(rgb(palette::surface_container_high()))
-                .text_size(px(11.0))
-                .text_color(rgb(palette::on_surface_variant()))
+                .bg(rgb(palette::tertiary_container()))
+                .text_size(px(self.visuals.fonts.label_medium))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(rgb(palette::on_tertiary_container()))
+                .child(spinning_icon(
+                    "reconnect-spin",
+                    0,
+                    "loading-loop.svg",
+                    13.0,
+                    palette::on_tertiary_container(),
+                ))
                 .child(notice)
                 .into_any_element()
         });
@@ -657,6 +669,7 @@ impl AppRoot {
             .reconnecting
             .clone()
             .unwrap_or_else(|| "Waiting for the core daemon…".to_string());
+        let fonts = self.visuals.fonts;
         div()
             .image_cache(image_cache)
             .track_focus(&self.focus)
@@ -665,17 +678,25 @@ impl AppRoot {
             .flex_col()
             .items_center()
             .justify_center()
-            .gap(px(6.0))
+            .gap_3()
             .bg(rgb(palette::background()))
             .text_color(rgb(palette::on_surface()))
+            .child(spinning_icon(
+                "core-waiting-spin",
+                0,
+                "loading-loop.svg",
+                28.0,
+                palette::primary(),
+            ))
             .child(
                 div()
-                    .text_size(px(18.0))
+                    .text_size(px(fonts.title_large))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .child("Waiting for the core daemon"),
             )
             .child(
                 div()
-                    .text_size(px(12.0))
+                    .text_size(px(fonts.body_medium))
                     .text_color(rgb(palette::on_surface_variant()))
                     .child(detail),
             )

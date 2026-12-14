@@ -12,29 +12,71 @@ pub(crate) fn transport_controls_width(unit: f32, play: f32, spacing: f32) -> f3
         + 2.0 * spacing
 }
 
-fn transport_button(icon_name: &str, base: f32, color: u32, scale: f32) -> gpui::AnyElement {
+/// Material 3 Expressive Play/Pause corner radius: full circle while paused,
+/// rounded squircle while playing so playback state reads from silhouette alone.
+pub(crate) fn play_button_radius(playing: bool, box_size: f32) -> f32 {
+    if playing {
+        (box_size * 0.28).clamp(8.0, 18.0)
+    } else {
+        box_size * 0.5
+    }
+}
+
+fn transport_step_button(
+    icon_name: &str,
+    base: f32,
+    scale: f32,
+) -> gpui::AnyElement {
+    let box_size = base * TRANSPORT_BUTTON_BOX_SCALE;
     div()
-        .size(px(base * TRANSPORT_BUTTON_BOX_SCALE))
+        .size(px(box_size))
+        .rounded_full()
+        .bg(rgb(palette::surface_container_high()))
         .flex()
         .items_center()
         .justify_center()
-        .child(icon(icon_name, base * scale, color))
+        .child(icon(icon_name, base * 0.72 * scale, palette::on_surface()))
+        .into_any_element()
+}
+
+fn transport_play_button(
+    icon_name: &str,
+    base: f32,
+    playing: bool,
+    scale: f32,
+) -> gpui::AnyElement {
+    let box_size = base * TRANSPORT_BUTTON_BOX_SCALE;
+    div()
+        .size(px(box_size))
+        .rounded(px(play_button_radius(playing, box_size)))
+        .bg(rgb(palette::primary()))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(icon(icon_name, base * 0.66 * scale, palette::on_primary()))
         .into_any_element()
 }
 
 fn transport_loading_button(
     icon_name: &str,
     base: f32,
-    color: u32,
     scale: f32,
     degrees: f32,
 ) -> gpui::AnyElement {
+    let box_size = base * TRANSPORT_BUTTON_BOX_SCALE;
     div()
-        .size(px(base * TRANSPORT_BUTTON_BOX_SCALE))
+        .size(px(box_size))
+        .rounded_full()
+        .bg(rgb(palette::primary_container()))
         .flex()
         .items_center()
         .justify_center()
-        .child(icon_rotated(icon_name, base * scale, color, degrees))
+        .child(icon_rotated(
+            icon_name,
+            base * 0.66 * scale,
+            palette::on_primary_container(),
+            degrees,
+        ))
         .into_any_element()
 }
 
@@ -82,7 +124,12 @@ pub(crate) fn loading_placeholder(index: usize, row_h: f32) -> gpui::AnyElement 
         .flex()
         .items_center()
         .px_1()
-        .child(div().size(px(row_h * 0.78)).rounded_sm().bg(rgb(shade)))
+        .child(
+            div()
+                .size(px(row_h * 0.78))
+                .rounded(px(visuals::Shapes::default().small))
+                .bg(rgb(shade)),
+        )
         .child(
             div()
                 .flex()
@@ -94,14 +141,14 @@ pub(crate) fn loading_placeholder(index: usize, row_h: f32) -> gpui::AnyElement 
                     div()
                         .w(relative(0.44))
                         .h(px((row_h * 0.18).max(6.0)))
-                        .rounded_sm()
+                        .rounded_full()
                         .bg(rgb(muted)),
                 )
                 .child(
                     div()
                         .w(relative(0.26))
                         .h(px((row_h * 0.12).max(4.0)))
-                        .rounded_sm()
+                        .rounded_full()
                         .bg(rgb(muted)),
                 ),
         )
@@ -306,9 +353,6 @@ fn cached_icon(
         .clone()
 }
 
-/// Gold used by every favourite mark (list rows, queue rows, fullscreen).
-pub(crate) const FAVORITE_GOLD: u32 = 0xFFD54F;
-
 /// The marks a list row can carry.
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct RowMarks {
@@ -352,8 +396,14 @@ pub(crate) fn row_mark_icons(
     }
     if marks.favorite {
         icons.push(
-            RetainedIcon::new(favorite_id, index, icon_favorite(), 11.0, FAVORITE_GOLD)
-                .into_any_element(),
+            RetainedIcon::new(
+                favorite_id,
+                index,
+                icon_favorite(),
+                12.0,
+                palette::tertiary(),
+            )
+            .into_any_element(),
         );
     }
     icons
@@ -384,7 +434,7 @@ pub(crate) fn collage_art_from_sources(
     let mut mosaic = div()
         .relative()
         .size(px(side))
-        .rounded_sm()
+        .rounded(px(visuals::Shapes::default().large))
         .overflow_hidden()
         .bg(rgb(palette::surface_container_high()));
     if sources.is_empty() {
@@ -540,36 +590,29 @@ pub(crate) fn transport_controls(
         .flex_none()
         .items_center()
         .gap(px(spacing))
-        .child(transport_button(
+        .child(transport_step_button(
             crate::assets::ICON_PREVIOUS,
             unit,
-            palette::on_surface(),
             scales[0],
         ))
         .child(if loading {
-            transport_loading_button(
-                "loading-loop.svg",
-                play,
-                palette::on_surface(),
-                scales[1],
-                loading_angle,
-            )
+            transport_loading_button("loading-loop.svg", play, scales[1], loading_angle)
         } else {
-            transport_button(
-                if state == crate::player::State::Playing {
+            let playing = state == crate::player::State::Playing;
+            transport_play_button(
+                if playing {
                     crate::assets::ICON_PAUSE
                 } else {
                     crate::assets::ICON_PLAY
                 },
                 play,
-                palette::on_surface(),
+                playing,
                 scales[1],
             )
         })
-        .child(transport_button(
+        .child(transport_step_button(
             crate::assets::ICON_NEXT,
             unit,
-            palette::on_surface(),
             scales[2],
         ))
         .into_any_element()
@@ -689,5 +732,15 @@ mod tests {
         assert_eq!(volume_fill_color(false), palette::primary());
         assert_eq!(volume_fill_color(true), palette::outline());
         assert_ne!(volume_fill_color(true), volume_fill_color(false));
+    }
+
+    #[test]
+    fn play_button_morphs_between_circle_when_paused_and_squircle_when_playing() {
+        let box_size = 48.0;
+        let paused = play_button_radius(false, box_size);
+        let playing = play_button_radius(true, box_size);
+        assert_eq!(paused, box_size * 0.5);
+        assert!(playing < paused);
+        assert!((8.0..=18.0).contains(&playing));
     }
 }

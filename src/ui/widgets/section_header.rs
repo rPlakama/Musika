@@ -173,6 +173,7 @@ pub(crate) fn section_header_row(paint: SectionHeaderPaint<'_>) -> Stateful<Div>
         },
         pulse,
     );
+    let shapes = crate::ui::visuals::Shapes::default();
     let content = div()
         .w_full()
         .flex()
@@ -180,7 +181,7 @@ pub(crate) fn section_header_row(paint: SectionHeaderPaint<'_>) -> Stateful<Div>
         .gap_2()
         .child(
             div()
-                .w(px(10.0))
+                .w(px(12.0))
                 .flex_none()
                 .flex()
                 .items_center()
@@ -188,7 +189,7 @@ pub(crate) fn section_header_row(paint: SectionHeaderPaint<'_>) -> Stateful<Div>
                 .when(paint.foldable, |slot| {
                     slot.child(icon_rotated(
                         "down-fill.svg",
-                        10.0,
+                        12.0,
                         chevron_color,
                         fold_chevron_angle(fold_progress),
                     ))
@@ -209,9 +210,9 @@ pub(crate) fn section_header_row(paint: SectionHeaderPaint<'_>) -> Stateful<Div>
             |row, opacity| {
                 row.child(
                     div()
-                        .px(px(6.0))
+                        .px(px(8.0))
                         .py(px(2.0))
-                        .rounded_sm()
+                        .rounded_full()
                         .bg(rgb(palette::surface_container_high()))
                         .text_size(px(paint.fonts.section_count))
                         .text_color(rgb(palette::on_surface_variant()))
@@ -220,7 +221,14 @@ pub(crate) fn section_header_row(paint: SectionHeaderPaint<'_>) -> Stateful<Div>
                 )
             },
         )
-        .child(div().flex_1().h(px(1.0)).bg(rgb(hairline_color)))
+        .child(
+            div()
+                .flex_1()
+                .h(px(1.0))
+                .when(!paint.selected, |line| {
+                    line.bg(rgb(hairline_color)).opacity(0.45)
+                }),
+        )
         .child(
             div()
                 .text_size(px(paint.fonts.section_count))
@@ -238,7 +246,7 @@ pub(crate) fn section_header_row(paint: SectionHeaderPaint<'_>) -> Stateful<Div>
         .px(px(geometry.padding_x))
         .pt(px(geometry.padding_top))
         .pb(px(geometry.padding_bottom))
-        .rounded_sm()
+        .rounded(px(shapes.medium))
         .when(paint.foldable, |row| row.cursor_pointer())
         .when(paint.selected, |row| {
             row.bg(rgb(palette::secondary_container()))

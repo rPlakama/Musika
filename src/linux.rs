@@ -76,8 +76,6 @@ pub(crate) fn monotonic_ns() -> u64 {
 /// through a 1 MiB buffer, duplicating the kernel's readahead.
 #[cfg(target_os = "linux")]
 pub(crate) fn prefetch_file(path: &Path) -> std::io::Result<()> {
-    use std::os::fd::AsRawFd;
-
     let file = std::fs::File::open(path)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() {
@@ -87,15 +85,12 @@ pub(crate) fn prefetch_file(path: &Path) -> std::io::Result<()> {
         ));
     }
     let fd = file.as_raw_fd();
-    // SAFETY: `fd` is open for the duration of both calls; `readahead` and
-    // `posix_fadvise` only inspect the open file description and report
-    // unsupported advice through their return value, never through memory.
     // SAFETY: `fd` is open, and `readahead` only queues kernel readahead for
     // the open file description; failure is reported by the return value.
     let _ = unsafe { libc::readahead(fd, 0, metadata.len() as usize) };
     // SAFETY: `fd` is still open; `posix_fadvise` only inspects the open file
     // description and reports invalid advice through its return value.
-    let _ = unsafe { libc::posix_fadvise(fd, 0, 0, POSIX_FADV_WILLNEED) };
+    let _ = unsafe { libc::posix_fadvise(fd, 0, 0, libc::POSIX_FADV_WILLNEED) };
     Ok(())
 }
 
@@ -103,9 +98,6 @@ pub(crate) fn prefetch_file(path: &Path) -> std::io::Result<()> {
 pub(crate) fn prefetch_file(_path: &std::path::Path) -> std::io::Result<()> {
     Ok(())
 }
-
-#[cfg(target_os = "linux")]
-const POSIX_FADV_WILLNEED: std::ffi::c_int = 3;
 
 /// Demote the calling thread to `SCHED_IDLE` + `IOPRIO_CLASS_IDLE`.
 ///

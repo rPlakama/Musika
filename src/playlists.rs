@@ -95,9 +95,7 @@ fn upsert_ids(ordered: &mut Vec<String>, position: usize, song_ids: &[String]) {
     let wanted: std::collections::HashSet<&str> = incoming.iter().map(String::as_str).collect();
     ordered.retain(|id| !wanted.contains(id.as_str()));
     let at = position.min(ordered.len());
-    for (offset, id) in incoming.into_iter().enumerate() {
-        ordered.insert((at + offset).min(ordered.len()), id);
-    }
+    ordered.splice(at..at, incoming);
 }
 
 /// The cleanup rule for duplicates that already exist: keep the first
@@ -166,27 +164,29 @@ pub async fn m3u_text(dbs: &Dbs, song_ids: &[String]) -> Result<String> {
 
     let mut songs: HashMap<String, M3uSong> = HashMap::new();
     if !ids.is_empty() {
-        let mut builder = sqlx::QueryBuilder::new(
-            "SELECT id, title, artist, duration, path FROM songs WHERE id IN (",
-        );
-        {
-            let mut separated = builder.separated(", ");
-            for id in &ids {
-                separated.push_bind(id);
-            }
-            separated.push_unseparated(")");
-        }
-        let rows: Vec<M3uSongRow> = builder.build_query_as().fetch_all(&dbs.library).await?;
-        for row in rows {
-            songs.insert(
-                row.id,
-                M3uSong {
-                    title: row.title,
-                    artist: row.artist,
-                    duration: row.duration,
-                    path: row.path,
-                },
+        let mut seen = std::collections::HashSet::with_capacity(ids.len());
+        let unique: Vec<String> = ids
+            .iter()
+            .filter(|id| seen.insert(id.as_str()))
+            .cloned()
+            .collect();
+        for chunk in unique.chunks(crate::cache::IN_BATCH) {
+            let mut builder = sqlx::QueryBuilder::new(
+                "SELECT id, title, artist, duration, path FROM songs WHERE id IN (",
             );
+            crate::cache::push_in_list(&mut builder, chunk);
+            let rows: Vec<M3uSongRow> = builder.build_query_as().fetch_all(&dbs.library).await?;
+            for row in rows {
+                songs.insert(
+                    row.id,
+                    M3uSong {
+                        title: row.title,
+                        artist: row.artist,
+                        duration: row.duration,
+                        path: row.path,
+                    },
+                );
+            }
         }
     }
 

@@ -21,7 +21,6 @@
 //! columns, because SQLite cannot join across databases.
 
 use anyhow::Result;
-use sqlx::AssertSqlSafe;
 use sqlx::sqlite::SqlitePool;
 
 use crate::library::SongSearchRow;
@@ -54,9 +53,30 @@ pub fn engine() -> Engine {
 
 /// The columns a search hit shares with a library search row. The FTS table
 /// names its primary key `song_id`, so alias it to the library role.
-const SEARCH_COLUMNS: &str = "song_id AS id, title, artist, album,
+macro_rules! search_columns {
+    () => {
+        "song_id AS id, title, artist, album,
     CAST(NULLIF(duration, '') AS INTEGER) AS duration,
-    COALESCE(play_count, 0) AS play_count";
+    COALESCE(play_count, 0) AS play_count"
+    };
+}
+
+const SEARCH_SQL: &str = concat!(
+    "SELECT ",
+    search_columns!(),
+    " FROM song_search
+     WHERE song_search MATCH ?1
+     ORDER BY rank - COALESCE(play_count, 0) * ?3, rank
+     LIMIT ?2"
+);
+
+const MOST_PLAYED_SQL: &str = concat!(
+    "SELECT ",
+    search_columns!(),
+    " FROM song_search
+     ORDER BY COALESCE(play_count, 0) DESC, title
+     LIMIT ?1"
+);
 
 /// How much one play (from the server's play count) nudges an FTS rank.
 /// Rank leads: a strong text match still beats a heavily played weak one.
@@ -183,13 +203,7 @@ pub async fn search(pool: &SqlitePool, raw: &str, limit: i64) -> Result<Vec<Song
         return Ok(Vec::new());
     }
 
-    let sql = format!(
-        "SELECT {SEARCH_COLUMNS} FROM song_search
-         WHERE song_search MATCH ?1
-         ORDER BY rank - COALESCE(play_count, 0) * ?3, rank
-         LIMIT ?2"
-    );
-    let hits = sqlx::query_as::<_, SongSearchRow>(AssertSqlSafe(sql))
+    let hits = sqlx::query_as::<_, SongSearchRow>(SEARCH_SQL)
         .bind(query)
         .bind(limit)
         .bind(PLAY_BOOST)
@@ -202,12 +216,7 @@ pub async fn search(pool: &SqlitePool, raw: &str, limit: i64) -> Result<Vec<Song
 /// The empty-query surface (S-9): the most played songs, tie-broken by title.
 /// A library with no play counts still returns its songs in title order.
 pub async fn most_played(pool: &SqlitePool, limit: i64) -> Result<Vec<SongSearchRow>> {
-    let sql = format!(
-        "SELECT {SEARCH_COLUMNS} FROM song_search
-         ORDER BY COALESCE(play_count, 0) DESC, title
-         LIMIT ?1"
-    );
-    let hits = sqlx::query_as::<_, SongSearchRow>(AssertSqlSafe(sql))
+    let hits = sqlx::query_as::<_, SongSearchRow>(MOST_PLAYED_SQL)
         .bind(limit)
         .fetch_all(pool)
         .await?;

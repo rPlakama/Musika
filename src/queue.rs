@@ -85,14 +85,18 @@ pub(crate) async fn tracks(
     dbs: &crate::db::Dbs,
     songs: Vec<crate::library::SongRow>,
 ) -> anyhow::Result<Vec<crate::player::Track>> {
-    let client = crate::session::client(dbs).await?;
-    let covers = crate::covers::url_map_for(dbs, songs.iter().map(|song| &song.cover_art)).await?;
     let song_ids: Vec<String> = songs.iter().map(|song| song.id.clone()).collect();
     let settings = crate::playback_settings::current();
     let quality = settings.stream_quality_key();
-    let media = crate::media::path_map_of(&dbs.media, &song_ids, &quality)
-        .await
-        .unwrap_or_default();
+    let (client, covers, media) = tokio::try_join!(
+        crate::session::client(dbs),
+        crate::covers::url_map_for(dbs, songs.iter().map(|song| &song.cover_art)),
+        async {
+            Ok(crate::media::path_map_of(&dbs.media, &song_ids, &quality)
+                .await
+                .unwrap_or_default())
+        },
+    )?;
     build_tracks(
         &client,
         &songs,
@@ -142,12 +146,14 @@ pub async fn playlist_tracks(
     .fetch_all(&dbs.playlist)
     .await?;
     let unique: Vec<String> = rows.iter().filter_map(|row| row.song_id.clone()).collect();
-    let library = crate::library::songs_by_ids(&dbs.library, &unique).await?;
+    let (library, filter) = tokio::try_join!(
+        crate::library::songs_by_ids(&dbs.library, &unique),
+        crate::offline::load(dbs, offline),
+    )?;
     let by_id: std::collections::HashMap<String, crate::library::SongRow> = library
         .into_iter()
         .map(|song| (song.id.clone(), song))
         .collect();
-    let filter = crate::offline::load(dbs, offline).await?;
     let mut songs = Vec::new();
     let mut start = 0i64;
     for row in &rows {

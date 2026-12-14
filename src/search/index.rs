@@ -321,7 +321,7 @@ impl SearchIndex {
         // reorders that short list without sorting the whole snapshot.
         let scan = matched.min(MATCH_SCAN.max(limit.saturating_mul(8)));
         let mut matcher = Matcher::new(matcher_config());
-        let mut scored: Vec<(i64, u32, Arc<SongHit>)> = Vec::with_capacity(scan);
+        let mut scored: Vec<(i64, u32, &Arc<SongHit>)> = Vec::with_capacity(scan);
         for item in snapshot.matched_items(0..scan as u32) {
             let Some(text_score) = pattern.score(item.matcher_columns[0].slice(..), &mut matcher)
             else {
@@ -331,16 +331,20 @@ impl SearchIndex {
             scored.push((
                 i64::from(text_score) + plays * PLAY_BOOST,
                 text_score,
-                Arc::clone(item.data),
+                item.data,
             ));
         }
-        scored.sort_by(|a, b| {
+        let cmp = |a: &(i64, u32, &Arc<SongHit>), b: &(i64, u32, &Arc<SongHit>)| {
             b.0.cmp(&a.0)
                 .then_with(|| b.1.cmp(&a.1))
                 .then_with(|| a.2.title.cmp(&b.2.title))
-        });
-        scored.truncate(limit);
-        scored.into_iter().map(|(_, _, song)| song).collect()
+        };
+        if scored.len() > limit {
+            scored.select_nth_unstable_by(limit, cmp);
+            scored.truncate(limit);
+        }
+        scored.sort_unstable_by(cmp);
+        scored.into_iter().map(|(_, _, song)| Arc::clone(song)).collect()
     }
 
     /// The pre-sorted empty-query surface: no scan, no database read.

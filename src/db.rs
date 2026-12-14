@@ -99,29 +99,27 @@ impl Durability {
 /// connections are reaped after 60 s idle, so a settled daemon keeps one
 /// connection per eager pool.
 pub async fn init() -> Result<Dbs> {
+    let lib_path = library_path()?;
+    let med_path = media_path()?;
     let started = std::time::Instant::now();
-    let library = open_migrated(
-        library_path()?,
-        3,
-        sqlx::migrate!("./migrations_library"),
-        false,
-        Durability::Full,
-    )
-    .await?;
-    crate::startup::trace_elapsed("db.library", started.elapsed());
-    let started = std::time::Instant::now();
-    let media = open_migrated(
-        media_path()?,
-        2,
-        sqlx::migrate!("./migrations_media"),
-        false,
-        Durability::Normal,
-    )
-    .await?;
-    crate::startup::trace_elapsed("db.media", started.elapsed());
-    let started = std::time::Instant::now();
-    let sync = open_sync_pool(library_path()?).await?;
-    crate::startup::trace_elapsed("db.sync", started.elapsed());
+    let (library, media, sync) = tokio::try_join!(
+        open_migrated(
+            lib_path.clone(),
+            3,
+            sqlx::migrate!("./migrations_library"),
+            false,
+            Durability::Full,
+        ),
+        open_migrated(
+            med_path,
+            2,
+            sqlx::migrate!("./migrations_media"),
+            false,
+            Durability::Normal,
+        ),
+        open_sync_pool(lib_path.clone()),
+    )?;
+    crate::startup::trace_elapsed("db.pools", started.elapsed());
     let started = std::time::Instant::now();
     absorb_legacy(&library, &media).await?;
     crate::startup::trace_elapsed("db.legacy", started.elapsed());
@@ -130,7 +128,7 @@ pub async fn init() -> Result<Dbs> {
     // stays responsive while a sync rebuilds the FTS table). It is opened
     // lazily: the daemon may never take the FTS fallback, and an unused
     // connection still costs a worker thread and a page cache.
-    let search = open_lazy_pool(library_path()?, 1, Durability::Normal)?;
+    let search = open_lazy_pool(lib_path, 1, Durability::Normal)?;
 
     Ok(Dbs {
         credentials: library.clone(),

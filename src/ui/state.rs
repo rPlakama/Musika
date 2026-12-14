@@ -566,21 +566,12 @@ impl ViewState {
     /// Number of data rows the active visual range covers (section headers
     /// excluded), for the selection badge. Inactive ranges count zero.
     pub fn selection_item_count(&self) -> usize {
-        let Some(anchor) = self.list.selection.anchor() else {
-            return 0;
-        };
-        let lo = anchor.min(self.list.cursor);
-        let hi = anchor.max(self.list.cursor);
-        if self.display_projection_current() {
-            self.sections.items_in_display_range(lo, hi)
-        } else {
-            let len = self.rows.len();
-            if lo >= len {
-                0
-            } else {
-                hi.min(len.saturating_sub(1)) - lo + 1
-            }
-        }
+        selection_item_count_in(
+            self.list.selection.anchor(),
+            self.list.cursor,
+            self.display_projection_current().then_some(&self.sections),
+            self.rows.len(),
+        )
     }
 
     /// Restore a logical focus after sections/rows were replaced. Restoring a
@@ -986,6 +977,24 @@ mod tests {
     }
 
     #[test]
+    fn page_selection_item_count_is_zero_without_visual_selection() {
+        let mut page = PageState::new(PageDescriptor {
+            kind: PageKind::Artist,
+            id: "a1".into(),
+            radio_seed_kind: None,
+        });
+        page.rows = (0..3).map(|i| row(&format!("id-{i}"), "")).collect();
+        page.sections = SectionIndex::new(3, Vec::new());
+        page.list.cursor = 0;
+        assert_eq!(page.selection_item_count(), 0);
+        page.list.selection.start(0);
+        page.list.cursor = 2;
+        assert_eq!(page.selection_item_count(), 3);
+        page.list.selection.clear();
+        assert_eq!(page.selection_item_count(), 0);
+    }
+
+    #[test]
     fn fold_toggle_reprojects_the_selection_anchor() {
         let mut view = ViewState::default();
         view.rows.install_count(1, 20);
@@ -1126,6 +1135,28 @@ pub struct PageState {
     pub covers: Vec<Option<Arc<CoverSource>>>,
 }
 
+/// Shared selection badge count for both library and page surfaces.
+/// Returns `0` whenever no visual selection anchor is active.
+fn selection_item_count_in(
+    anchor: Option<usize>,
+    cursor: usize,
+    sections: Option<&SectionIndex>,
+    row_len: usize,
+) -> usize {
+    let Some(anchor) = anchor else {
+        return 0;
+    };
+    let lo = anchor.min(cursor);
+    let hi = anchor.max(cursor);
+    if let Some(sections) = sections {
+        sections.items_in_display_range(lo, hi)
+    } else if lo >= row_len {
+        0
+    } else {
+        hi.min(row_len.saturating_sub(1)) - lo + 1
+    }
+}
+
 impl PageState {
     pub fn new(descriptor: PageDescriptor) -> Self {
         Self::new_with_view(descriptor, None)
@@ -1162,6 +1193,17 @@ impl PageState {
             container_downloading: false,
             covers: Vec::new(),
         }
+    }
+
+    /// Number of data rows the active visual selection covers (section headers
+    /// excluded). Returns `0` when no visual selection is active.
+    pub fn selection_item_count(&self) -> usize {
+        selection_item_count_in(
+            self.list.selection.anchor(),
+            self.list.cursor,
+            Some(&self.sections),
+            self.rows.len(),
+        )
     }
 
     #[cfg_attr(

@@ -19,12 +19,15 @@ impl AppRoot {
             .flex()
             .flex_none()
             .items_center()
-            .gap_3()
+            .gap_2()
             .w_full()
+            .min_w_0()
+            .overflow_hidden()
             .h(px(72.0))
             .px_2()
             .child(
                 div()
+                    .flex_none()
                     .text_size(px(fonts.headline))
                     .font_weight(gpui::FontWeight::BOLD)
                     .text_color(rgb(palette::on_surface()))
@@ -32,6 +35,11 @@ impl AppRoot {
             )
             .child(
                 div()
+                    .min_w_0()
+                    .flex_shrink()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
                     .text_size(px(fonts.label_medium))
                     .text_color(rgb(palette::on_surface_variant()))
                     .child(hint.to_string()),
@@ -39,6 +47,7 @@ impl AppRoot {
             .when(self.connection_offline, |this| {
                 this.child(
                     div()
+                        .flex_none()
                         .px_3()
                         .py_1()
                         .rounded_full()
@@ -49,23 +58,32 @@ impl AppRoot {
                         .child("Offline · downloads only"),
                 )
             })
-            .child(div().flex_1())
+            .child(div().flex_1().min_w_0())
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
+                    .min_w_0()
+                    .flex_shrink()
+                    .overflow_hidden()
                     .px_3()
                     .py_1()
                     .rounded_full()
                     .bg(rgb(palette::surface_container_high()))
-                    .child(icon(
-                        "outline-shuffle.svg",
-                        14.0,
-                        palette::on_surface_variant(),
-                    ))
+                    .child(
+                        div().flex_none().child(icon(
+                            "outline-shuffle.svg",
+                            14.0,
+                            palette::on_surface_variant(),
+                        )),
+                    )
                     .child(
                         div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
                             .text_size(px(fonts.label_medium))
                             .text_color(rgb(palette::on_surface_variant()))
                             .child(order.to_string()),
@@ -74,6 +92,7 @@ impl AppRoot {
             .when(selection_count > 0, |this| {
                 this.child(
                     div()
+                        .flex_none()
                         .px_3()
                         .py_1()
                         .rounded_full()

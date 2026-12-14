@@ -214,12 +214,11 @@ impl AppRoot {
     /// (`views/library.rs::destination_header_bar`).
     fn artist_filter_bar(&self, page: &PageState) -> impl IntoElement {
         let labels = page_profile::artist_filter_labels(page.artist_view.unwrap_or_default());
-        let selection_count = self.page_selection_data(false).len();
         self.destination_header_bar(
             labels.scope,
             labels.scope_hint,
             &labels.order,
-            selection_count,
+            page.selection_item_count(),
         )
     }
 

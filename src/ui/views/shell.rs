@@ -1041,7 +1041,7 @@ impl AppRoot {
                                 m.cover_side,
                                 m.cover_side,
                                 gpui::ObjectFit::Contain,
-                                self.visuals.shapes.small,
+                                0.0,
                                 cover_fade,
                             ))
                             .child(

@@ -7,7 +7,7 @@ use super::super::*;
 const PLAYER_ROW_GAP: f32 = 8.0;
 /// Room between the metadata text and its focus hairline.
 const UNDERLINE_GAP: f32 = 6.0;
-const COVER_RADIUS: f32 = 20.0;
+const COVER_RADIUS: f32 = 0.0;
 
 impl AppRoot {
     pub(in crate::ui) fn lyric_line_elements(

@@ -287,7 +287,6 @@ impl AppRoot {
                                                 .gap_2()
                                                 .h(px(row_geometry.height))
                                                 .px_3()
-                                                .rounded(px(this.visuals.shapes.medium))
                                                 .cursor_pointer()
                                                 .when(selected, |this| {
                                                     this.bg(rgb(palette::secondary_container()))
@@ -331,7 +330,7 @@ impl AppRoot {
                                                             * OVERLAY_ROW_COVER_RATIO,
                                                         cover_scale,
                                                         gpui::ObjectFit::Contain,
-                                                        this.visuals.shapes.small,
+                                                        0.0,
                                                     )
                                                     .into_any_element(),
                                                 );

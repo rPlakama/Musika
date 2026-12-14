@@ -12,14 +12,9 @@ pub(crate) fn transport_controls_width(unit: f32, play: f32, spacing: f32) -> f3
         + 2.0 * spacing
 }
 
-/// Material 3 Expressive Play/Pause corner radius: full circle while paused,
-/// rounded squircle while playing so playback state reads from silhouette alone.
-pub(crate) fn play_button_radius(playing: bool, box_size: f32) -> f32 {
-    if playing {
-        (box_size * 0.28).clamp(8.0, 18.0)
-    } else {
-        box_size * 0.5
-    }
+/// Transport button corner radius: subtle 4% rounding.
+pub(crate) fn play_button_radius(_playing: bool, box_size: f32) -> f32 {
+    box_size * 0.04
 }
 
 fn transport_step_button(
@@ -28,14 +23,24 @@ fn transport_step_button(
     scale: f32,
 ) -> gpui::AnyElement {
     let box_size = base * TRANSPORT_BUTTON_BOX_SCALE;
+    let icon_size = base * 0.72 * scale;
     div()
+        .flex_none()
         .size(px(box_size))
-        .rounded_full()
+        .rounded(px(play_button_radius(false, box_size)))
         .bg(rgb(palette::surface_container_high()))
         .flex()
         .items_center()
         .justify_center()
-        .child(icon(icon_name, base * 0.72 * scale, palette::on_surface()))
+        .child(
+            div()
+                .flex_none()
+                .size(px(icon_size))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon(icon_name, icon_size, palette::on_surface())),
+        )
         .into_any_element()
 }
 
@@ -46,14 +51,26 @@ fn transport_play_button(
     scale: f32,
 ) -> gpui::AnyElement {
     let box_size = base * TRANSPORT_BUTTON_BOX_SCALE;
+    let icon_size = base * 0.66 * scale;
+    // The play triangle's optical centre sits slightly right of its viewBox centre.
+    let optical_pl = if playing { 0.0 } else { icon_size * 0.08 };
     div()
+        .flex_none()
         .size(px(box_size))
         .rounded(px(play_button_radius(playing, box_size)))
         .bg(rgb(palette::primary()))
         .flex()
         .items_center()
         .justify_center()
-        .child(icon(icon_name, base * 0.66 * scale, palette::on_primary()))
+        .child(
+            div()
+                .flex_none()
+                .pl(px(optical_pl))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon(icon_name, icon_size, palette::on_primary())),
+        )
         .into_any_element()
 }
 
@@ -64,19 +81,29 @@ fn transport_loading_button(
     degrees: f32,
 ) -> gpui::AnyElement {
     let box_size = base * TRANSPORT_BUTTON_BOX_SCALE;
+    let icon_size = base * 0.66 * scale;
     div()
+        .flex_none()
         .size(px(box_size))
-        .rounded_full()
+        .rounded(px(play_button_radius(false, box_size)))
         .bg(rgb(palette::primary_container()))
         .flex()
         .items_center()
         .justify_center()
-        .child(icon_rotated(
-            icon_name,
-            base * 0.66 * scale,
-            palette::on_primary_container(),
-            degrees,
-        ))
+        .child(
+            div()
+                .flex_none()
+                .size(px(icon_size))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon_rotated(
+                    icon_name,
+                    icon_size,
+                    palette::on_primary_container(),
+                    degrees,
+                )),
+        )
         .into_any_element()
 }
 
@@ -124,12 +151,7 @@ pub(crate) fn loading_placeholder(index: usize, row_h: f32) -> gpui::AnyElement 
         .flex()
         .items_center()
         .px_1()
-        .child(
-            div()
-                .size(px(row_h * 0.78))
-                .rounded(px(visuals::Shapes::default().small))
-                .bg(rgb(shade)),
-        )
+        .child(div().size(px(row_h * 0.78)).bg(rgb(shade)))
         .child(
             div()
                 .flex()
@@ -434,7 +456,6 @@ pub(crate) fn collage_art_from_sources(
     let mut mosaic = div()
         .relative()
         .size(px(side))
-        .rounded(px(visuals::Shapes::default().large))
         .overflow_hidden()
         .bg(rgb(palette::surface_container_high()));
     if sources.is_empty() {
@@ -735,12 +756,9 @@ mod tests {
     }
 
     #[test]
-    fn play_button_morphs_between_circle_when_paused_and_squircle_when_playing() {
-        let box_size = 48.0;
-        let paused = play_button_radius(false, box_size);
-        let playing = play_button_radius(true, box_size);
-        assert_eq!(paused, box_size * 0.5);
-        assert!(playing < paused);
-        assert!((8.0..=18.0).contains(&playing));
+    fn play_button_uses_four_percent_corner_radius() {
+        let box_size = 50.0;
+        assert!((play_button_radius(false, box_size) - 2.0).abs() < 1e-6);
+        assert!((play_button_radius(true, box_size) - 2.0).abs() < 1e-6);
     }
 }

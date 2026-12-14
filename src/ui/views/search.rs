@@ -130,7 +130,6 @@ impl AppRoot {
             .gap_3()
             .h(px(row_h))
             .px_3()
-            .rounded(px(self.visuals.shapes.medium))
             .cursor_pointer()
             .when(selected, |this| this.bg(rgb(palette::primary_container())))
             .when(hovered && !selected, |this| {
@@ -160,7 +159,7 @@ impl AppRoot {
                 row_h * OVERLAY_ROW_COVER_RATIO,
                 cover_scale,
                 gpui::ObjectFit::Contain,
-                self.visuals.shapes.small,
+                0.0,
             ))
             .child(
                 div()

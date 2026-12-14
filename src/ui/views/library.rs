@@ -278,7 +278,6 @@ impl AppRoot {
                                             .items_center()
                                             .h(px(row_box(SectionSurface::Library, row_h).height))
                                             .px_2()
-                                            .rounded(px(this.visuals.shapes.medium))
                                             .bg(rgb(if selected {
                                                 palette::secondary_container()
                                             } else {
@@ -319,7 +318,6 @@ impl AppRoot {
                                         .items_center()
                                         .h(px(row_box(SectionSurface::Library, row_h).height))
                                         .px_2()
-                                        .rounded(px(this.visuals.shapes.medium))
                                         .bg(row_bg_color(selected, hover_fill))
                                         .cursor_pointer()
                                         .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
@@ -403,7 +401,7 @@ impl AppRoot {
                 cover_side,
                 paint.cover_scale,
                 gpui::ObjectFit::Contain,
-                self.visuals.shapes.small,
+                0.0,
             )));
         }
         let id_name = match paint.surface {

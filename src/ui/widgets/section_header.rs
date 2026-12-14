@@ -173,7 +173,6 @@ pub(crate) fn section_header_row(paint: SectionHeaderPaint<'_>) -> Stateful<Div>
         },
         pulse,
     );
-    let shapes = crate::ui::visuals::Shapes::default();
     let content = div()
         .w_full()
         .flex()
@@ -246,7 +245,6 @@ pub(crate) fn section_header_row(paint: SectionHeaderPaint<'_>) -> Stateful<Div>
         .px(px(geometry.padding_x))
         .pt(px(geometry.padding_top))
         .pb(px(geometry.padding_bottom))
-        .rounded(px(shapes.medium))
         .when(paint.foldable, |row| row.cursor_pointer())
         .when(paint.selected, |row| {
             row.bg(rgb(palette::secondary_container()))

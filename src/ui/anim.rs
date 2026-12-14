@@ -53,10 +53,6 @@ pub enum Curve {
     ExpressiveDefaultSpatial,
     /// Material 3 Expressive fast effects spring (critically damped, stiffness 3800):
     /// crisp zero-overshoot settle for hover/press/color state layers.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "central M3 Expressive motion token")
-    )]
     ExpressiveFastEffects,
     /// Material 3 Expressive default effects spring (critically damped, stiffness 1600):
     /// smooth zero-overshoot settle for palette crossfades and opacity.

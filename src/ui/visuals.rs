@@ -21,6 +21,10 @@ pub struct Visuals {
 #[derive(Debug, Clone, Copy)]
 pub struct Shapes {
     /// Subtle rounding (4px): progress tracks, compact indicators.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "central M3 shape scale token")
+    )]
     pub extra_small: f32,
     /// Small containers (8px): row cover art, snackbars, compact chips.
     pub small: f32,

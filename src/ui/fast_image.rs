@@ -127,7 +127,7 @@ pub(crate) fn decode_for_display_in(
     let format = image::guess_format(&bytes).map_err(image_error)?;
     let source_long = source_long_edge(&bytes, format)?;
     let image = if format == image::ImageFormat::Jpeg {
-        decode_jpeg(&bytes, edge)?
+        decode_jpeg(&bytes, edge, source_long)?
     } else if RASTER_FORMATS.contains(&format) {
         decode_raster(&bytes, format, edge)?
     } else {
@@ -169,15 +169,11 @@ fn source_long_edge(bytes: &[u8], format: image::ImageFormat) -> Result<u32, Ima
 
 /// Decodes a JPEG, using DCT scaling when the source is much larger than the
 /// painted edge.
-fn decode_jpeg(bytes: &[u8], edge: u32) -> Result<Arc<RenderImage>, ImageCacheError> {
-    let mut info_decoder = jpeg_decoder::Decoder::new(Cursor::new(bytes));
-    info_decoder.read_info().map_err(decode_error)?;
-    let info = info_decoder
-        .info()
-        .ok_or_else(|| message_error("JPEG headers were not read"))?;
-    let (source_w, source_h) = (u32::from(info.width), u32::from(info.height));
-    let source_long = source_w.max(source_h);
-
+fn decode_jpeg(
+    bytes: &[u8],
+    edge: u32,
+    source_long: u32,
+) -> Result<Arc<RenderImage>, ImageCacheError> {
     // At least 2x downscale: a DCT factor of 1/2, 1/4 or 1/8 exists and the
     // inverse DCT runs on the reduced grid instead of every 8x8 block.
     if source_long > edge.saturating_mul(2) {
@@ -189,7 +185,7 @@ fn decode_jpeg(bytes: &[u8], edge: u32) -> Result<Arc<RenderImage>, ImageCacheEr
         let pixel_format = decoder
             .info()
             .map(|scaled_info| scaled_info.pixel_format)
-            .unwrap_or(info.pixel_format);
+            .unwrap_or(jpeg_decoder::PixelFormat::RGB24);
         let (scaled_w, scaled_h) = (u32::from(scaled_w), u32::from(scaled_h));
         let (target_w, target_h) = fit_dims(scaled_w, scaled_h, edge);
         let bgra = match pixel_format {
@@ -282,6 +278,41 @@ fn render_bgra(
     )])))
 }
 
+/// Resizes a packed pixel buffer with a thread-local SIMD resizer.
+fn resize_pixels(
+    pixels: Vec<u8>,
+    source_w: u32,
+    source_h: u32,
+    target_w: u32,
+    target_h: u32,
+    pixel_type: fast_image_resize::PixelType,
+) -> Result<Vec<u8>, ImageCacheError> {
+    if (source_w, source_h) == (target_w, target_h) {
+        return Ok(pixels);
+    }
+    let source = fast_image_resize::images::Image::from_vec_u8(
+        source_w, source_h, pixels, pixel_type,
+    )
+    .map_err(decode_error)?;
+    let mut target = fast_image_resize::images::Image::new(target_w, target_h, pixel_type);
+    thread_local! {
+        static RESIZER: std::cell::RefCell<fast_image_resize::Resizer> =
+            std::cell::RefCell::new(fast_image_resize::Resizer::new());
+    }
+    RESIZER
+        .with(|resizer| {
+            resizer.borrow_mut().resize(
+                &source,
+                &mut target,
+                &fast_image_resize::ResizeOptions::new().resize_alg(
+                    fast_image_resize::ResizeAlg::Convolution(fast_image_resize::FilterType::Box),
+                ),
+            )
+        })
+        .map_err(decode_error)?;
+    Ok(target.into_vec())
+}
+
 /// Resizes an RGB8 buffer with the SIMD resizer.
 fn resize_rgb(
     rgb: Vec<u8>,
@@ -290,34 +321,17 @@ fn resize_rgb(
     target_w: u32,
     target_h: u32,
 ) -> Result<Vec<u8>, ImageCacheError> {
-    if (source_w, source_h) == (target_w, target_h) {
-        return Ok(rgb);
-    }
-    let source = fast_image_resize::images::Image::from_vec_u8(
+    resize_pixels(
+        rgb,
         source_w,
         source_h,
-        rgb,
-        fast_image_resize::PixelType::U8x3,
-    )
-    .map_err(decode_error)?;
-    let mut target = fast_image_resize::images::Image::new(
         target_w,
         target_h,
         fast_image_resize::PixelType::U8x3,
-    );
-    fast_image_resize::Resizer::new()
-        .resize(
-            &source,
-            &mut target,
-            &fast_image_resize::ResizeOptions::new().resize_alg(
-                fast_image_resize::ResizeAlg::Convolution(fast_image_resize::FilterType::Box),
-            ),
-        )
-        .map_err(decode_error)?;
-    Ok(target.into_vec())
+    )
 }
 
-/// Resizes an RGB8 buffer with the SIMD resizer.
+/// Resizes an RGBA8/BGRA8 buffer with the SIMD resizer.
 fn resize_u8x4(
     rgba: Vec<u8>,
     source_w: u32,
@@ -325,31 +339,14 @@ fn resize_u8x4(
     target_w: u32,
     target_h: u32,
 ) -> Result<Vec<u8>, ImageCacheError> {
-    if (source_w, source_h) == (target_w, target_h) {
-        return Ok(rgba);
-    }
-    let source = fast_image_resize::images::Image::from_vec_u8(
+    resize_pixels(
+        rgba,
         source_w,
         source_h,
-        rgba,
-        fast_image_resize::PixelType::U8x4,
-    )
-    .map_err(decode_error)?;
-    let mut target = fast_image_resize::images::Image::new(
         target_w,
         target_h,
         fast_image_resize::PixelType::U8x4,
-    );
-    fast_image_resize::Resizer::new()
-        .resize(
-            &source,
-            &mut target,
-            &fast_image_resize::ResizeOptions::new().resize_alg(
-                fast_image_resize::ResizeAlg::Convolution(fast_image_resize::FilterType::Box),
-            ),
-        )
-        .map_err(decode_error)?;
-    Ok(target.into_vec())
+    )
 }
 
 /// Resizes a BGRA buffer with the SIMD resizer.
@@ -513,9 +510,9 @@ fn derivative_dims(image: &Arc<RenderImage>) -> Option<(u32, u32)> {
     Some((u32::from(size.width).max(1), u32::from(size.height).max(1)))
 }
 
-/// File name of the cached derivative for `source` at `edge`. The extension
-/// names the encoding: `jpg` for opaque covers, `png` when alpha was kept.
-fn derivative_name(source: &Path, edge: u32, extension: &str) -> String {
+/// Extension-less stem of the cached derivative for `source` at `edge`,
+/// computed with a single `stat(2)` call.
+fn derivative_stem(source: &Path, edge: u32) -> String {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     source.hash(&mut hasher);
     if let Ok(metadata) = std::fs::metadata(source) {
@@ -528,7 +525,13 @@ fn derivative_name(source: &Path, edge: u32, extension: &str) -> String {
     }
     DERIVATIVE_VERSION.hash(&mut hasher);
     edge.hash(&mut hasher);
-    format!("cover-{:016x}-{edge}.{extension}", hasher.finish())
+    format!("cover-{:016x}-{edge}", hasher.finish())
+}
+
+/// File name of the cached derivative for `source` at `edge`. The extension
+/// names the encoding: `jpg` for opaque covers, `png` when alpha was kept.
+fn derivative_name(source: &Path, edge: u32, extension: &str) -> String {
+    format!("{}.{extension}", derivative_stem(source, edge))
 }
 
 /// Path of the cached derivative for `source` at `edge`, if one exists.
@@ -536,8 +539,9 @@ fn derivative_name(source: &Path, edge: u32, extension: &str) -> String {
 /// Both encodings are probed: the format is chosen from the decoded pixels, so
 /// the cache lookup cannot know it before the file exists.
 fn derivative_path(source: &Path, edge: u32, dir: &Path) -> Option<PathBuf> {
+    let stem = derivative_stem(source, edge);
     ["jpg", "png"].into_iter().find_map(|extension| {
-        let path = dir.join(derivative_name(source, edge, extension));
+        let path = dir.join(format!("{stem}.{extension}"));
         path.is_file().then_some(path)
     })
 }
@@ -567,18 +571,22 @@ fn prune_derivative_dir(dir: &Path) {
 /// Directory holding display derivatives, or `None` when no cache root is
 /// configured (the app then decodes originals as before).
 fn derivative_root() -> Option<PathBuf> {
-    if std::env::var("MUSIKA_COVER_DERIVATIVES").is_ok_and(|value| value == "0") {
-        return None;
-    }
-    if let Ok(dir) = std::env::var("MUSIKA_UI_COVER_CACHE_DIR")
-        && !dir.trim().is_empty()
-    {
-        return Some(PathBuf::from(dir));
-    }
-    let cache = std::env::var_os("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))?;
-    Some(cache.join("musika").join("cover-derivatives"))
+    static ROOT: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    ROOT.get_or_init(|| {
+        if std::env::var("MUSIKA_COVER_DERIVATIVES").is_ok_and(|value| value == "0") {
+            return None;
+        }
+        if let Ok(dir) = std::env::var("MUSIKA_UI_COVER_CACHE_DIR")
+            && !dir.trim().is_empty()
+        {
+            return Some(PathBuf::from(dir));
+        }
+        let cache = std::env::var_os("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))?;
+        Some(cache.join("musika").join("cover-derivatives"))
+    })
+    .clone()
 }
 
 fn io_error(err: std::io::Error) -> ImageCacheError {

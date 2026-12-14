@@ -199,18 +199,22 @@ async fn delete_missing(
     ids: &[String],
     owner_ids: &HashSet<String>,
 ) -> Result<usize> {
-    let stale: Vec<&String> = ids.iter().filter(|id| !owner_ids.contains(*id)).collect();
+    let stale: Vec<String> = ids
+        .iter()
+        .filter(|id| !owner_ids.contains(*id))
+        .cloned()
+        .collect();
     if stale.is_empty() {
         return Ok(0);
     }
 
-    let delete = format!("DELETE FROM {table} WHERE {key_col} = ?1");
     let mut tx = derived.begin().await?;
-    for id in &stale {
-        sqlx::query(AssertSqlSafe(delete.clone()))
-            .bind(*id)
-            .execute(&mut *tx)
-            .await?;
+    for chunk in stale.chunks(IN_BATCH) {
+        let mut builder = sqlx::QueryBuilder::<sqlx::Sqlite>::new(format!(
+            "DELETE FROM {table} WHERE {key_col} IN ("
+        ));
+        push_in_list(&mut builder, chunk);
+        builder.build().execute(&mut *tx).await?;
     }
     tx.commit().await?;
     Ok(stale.len())

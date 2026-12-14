@@ -292,9 +292,10 @@ impl SubsonicClient {
         // error envelope; streaming that into the `.part` file would adopt an
         // error message as an audio blob (and mark it downloaded) (N-01).
         reject_error_payload(&mut response, "media download").await?;
-        let mut file = tokio::fs::File::create(dest)
+        let file = tokio::fs::File::create(dest)
             .await
             .with_context(|| format!("Could not create {}", dest.display()))?;
+        let mut writer = tokio::io::BufWriter::with_capacity(64 * 1024, file);
 
         let mut written = 0u64;
         while let Some(chunk) = response
@@ -303,16 +304,18 @@ impl SubsonicClient {
             .map_err(|error| error.without_url())
             .context("Could not read the media body")?
         {
-            file.write_all(&chunk)
+            writer
+                .write_all(&chunk)
                 .await
                 .with_context(|| format!("Could not write {}", dest.display()))?;
             written += chunk.len() as u64;
         }
-        file.flush()
+        writer
+            .flush()
             .await
             .with_context(|| format!("Could not flush {}", dest.display()))?;
         if written == 0 {
-            drop(file);
+            drop(writer);
             _ = tokio::fs::remove_file(dest).await;
             bail!("the server returned an empty download");
         }

@@ -270,20 +270,20 @@ async fn refresh_inner(
     let mut report = CoverReport::default();
     let mut thumb_jobs: Vec<(String, PathBuf)> = Vec::new();
 
-    // MEMORY: process each completed fetch before starting the next one. The
-    // old `fanout::map_bounded` collected every `CoverArt` (body bytes
-    // included) first and only then stored them, so a first sync held every
-    // downloaded cover in RAM at once — hundreds of MB on a big library. A
-    // chunked `JoinSet` keeps at most `FETCH_CONCURRENCY` bodies alive.
+    // MEMORY: stream each completed fetch into disk/DB as soon as it lands so
+    // at most `FETCH_CONCURRENCY` bodies live in RAM at once, while sliding the
+    // window so one slow cover never stalls the remaining ids behind it.
     let client = Arc::clone(client);
-    for chunk in ids.chunks(crate::consts::FETCH_CONCURRENCY) {
-        let mut set = tokio::task::JoinSet::new();
-        for id in chunk {
-            let id = id.clone();
+    let known_fetch = Arc::clone(&known);
+    let forced_fetch = Arc::clone(&forced);
+    let mut fanout = crate::fanout::BoundedFanout::new(
+        &ids,
+        crate::consts::FETCH_CONCURRENCY,
+        move |id| {
             let client = Arc::clone(&client);
-            let known = Arc::clone(&known);
-            let forced = Arc::clone(&forced);
-            set.spawn(async move {
+            let known = Arc::clone(&known_fetch);
+            let forced = Arc::clone(&forced_fetch);
+            async move {
                 let cached = known.get(&id);
                 let needs_raw = cached.is_some_and(|row| !is_raw_file(&row.file));
                 let (etag, last_modified) = if forced.contains(&id) || needs_raw {
@@ -296,41 +296,42 @@ async fn refresh_inner(
                 // No `size`: keep the provider's original art for the large
                 // surfaces (fullscreen, album page); small ones use the
                 // thumbnail.
-                let result = client
+                client
                     .get_cover_art(&id, None, etag.as_deref(), last_modified.as_deref())
-                    .await;
-                (id, result)
-            });
-        }
-        while let Some(joined) = set.join_next().await {
-            match joined {
-                Ok((id, result)) => {
-                    apply_fetched(
-                        pool,
-                        &dir,
-                        known.as_ref(),
-                        &id,
-                        result,
-                        &mut report,
-                        &mut thumb_jobs,
-                    )
-                    .await?;
-                }
-                Err(err) => eprintln!("covers: fetch task failed: {err}"),
+                    .await
             }
-        }
+        },
+    );
+    while let Some((id, result)) = fanout.next().await {
+        apply_fetched(
+            pool,
+            &dir,
+            known.as_ref(),
+            &id,
+            result,
+            &mut report,
+            &mut thumb_jobs,
+        )
+        .await?;
     }
 
     // Purge entries the library no longer references. The on-demand path
     // fetches a subset and must leave every other cached cover alone.
     if purge_unreferenced {
+        let mut stale_ids = Vec::new();
         for (id, row) in known.iter() {
             if !referenced.contains(id) && !id.starts_with(ARTIST_IMAGE_PREFIX) {
                 _ = std::fs::remove_file(dir.join(&row.file));
                 _ = std::fs::remove_file(dir.join(thumb_name(&row.file)));
-                crate::cache::delete_by(pool, "DELETE FROM covers WHERE id = ?1", id).await?;
-                report.removed += 1;
+                stale_ids.push(id.clone());
             }
+        }
+        if !stale_ids.is_empty() {
+            let mut tx = pool.begin().await?;
+            crate::cache::delete_in(&mut tx, "DELETE FROM covers WHERE id IN (", &stale_ids)
+                .await?;
+            tx.commit().await?;
+            report.removed += stale_ids.len();
         }
     }
 

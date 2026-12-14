@@ -35,6 +35,57 @@ where
     for_each_windowed(ids, FETCH_CONCURRENCY, f, on_result).await;
 }
 
+/// Sliding-window concurrent fanout driver.
+///
+/// Keeps at most `window` fetches in flight and refills each freed slot
+/// immediately before returning the completed result, so callers can fold
+/// results either synchronously or asynchronously (`while let Some((id, res)) = fanout.next().await`).
+pub struct BoundedFanout<'a, T, F, Fut> {
+    set: JoinSet<(String, Result<T>)>,
+    queued: std::slice::Iter<'a, String>,
+    f: F,
+    _fut: std::marker::PhantomData<fn() -> Fut>,
+}
+
+impl<'a, T, F, Fut> BoundedFanout<'a, T, F, Fut>
+where
+    T: Send + 'static,
+    F: Fn(String) -> Fut + Clone + Send + 'static,
+    Fut: std::future::Future<Output = Result<T>> + Send + 'static,
+{
+    pub fn new(ids: &'a [String], window: usize, f: F) -> Self {
+        let window = window.max(1);
+        let mut set = JoinSet::new();
+        let mut queued = ids.iter();
+        while set.len() < window {
+            let Some(id) = queued.next() else { break };
+            spawn_fetch(&mut set, id, &f);
+        }
+        Self {
+            set,
+            queued,
+            f,
+            _fut: std::marker::PhantomData,
+        }
+    }
+
+    pub async fn next(&mut self) -> Option<(String, Result<T>)> {
+        let joined = self.set.join_next().await?;
+        // Refill the freed slot before returning so network I/O stays pipelined
+        // while the caller processes the completed item.
+        if let Some(id) = self.queued.next() {
+            spawn_fetch(&mut self.set, id, &self.f);
+        }
+        Some(match joined {
+            Ok((id, result)) => (id, result),
+            Err(err) => (
+                "<task>".to_string(),
+                Err(anyhow::anyhow!("fetch task failed: {err}")),
+            ),
+        })
+    }
+}
+
 /// [`for_each_bounded`] with an explicit window width.
 ///
 /// The download passes run much heavier work per id and stay polite to the
@@ -46,26 +97,9 @@ where
     Fut: std::future::Future<Output = Result<T>> + Send + 'static,
     G: FnMut(String, Result<T>),
 {
-    let window = window.max(1);
-    let mut set = JoinSet::new();
-    let mut queued = ids.iter();
-    while set.len() < window {
-        let Some(id) = queued.next() else { break };
-        spawn_fetch(&mut set, id, &f);
-    }
-    while let Some(joined) = set.join_next().await {
-        match joined {
-            Ok((id, result)) => on_result(id, result),
-            Err(err) => on_result(
-                "<task>".to_string(),
-                Err(anyhow::anyhow!("fetch task failed: {err}")),
-            ),
-        }
-        // Refill the freed slot before waiting for the next completion: this is
-        // the sliding window that keeps the pipeline full.
-        if let Some(id) = queued.next() {
-            spawn_fetch(&mut set, id, &f);
-        }
+    let mut fanout = BoundedFanout::new(ids, window, f);
+    while let Some((id, result)) = fanout.next().await {
+        on_result(id, result);
     }
 }
 

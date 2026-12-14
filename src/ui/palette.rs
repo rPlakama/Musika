@@ -315,6 +315,11 @@ roles!(
     scrim,
 );
 
+/// Semantic backdrop scrim colour at the requested opacity (`0.0..=1.0`).
+pub fn scrim_alpha(alpha: f32) -> gpui::Hsla {
+    gpui::Hsla::from(gpui::rgb(scrim())).opacity(alpha.clamp(0.0, 1.0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

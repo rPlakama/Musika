@@ -1027,13 +1027,10 @@ fn next_tab_slot(order: &[usize], current: Option<usize>, backward: bool) -> Opt
 /// fraction of the row height; both surfaces previously restated `0.714`.
 pub(in crate::ui) const OVERLAY_ROW_COVER_RATIO: f32 = 0.714;
 
-/// The alternating row base fill: the same stripe rule on every list.
-pub(in crate::ui) fn row_base_fill(index: usize) -> u32 {
-    if !index.is_multiple_of(2) {
-        palette::surface_container_lowest()
-    } else {
-        palette::surface()
-    }
+/// Calm M3 resting row fill: all unselected rows share `surface` instead of
+/// alternating dark zebra boxes.
+pub(in crate::ui) fn row_base_fill(_index: usize) -> u32 {
+    palette::surface()
 }
 
 /// The rendered hover fill for a row: the behaviour's current colour while the
@@ -1080,7 +1077,7 @@ pub(in crate::ui) fn target_row_hover_fill(
             row_base_fill(index)
         },
         anim::QUICK_MS,
-        anim::Curve::Standard,
+        anim::Curve::ExpressiveFastEffects,
         clock,
     );
 }

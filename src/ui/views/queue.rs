@@ -46,6 +46,8 @@ impl AppRoot {
             -self.queue_scroll_modal.current_y(&sections),
         );
         let position = queue_position_label(current, count);
+        let shapes = self.visuals.shapes;
+        let fonts = self.visuals.fonts;
         div()
             .id("queue-backdrop")
             .absolute()
@@ -53,7 +55,7 @@ impl AppRoot {
             .size_full()
             .flex()
             .justify_end()
-            .bg(gpui::black().opacity(0.35 * progress))
+            .bg(palette::scrim_alpha(0.35 * progress))
             .opacity(progress)
             // The drawer is modal: neither clicks nor wheel deltas may reach
             // the page under the scrim.
@@ -65,43 +67,77 @@ impl AppRoot {
                     .w(relative(0.36))
                     .flex()
                     .flex_col()
-                    .bg(rgb(palette::surface_container()))
-                    .border_l_1()
-                    .border_color(rgb(palette::outline_variant()))
+                    .rounded_l(px(shapes.extra_large))
+                    .overflow_hidden()
+                    .bg(rgb(palette::surface_container_low()))
                     .shadow_lg()
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .justify_between()
-                            .px_4()
-                            .py_3()
-                            .text_size(px(15.0))
-                            .child("Queue")
+                            .px_5()
+                            .pt_5()
+                            .pb_3()
                             .child(
                                 div()
-                                    .text_size(px(11.0))
+                                    .text_size(px(fonts.title_large))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(palette::on_surface()))
+                                    .child("Queue"),
+                            )
+                            .child(
+                                div()
+                                    .px_3()
+                                    .py_1()
+                                    .rounded_full()
+                                    .bg(rgb(palette::surface_container_high()))
+                                    .text_size(px(fonts.label_medium))
                                     .text_color(rgb(palette::on_surface_variant()))
                                     .child(position),
                             ),
                     )
-                    .child(div().h(px(1.0)).bg(rgb(palette::outline_variant())))
                     .child(
-                        div()
-                            .relative()
-                            .flex_1()
-                            .w_full()
-                            .min_h_0()
-                            .on_scroll_wheel(cx.listener(|this, _, _, _| {
-                                this.queue_scroll_modal.on_wheel();
-                                // A wheel gesture cancels the animated follow, including a
-                                // fold follow still waiting for its post-prepaint frame.
-                                this.pending_fold_follow = None;
-                            }))
-                            .child(
-                                list(
-                                    scroll,
-                                    cx.processor(move |this, display_index: usize, _window, cx| {
+                        if count == 0 {
+                            div()
+                                .flex_1()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .justify_center()
+                                .gap_1()
+                                .px_5()
+                                .child(
+                                    div()
+                                        .text_size(px(fonts.body_medium))
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(rgb(palette::on_surface()))
+                                        .child("Queue is empty"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(fonts.label_medium))
+                                        .text_color(rgb(palette::on_surface_variant()))
+                                        .child("Press Enter on any track to play"),
+                                )
+                                .into_any_element()
+                        } else {
+                            div()
+                                .relative()
+                                .flex_1()
+                                .w_full()
+                                .min_h_0()
+                                .px_2()
+                                .on_scroll_wheel(cx.listener(|this, _, _, _| {
+                                    this.queue_scroll_modal.on_wheel();
+                                    // A wheel gesture cancels the animated follow, including a
+                                    // fold follow still waiting for its post-prepaint frame.
+                                    this.pending_fold_follow = None;
+                                }))
+                                .child(
+                                    list(
+                                        scroll,
+                                        cx.processor(move |this, display_index: usize, _window, cx| {
                                         let queue = this.player.queue_snapshot();
                                         let row_h = this.queue_scroll_modal.row_h;
                                         let row_geometry = row_box(SectionSurface::Queue, row_h);
@@ -251,6 +287,7 @@ impl AppRoot {
                                                 .gap_2()
                                                 .h(px(row_geometry.height))
                                                 .px_3()
+                                                .rounded(px(this.visuals.shapes.medium))
                                                 .cursor_pointer()
                                                 .when(selected, |this| {
                                                     this.bg(rgb(palette::secondary_container()))
@@ -294,7 +331,7 @@ impl AppRoot {
                                                             * OVERLAY_ROW_COVER_RATIO,
                                                         cover_scale,
                                                         gpui::ObjectFit::Contain,
-                                                        4.0,
+                                                        this.visuals.shapes.small,
                                                     )
                                                     .into_any_element(),
                                                 );
@@ -322,12 +359,18 @@ impl AppRoot {
                                                             fonts.queue_title * emphasis,
                                                             fonts.queue_meta * emphasis,
                                                             this.queue_scroll_modal.row_h,
-                                                            if playing {
+                                                            if selected {
+                                                                palette::on_secondary_container()
+                                                            } else if playing {
                                                                 palette::primary()
                                                             } else {
                                                                 palette::on_surface()
                                                             },
-                                                            palette::on_surface_variant(),
+                                                            if selected {
+                                                                palette::on_secondary_container()
+                                                            } else {
+                                                                palette::on_surface_variant()
+                                                            },
                                                             true,
                                                         ))
                                                         .into_any_element(),
@@ -343,14 +386,16 @@ impl AppRoot {
                                 .pb(px(8.0))
                                 .h_full()
                                 .w_full(),
-                            )
-                            .children(ellipsis),
+                                )
+                                .children(ellipsis)
+                                .into_any_element()
+                        },
                     )
                     .child(
                         div()
-                            .px_3()
-                            .py_2()
-                            .text_size(px(10.0))
+                            .px_5()
+                            .py_3()
+                            .text_size(px(fonts.label_small))
                             .text_color(rgb(palette::on_surface_variant()))
                             .child(
                                 "Enter jumps · d d removes · Ctrl-Shift-J/K reorders · q closes",

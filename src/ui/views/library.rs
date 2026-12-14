@@ -4,12 +4,18 @@ use super::super::*;
 use crate::ui::widgets::row_box;
 
 impl AppRoot {
-    pub(in crate::ui) fn list(&self, cx: &Context<Self>, window: &Window) -> impl IntoElement {
-        let title = self.view.scope.label();
-        let hint = "(Shift-J/K) cycle filter";
-        let order = format!("Shift-H / Shift-L  /  {}", self.view.order_label());
-        let selection_count = self.view.selection_item_count();
-        let header = div()
+    /// Shared Material 3 Expressive destination header for the main library
+    /// and artist pages: bold headline title, tonal status/order chips, and
+    /// selection count pill.
+    pub(in crate::ui) fn destination_header_bar(
+        &self,
+        title: &str,
+        hint: &str,
+        order: &str,
+        selection_count: usize,
+    ) -> gpui::Div {
+        let fonts = self.visuals.fonts;
+        div()
             .flex()
             .flex_none()
             .items_center()
@@ -19,52 +25,73 @@ impl AppRoot {
             .px_2()
             .child(
                 div()
-                    .text_size(px(26.0))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(title),
+                    .text_size(px(fonts.headline))
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(rgb(palette::on_surface()))
+                    .child(title.to_string()),
             )
             .child(
                 div()
-                    .text_size(px(11.0))
+                    .text_size(px(fonts.label_medium))
                     .text_color(rgb(palette::on_surface_variant()))
-                    .child(hint),
+                    .child(hint.to_string()),
             )
             .when(self.connection_offline, |this| {
                 this.child(
                     div()
-                        .px_2()
+                        .px_3()
                         .py_1()
                         .rounded_full()
                         .bg(rgb(palette::tertiary_container()))
-                        .text_size(px(11.0))
+                        .text_size(px(fonts.label_medium))
+                        .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(rgb(palette::on_tertiary_container()))
                         .child("Offline · downloads only"),
                 )
             })
             .child(div().flex_1())
-            .child(icon(
-                "outline-shuffle.svg",
-                14.0,
-                palette::on_surface_variant(),
-            ))
             .child(
                 div()
-                    .text_size(px(11.0))
-                    .text_color(rgb(palette::on_surface_variant()))
-                    .child(order),
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_1()
+                    .rounded_full()
+                    .bg(rgb(palette::surface_container_high()))
+                    .child(icon(
+                        "outline-shuffle.svg",
+                        14.0,
+                        palette::on_surface_variant(),
+                    ))
+                    .child(
+                        div()
+                            .text_size(px(fonts.label_medium))
+                            .text_color(rgb(palette::on_surface_variant()))
+                            .child(order.to_string()),
+                    ),
             )
             .when(selection_count > 0, |this| {
                 this.child(
                     div()
-                        .px_2()
+                        .px_3()
                         .py_1()
                         .rounded_full()
                         .bg(rgb(palette::primary()))
-                        .text_size(px(11.0))
+                        .text_size(px(fonts.label_medium))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(rgb(palette::on_primary()))
                         .child(selection_count.to_string()),
                 )
-            });
+            })
+    }
+
+    pub(in crate::ui) fn list(&self, cx: &Context<Self>, window: &Window) -> impl IntoElement {
+        let title = self.view.scope.label();
+        let hint = "(Shift-J/K) cycle filter";
+        let order = format!("Shift-H / Shift-L  /  {}", self.view.order_label());
+        let selection_count = self.view.selection_item_count();
+        let header = self.destination_header_bar(title, hint, &order, selection_count);
 
         if self.view.rows.is_empty() {
             if self.view.loading {
@@ -77,10 +104,22 @@ impl AppRoot {
                     .child(header)
                     .child(loading_skeleton(self.library_scroll.row_h, 8));
             }
-            let message = if let Some(error) = &self.error {
-                error.clone()
+            let shapes = self.visuals.shapes;
+            let fonts = self.visuals.fonts;
+            let body = if let Some(error) = &self.error {
+                div()
+                    .px_4()
+                    .py_3()
+                    .rounded(px(shapes.medium))
+                    .bg(rgb(palette::error_container()))
+                    .text_size(px(fonts.body_medium))
+                    .text_color(rgb(palette::on_error_container()))
+                    .child(error.clone())
             } else {
-                "Nothing here".to_string()
+                div()
+                    .text_size(px(fonts.body_medium))
+                    .text_color(rgb(palette::on_surface_variant()))
+                    .child("Nothing here")
             };
             return div()
                 .flex()
@@ -94,9 +133,7 @@ impl AppRoot {
                         .flex_1()
                         .items_center()
                         .justify_center()
-                        .text_size(px(15.0))
-                        .text_color(rgb(palette::on_surface_variant()))
-                        .child(message),
+                        .child(body),
                 );
         }
 
@@ -240,8 +277,8 @@ impl AppRoot {
                                             .flex()
                                             .items_center()
                                             .h(px(row_box(SectionSurface::Library, row_h).height))
-                                            .px_1()
-                                            .rounded_sm()
+                                            .px_2()
+                                            .rounded(px(this.visuals.shapes.medium))
                                             .bg(rgb(if selected {
                                                 palette::secondary_container()
                                             } else {
@@ -281,8 +318,8 @@ impl AppRoot {
                                         .flex()
                                         .items_center()
                                         .h(px(row_box(SectionSurface::Library, row_h).height))
-                                        .px_1()
-                                        .rounded_sm()
+                                        .px_2()
+                                        .rounded(px(this.visuals.shapes.medium))
                                         .bg(row_bg_color(selected, hover_fill))
                                         .cursor_pointer()
                                         .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
@@ -366,7 +403,7 @@ impl AppRoot {
                 cover_side,
                 paint.cover_scale,
                 gpui::ObjectFit::Contain,
-                4.0,
+                self.visuals.shapes.small,
             )));
         }
         let id_name = match paint.surface {
@@ -376,6 +413,14 @@ impl AppRoot {
             | LineSurface::Queue
             | LineSurface::Lyrics
             | LineSurface::Status => "retained-text",
+        };
+        let (title_color, subtitle_color) = if paint.selected {
+            (
+                palette::on_secondary_container(),
+                palette::on_secondary_container(),
+            )
+        } else {
+            (palette::on_surface(), palette::on_surface_variant())
         };
         let cells = div()
             .flex()
@@ -394,8 +439,8 @@ impl AppRoot {
                 fonts.row_title(paint.flags.compact) * emphasis,
                 fonts.row_subtitle(paint.flags.compact) * emphasis,
                 paint.height,
-                palette::on_surface(),
-                palette::on_surface_variant(),
+                title_color,
+                subtitle_color,
                 paint.flags.compact,
             )));
         body = body.child(cells);
@@ -406,11 +451,11 @@ impl AppRoot {
             trailing = trailing.child(
                 div()
                     .text_size(px(fonts.row_meta * emphasis))
-                    .text_color(rgb(palette::on_surface_variant()))
+                    .text_color(rgb(subtitle_color))
                     .child(highlighted_text(
                         &row.meta,
                         self.line_search.query(),
-                        palette::on_surface_variant(),
+                        subtitle_color,
                         current,
                     )),
             );
@@ -450,18 +495,17 @@ mod tests {
         clock.now = 0.0;
         let behavior = anim::ColorBehavior::new(row_base_fill(0));
 
-        // Even non-hovered row uses surface (0x00RRGGBB) as opaque RGB, not 0xRRGGBBAA.
+        // Non-hovered rows share the calm single M3 `surface` fill (no zebra striping).
         let even_fill = row_hover_fill(&behavior, &clock, 0, false, false);
         let even_bg = row_bg_color(false, even_fill);
         assert_eq!(even_bg, rgb(palette::surface()));
         assert!((even_bg.a - 1.0).abs() < f32::EPSILON);
 
-        // Odd non-hovered row uses surface_container_lowest as opaque RGB.
         let odd_fill = row_hover_fill(&behavior, &clock, 1, false, false);
         let odd_bg = row_bg_color(false, odd_fill);
-        assert_eq!(odd_bg, rgb(palette::surface_container_lowest()));
+        assert_eq!(odd_bg, rgb(palette::surface()));
         assert!((odd_bg.a - 1.0).abs() < f32::EPSILON);
-        assert_ne!(even_bg, odd_bg);
+        assert_eq!(even_bg, odd_bg);
 
         // Hovered unselected row uses the animated hover color as opaque RGB.
         let mut hovered_behavior = anim::ColorBehavior::new(row_base_fill(0));

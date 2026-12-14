@@ -28,10 +28,18 @@ impl AppRoot {
         };
 
         if page.loading && page.rows.is_empty() {
-            return self.page_state_view(page, "Loading…".into(), 15.0);
+            let is_artist = page.descriptor.kind == PageKind::Artist;
+            return div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .px(px(layout.margin_x))
+                .when(is_artist, |this| this.child(self.artist_filter_bar(page)))
+                .child(loading_skeleton(self.page_scroll_modal.row_h, 8))
+                .into_any_element();
         }
         if let Some(error) = &page.error {
-            return self.page_state_view(page, error.clone().into(), 13.0);
+            return self.page_state_view(page, error.clone().into(), true);
         }
 
         let count = page.rows.len();
@@ -45,7 +53,7 @@ impl AppRoot {
                 ),
                 None => profile.empty_text,
             };
-            return self.page_state_view(page, message.into(), 15.0);
+            return self.page_state_view(page, message.into(), false);
         }
 
         let render_cover = |side: f32| -> gpui::AnyElement {
@@ -83,7 +91,7 @@ impl AppRoot {
                     side,
                     1.0,
                     gpui::ObjectFit::Contain,
-                    4.0,
+                    self.visuals.shapes.large,
                 )
             }
             .into_any_element()
@@ -166,9 +174,26 @@ impl AppRoot {
         &self,
         page: &PageState,
         message: gpui::SharedString,
-        text_size: f32,
+        is_error: bool,
     ) -> gpui::AnyElement {
         let is_artist = page.descriptor.kind == PageKind::Artist;
+        let shapes = self.visuals.shapes;
+        let fonts = self.visuals.fonts;
+        let content = if is_error {
+            div()
+                .px_4()
+                .py_3()
+                .rounded(px(shapes.medium))
+                .bg(rgb(palette::error_container()))
+                .text_size(px(fonts.body_medium))
+                .text_color(rgb(palette::on_error_container()))
+                .child(message)
+        } else {
+            div()
+                .text_size(px(fonts.body_medium))
+                .text_color(rgb(palette::on_surface_variant()))
+                .child(message)
+        };
         div()
             .flex()
             .flex_col()
@@ -180,76 +205,22 @@ impl AppRoot {
                     .flex_1()
                     .items_center()
                     .justify_center()
-                    .text_size(px(text_size))
-                    .text_color(rgb(palette::on_surface_variant()))
-                    .child(message),
+                    .child(content),
             )
             .into_any_element()
     }
 
-    /// The artist page's filter/order strip, mirroring the main library strip
-    /// (`views/library.rs::list`): the active sub-scope (`Shift-J/K`), the
-    /// offline badge, the selection count and the order pill (`Shift-H/L`).
+    /// The artist page's filter/order strip, sharing the main library header
+    /// (`views/library.rs::destination_header_bar`).
     fn artist_filter_bar(&self, page: &PageState) -> impl IntoElement {
         let labels = page_profile::artist_filter_labels(page.artist_view.unwrap_or_default());
         let selection_count = self.page_selection_data(false).len();
-        let offline = self.connection_offline;
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_3()
-            .w_full()
-            .h(px(72.0))
-            .px_2()
-            .child(
-                div()
-                    .text_size(px(26.0))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .child(labels.scope),
-            )
-            .child(
-                div()
-                    .text_size(px(11.0))
-                    .text_color(rgb(palette::on_surface_variant()))
-                    .child(labels.scope_hint),
-            )
-            .when(offline, |this| {
-                this.child(
-                    div()
-                        .px_2()
-                        .py_1()
-                        .rounded_full()
-                        .bg(rgb(palette::tertiary_container()))
-                        .text_size(px(11.0))
-                        .text_color(rgb(palette::on_tertiary_container()))
-                        .child("Offline · downloads only"),
-                )
-            })
-            .child(div().flex_1())
-            .child(icon(
-                "outline-shuffle.svg",
-                14.0,
-                palette::on_surface_variant(),
-            ))
-            .child(
-                div()
-                    .text_size(px(11.0))
-                    .text_color(rgb(palette::on_surface_variant()))
-                    .child(labels.order),
-            )
-            .when(selection_count > 0, |this| {
-                this.child(
-                    div()
-                        .px_2()
-                        .py_1()
-                        .rounded_full()
-                        .bg(rgb(palette::primary()))
-                        .text_size(px(11.0))
-                        .text_color(rgb(palette::on_primary()))
-                        .child(selection_count.to_string()),
-                )
-            })
+        self.destination_header_bar(
+            labels.scope,
+            labels.scope_hint,
+            &labels.order,
+            selection_count,
+        )
     }
 
     /// The one page row list. Stacked and split modes only change its parent;
@@ -414,7 +385,7 @@ impl AppRoot {
                             .h(px(box_.height))
                             .mt(px(box_.margin_top))
                             .px_3()
-                            .rounded_sm()
+                            .rounded(px(this.visuals.shapes.medium))
                             .cursor_pointer()
                             .bg(row_bg_color(selected, hover_fill))
                             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {

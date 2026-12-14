@@ -426,7 +426,6 @@ impl AppRoot {
                 cover_side,
                 paint.cover_scale,
                 gpui::ObjectFit::Contain,
-                visuals::Shapes::cover_radius(cover_side),
             )));
         }
         let id_name = match paint.surface {

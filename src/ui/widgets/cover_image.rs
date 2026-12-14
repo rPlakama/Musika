@@ -22,6 +22,7 @@ use gpui::{
 
 use crate::ui::image_cache::{BoundedImageCache, display_edge_for};
 use crate::ui::palette;
+use crate::ui::visuals::Shapes;
 use crate::ui::widgets::media::CoverSource;
 
 pub(crate) struct CoverImage {
@@ -156,7 +157,6 @@ impl CoverImage {
         height: f32,
         scale: f32,
         fit: ObjectFit,
-        radius: f32,
     ) -> Self {
         Self {
             id_name,
@@ -167,10 +167,17 @@ impl CoverImage {
             height,
             scale,
             fit,
-            radius,
+            radius: Shapes::cover_radius(width.min(height)),
             preview: None,
             retained: false,
         }
+    }
+
+    /// Overrides the inherited [`Shapes::cover_radius`] (used by tiled collage
+    /// panes clipped by their outer rounded mosaic).
+    pub(crate) fn with_radius(mut self, radius: f32) -> Self {
+        self.radius = radius;
+        self
     }
 
     /// Paints `preview` (usually the 320 px thumbnail) until the full source

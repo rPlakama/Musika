@@ -335,7 +335,6 @@ impl AppRoot {
                                                         cover_side,
                                                         cover_scale,
                                                         gpui::ObjectFit::Contain,
-                                                        visuals::Shapes::cover_radius(cover_side),
                                                     )
                                                     .into_any_element(),
                                                 );

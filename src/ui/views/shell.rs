@@ -898,7 +898,6 @@ impl AppRoot {
         height: f32,
         scale: f32,
         fit: gpui::ObjectFit,
-        radius: f32,
     ) -> gpui::AnyElement {
         CoverImage::new(
             id_name,
@@ -909,7 +908,6 @@ impl AppRoot {
             height,
             scale,
             fit,
-            radius,
         )
         .with_preview(preview.map(std::sync::Arc::new))
         .retained()
@@ -932,12 +930,9 @@ impl AppRoot {
         width: f32,
         height: f32,
         fit: gpui::ObjectFit,
-        radius: f32,
         fade_id: Option<gpui::SharedString>,
     ) -> gpui::AnyElement {
-        let image = self.cover_view(
-            id_name, index, source, preview, width, height, 1.0, fit, radius,
-        );
+        let image = self.cover_view(id_name, index, source, preview, width, height, 1.0, fit);
         match fade_id {
             Some(id) => div()
                 .child(image)
@@ -1029,7 +1024,6 @@ impl AppRoot {
                                 m.cover_side,
                                 m.cover_side,
                                 gpui::ObjectFit::Contain,
-                                visuals::Shapes::cover_radius(m.cover_side),
                                 cover_fade,
                             ))
                             .child(

@@ -436,8 +436,8 @@ pub(crate) fn collage_art_from_sources(
                 pane.h,
                 1.0,
                 gpui::ObjectFit::Cover,
-                0.0,
             )
+            .with_radius(0.0)
             .into_any_element(),
             None => div()
                 .size_full()

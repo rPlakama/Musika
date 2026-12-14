@@ -6,6 +6,14 @@
 
 use crate::ui::anim::{Curve, STANDARD_MS};
 
+/// Primary UI typeface shared by every text surface and custom text element.
+pub const FONT_FAMILY: &str = "Overused Grotesk Roman";
+
+/// Base GPUI [`gpui::Font`] using [`FONT_FAMILY`].
+pub fn ui_font() -> gpui::Font {
+    gpui::font(FONT_FAMILY)
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Visuals {
     pub fonts: Fonts,
@@ -20,11 +28,7 @@ pub struct Visuals {
 /// scattering ad-hoc `rounded_sm` / `rounded_md` / `px(4.0)` literals.
 #[derive(Debug, Clone, Copy)]
 pub struct Shapes {
-    /// Subtle rounding (4px): progress tracks, compact indicators.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "central M3 shape scale token")
-    )]
+    /// Subtle rounding (4px): progress tracks, compact indicators, debug HUD.
     pub extra_small: f32,
     /// Small containers (8px): row cover art, snackbars, compact chips.
     pub small: f32,

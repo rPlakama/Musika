@@ -998,7 +998,6 @@ impl AppRoot {
                         progress,
                         self.seek_preview(),
                         m.progress_h,
-                        true,
                     )),
             )
             .child(

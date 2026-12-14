@@ -144,15 +144,11 @@ impl AppRoot {
             let selected = index == self.settings_cursor;
             let row_h = fonts.body_medium * 1.25 + 16.0;
             panel = panel.child(
-                div()
+                row_surface(row_h)
                     .id(("settings-row", index))
-                    .w_full()
                     .px_3()
                     .py_2()
-                    .rounded(px(visuals::Shapes::squircle_radius(row_h)))
                     .cursor_pointer()
-                    .flex()
-                    .items_center()
                     .justify_between()
                     .when(selected, |row| {
                         row.bg(rgb(palette::secondary_container()))
@@ -475,12 +471,9 @@ impl AppRoot {
             .visible_suggestions()
             .map(|(index, suggestion)| {
                 let selected = index == self.command_line.selected;
-                div()
+                row_surface(row_h)
                     .h(px(row_h))
                     .px(px(self.win_w * 0.04))
-                    .rounded(px(visuals::Shapes::squircle_radius(row_h)))
-                    .flex()
-                    .items_center()
                     .gap(px(bar_h * 0.12))
                     .bg(if selected {
                         rgb(palette::secondary_container())
@@ -774,7 +767,7 @@ impl AppRoot {
             .size_full()
             .bg(rgb(palette::background()))
             .text_color(rgb(palette::on_surface()))
-            .font_family("Overused Grotesk Roman")
+            .font_family(visuals::FONT_FAMILY)
             .flex()
             .items_center()
             .justify_center()

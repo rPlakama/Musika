@@ -146,7 +146,7 @@ impl FrameHud {
             .top(px(8.0))
             .left(px(8.0))
             .w(px(190.0))
-            .rounded(px(4.0))
+            .rounded(px(crate::ui::visuals::Shapes::default().extra_small))
             .border_1()
             .border_color(gpui::hsla(0.0, 0.0, 1.0, 0.14))
             .bg(gpui::hsla(0.0, 0.0, 0.0, 0.34))

@@ -275,7 +275,7 @@ impl AppRoot {
                         .child(format_time(position)),
                 )
                 .child(
-                    progress_bar(progress_ratio, self.seek_preview(), 6.0, true)
+                    progress_bar(progress_ratio, self.seek_preview(), 6.0)
                         .flex_1()
                         .min_w(px(80.0)),
                 )
@@ -485,7 +485,10 @@ impl AppRoot {
                                                         .py(px(1.0))
                                                         .rounded_full()
                                                         .bg(rgb(palette::secondary_container()))
-                                                        .text_size(px(12.0))
+                                                        .text_size(px(self
+                                                            .visuals
+                                                            .fonts
+                                                            .label_medium))
                                                         .font_weight(gpui::FontWeight::MEDIUM)
                                                         .text_color(rgb(
                                                             palette::on_secondary_container(),

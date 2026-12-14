@@ -13,8 +13,8 @@ use crate::ui::anim;
 use crate::ui::metrics;
 use crate::ui::palette;
 use crate::ui::row_bg_color;
-use crate::ui::visuals::{Fonts, Shapes};
-use crate::ui::widgets::media::{icon, icon_rotated};
+use crate::ui::visuals::Fonts;
+use crate::ui::widgets::media::{icon, icon_rotated, row_surface};
 
 /// Which list surface paints the header. Decides the exact outer box and the
 /// element id namespace.
@@ -235,18 +235,14 @@ pub(crate) fn section_header_row(paint: SectionHeaderPaint<'_>) -> Stateful<Div>
                 .child(paint.section.count.to_string()),
         );
     let row_h = header_height(paint.surface, paint.fonts);
-    let mut row = div()
+    let mut row = row_surface(row_h)
         .id(gpui::ElementId::named_usize(
             paint.surface.id_name(),
             paint.section_idx,
         ))
-        .w_full()
-        .flex()
-        .items_center()
         .px(px(geometry.padding_x))
         .pt(px(geometry.padding_top))
         .pb(px(geometry.padding_bottom))
-        .rounded(px(Shapes::squircle_radius(row_h)))
         .when(paint.foldable, |row| row.cursor_pointer())
         .when(paint.selected, |row| {
             row.bg(rgb(palette::secondary_container()))

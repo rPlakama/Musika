@@ -3,17 +3,6 @@
 use super::super::*;
 use crate::ui::widgets::row_box;
 
-/// `AppRoot::hovered_row` is one plain `Option<usize>` shared by every list
-/// surface, so raw paint indices bleed between queue/search/library. Queue
-/// indices are tagged into the top bits; library rows keep plain indices and
-/// can therefore never equal a queue hover (and vice versa). The tag is local
-/// to this module: every comparison against it happens here.
-const QUEUE_HOVER_TAG: usize = 1 << (usize::BITS - 4);
-
-fn queue_hover_id(index: usize) -> usize {
-    QUEUE_HOVER_TAG | index
-}
-
 /// Drawer header position label. An empty queue must read `0 / 0`; the plain
 /// `current + 1` formula painted the off-by-one `1 / 0`.
 fn queue_position_label(current: usize, count: usize) -> String {
@@ -244,7 +233,7 @@ impl AppRoot {
                                         let downloaded =
                                             this.marks.downloaded(&track.id, &track.album_id);
                                         let hovered =
-                                            this.hovered_row == Some(queue_hover_id(index));
+                                            this.is_row_hovered(LineSurface::Queue, index);
                                         let active = selected || hovered;
                                         let (scale, text_scale) =
                                             this.row_emphasis(LineSurface::Queue, 0, index, active);
@@ -274,7 +263,7 @@ impl AppRoot {
                                             &this.clock,
                                         );
                                         fold_row_children(
-                                            div()
+                                            row_surface(row_geometry.height)
                                                 .id(gpui::ElementId::named_usize(
                                                     if selected {
                                                         "queue-row-selected"
@@ -283,15 +272,9 @@ impl AppRoot {
                                                     },
                                                     index,
                                                 ))
-                                                .flex()
-                                                .w_full()
-                                                .items_center()
                                                 .gap_2()
                                                 .h(px(row_geometry.height))
                                                 .px_3()
-                                                .rounded(px(visuals::Shapes::squircle_radius(
-                                                    row_geometry.height,
-                                                )))
                                                 .cursor_pointer()
                                                 .when(selected, |this| {
                                                     this.bg(rgb(palette::secondary_container()))
@@ -301,14 +284,11 @@ impl AppRoot {
                                                 })
                                                 .on_hover(cx.listener(
                                                     move |this, hovered: &bool, _, cx| {
-                                                        if *hovered {
-                                                            this.hovered_row =
-                                                                Some(queue_hover_id(index));
-                                                        } else if this.hovered_row
-                                                            == Some(queue_hover_id(index))
-                                                        {
-                                                            this.hovered_row = None;
-                                                        }
+                                                        this.set_row_hovered(
+                                                            LineSurface::Queue,
+                                                            index,
+                                                            *hovered,
+                                                        );
                                                         cx.notify();
                                                     },
                                                 ))
@@ -408,7 +388,7 @@ impl AppRoot {
 
 #[cfg(test)]
 mod tests {
-    use super::{QUEUE_HOVER_TAG, queue_hover_id, queue_position_label};
+    use super::queue_position_label;
 
     #[test]
     fn empty_queue_header_reads_zero_of_zero() {
@@ -419,14 +399,5 @@ mod tests {
     fn queue_header_is_one_based_for_a_playing_row() {
         assert_eq!(queue_position_label(0, 3), "1 / 3");
         assert_eq!(queue_position_label(2, 3), "3 / 3");
-    }
-
-    #[test]
-    fn queue_hover_ids_cannot_collide_with_plain_paint_indices() {
-        for index in [0, 1, 17, 9999] {
-            assert_ne!(queue_hover_id(index), index);
-        }
-        assert_eq!(queue_hover_id(0), QUEUE_HOVER_TAG);
-        assert_ne!(queue_hover_id(0), queue_hover_id(1));
     }
 }

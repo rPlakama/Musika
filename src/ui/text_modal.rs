@@ -11,7 +11,7 @@ use gpui::{HighlightStyle, StyledText, TextRun, Window, div, font, prelude::*, p
 
 use crate::ui::palette;
 
-const FONT_FAMILY: &str = "Overused Grotesk Roman";
+use crate::ui::visuals::FONT_FAMILY;
 const CARET_WIDTH: f32 = 2.0;
 
 /// Editable command-line text with a caret and selection.

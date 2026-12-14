@@ -548,7 +548,7 @@ impl Render for AppRoot {
             .flex_col()
             .size_full()
             .bg(rgb(palette::background()))
-            .font_family("Overused Grotesk Roman")
+            .font_family(visuals::FONT_FAMILY)
             .text_color(rgb(palette::on_surface()))
             .child(top)
             .child(body)

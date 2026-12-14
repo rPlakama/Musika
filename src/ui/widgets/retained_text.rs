@@ -235,11 +235,11 @@ impl RetainedText {
 
     fn shape(&self, width: Pixels, window: &Window) -> CachedText {
         let title_font = if self.selected {
-            gpui::font("Overused Grotesk Roman").bold()
+            crate::ui::visuals::ui_font().bold()
         } else {
-            gpui::font("Overused Grotesk Roman")
+            crate::ui::visuals::ui_font()
         };
-        let subtitle_font = gpui::font("Overused Grotesk Roman");
+        let subtitle_font = crate::ui::visuals::ui_font();
         let title_runs = runs(
             &self.title,
             &self.query,

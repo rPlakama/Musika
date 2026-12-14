@@ -219,3 +219,50 @@ async fn delete_missing(
     tx.commit().await?;
     Ok(stale.len())
 }
+
+/// Reads one value from a `(key, value)` metadata table (`table` is a
+/// compile-time constant).
+pub async fn meta_get<'e, E>(executor: E, table: &'static str, key: &str) -> Result<Option<String>>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Sqlite>,
+{
+    let sql = format!("SELECT value FROM {table} WHERE key = ?1");
+    let value = sqlx::query_scalar(AssertSqlSafe(sql))
+        .bind(key)
+        .fetch_optional(executor)
+        .await?;
+    Ok(value)
+}
+
+/// Reads one integer-valued metadata row; malformed values count as absent.
+pub async fn meta_get_i64<'e, E>(executor: E, table: &'static str, key: &str) -> Result<Option<i64>>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Sqlite>,
+{
+    Ok(meta_get(executor, table, key)
+        .await?
+        .and_then(|value| value.trim().parse().ok()))
+}
+
+/// Upserts one `(key, value)` row into a metadata table (`table` is a
+/// compile-time constant).
+pub async fn meta_set<'e, E>(
+    executor: E,
+    table: &'static str,
+    key: &str,
+    value: &str,
+) -> Result<()>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Sqlite>,
+{
+    let sql = format!(
+        "INSERT INTO {table} (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value"
+    );
+    sqlx::query(AssertSqlSafe(sql))
+        .bind(key)
+        .bind(value)
+        .execute(executor)
+        .await?;
+    Ok(())
+}

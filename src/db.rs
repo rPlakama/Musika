@@ -272,19 +272,15 @@ fn remove_legacy_db(path: &Path) {
 }
 
 async fn meta_flag(pool: &SqlitePool) -> Result<bool> {
-    let value: Option<String> =
-        sqlx::query_scalar("SELECT value FROM meta WHERE key = 'legacy_absorbed'")
-            .fetch_optional(pool)
-            .await?;
-    Ok(value.is_some())
+    Ok(crate::cache::meta_get(pool, "meta", "legacy_absorbed")
+        .await?
+        .is_some())
 }
 
 async fn media_meta_flag(pool: &SqlitePool) -> Result<bool> {
-    let value: Option<String> =
-        sqlx::query_scalar("SELECT value FROM media_meta WHERE key = 'legacy_absorbed'")
-            .fetch_optional(pool)
-            .await?;
-    Ok(value.is_some())
+    Ok(crate::cache::meta_get(pool, "media_meta", "legacy_absorbed")
+        .await?
+        .is_some())
 }
 
 pub(crate) async fn import_file(

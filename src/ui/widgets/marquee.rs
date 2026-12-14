@@ -97,7 +97,7 @@ struct MarqueeCache {
 impl MarqueeCache {
     fn shape(key: MarqueeKey, window: &Window) -> Self {
         let weight = gpui::FontWeight(f32::from_bits(key.weight));
-        let mut font = gpui::font("Overused Grotesk Roman");
+        let mut font = crate::ui::visuals::ui_font();
         font.weight = weight;
         let color = gpui::rgb(key.color).into();
         let run = TextRun {
@@ -182,7 +182,7 @@ pub(crate) fn line_width(window: &Window, text: &str, size: f32, weight: f32) ->
     }) {
         return cached;
     }
-    let mut font = gpui::font("Overused Grotesk Roman");
+    let mut font = crate::ui::visuals::ui_font();
     font.weight = gpui::FontWeight(weight);
     let color = gpui::rgb(0).into();
     let run = TextRun {

@@ -161,23 +161,11 @@ pub async fn rebuild_from_library(pool: &SqlitePool) -> Result<()> {
 
 /// One integer-valued `meta` row; malformed/missing values count as absent.
 async fn read_revision(pool: &SqlitePool, key: &str) -> Result<Option<i64>> {
-    let value: Option<String> = sqlx::query_scalar("SELECT value FROM meta WHERE key = ?1")
-        .bind(key)
-        .fetch_optional(pool)
-        .await?;
-    Ok(value.and_then(|value| value.trim().parse().ok()))
+    crate::cache::meta_get_i64(pool, "meta", key).await
 }
 
 async fn write_revision(pool: &SqlitePool, key: &str, revision: i64) -> Result<()> {
-    sqlx::query(
-        "INSERT INTO meta (key, value) VALUES (?1, ?2)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-    )
-    .bind(key)
-    .bind(revision.to_string())
-    .execute(pool)
-    .await?;
-    Ok(())
+    crate::cache::meta_set(pool, "meta", key, &revision.to_string()).await
 }
 
 /// The revision alone is not enough to trust an existing table: a wipe that

@@ -488,23 +488,11 @@ async fn song_lyrics_supported(dbs: &Dbs, client: &SubsonicClient) -> bool {
 }
 
 async fn meta_get(pool: &SqlitePool, key: &str) -> Result<Option<String>> {
-    let value: Option<String> = sqlx::query_scalar("SELECT value FROM lyrics_meta WHERE key = ?1")
-        .bind(key)
-        .fetch_optional(pool)
-        .await?;
-    Ok(value)
+    crate::cache::meta_get(pool, "lyrics_meta", key).await
 }
 
 async fn meta_set(pool: &SqlitePool, key: &str, value: &str) -> Result<()> {
-    sqlx::query(
-        "INSERT INTO lyrics_meta (key, value) VALUES (?1, ?2)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-    )
-    .bind(key)
-    .bind(value)
-    .execute(pool)
-    .await?;
-    Ok(())
+    crate::cache::meta_set(pool, "lyrics_meta", key, value).await
 }
 
 // ---------------------------------------------------------------------------

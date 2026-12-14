@@ -126,14 +126,7 @@ impl AppRoot {
             let shapes = self.visuals.shapes;
             let fonts = self.visuals.fonts;
             let body = if let Some(error) = &self.error {
-                div()
-                    .px_4()
-                    .py_3()
-                    .rounded(px(shapes.medium))
-                    .bg(rgb(palette::error_container()))
-                    .text_size(px(fonts.body_medium))
-                    .text_color(rgb(palette::on_error_container()))
-                    .child(error.clone())
+                error_banner(error.clone(), shapes, fonts)
             } else {
                 div()
                     .text_size(px(fonts.body_medium))
@@ -274,7 +267,7 @@ impl AppRoot {
                                         .list
                                         .selection
                                         .contains(this.view.list.cursor, display_index);
-                                let hovered = this.hovered_row == Some(index);
+                                let hovered = this.is_row_hovered(LineSurface::Library, index);
                                 let transform = row_fold_transform(
                                     &this.library_fold_motion,
                                     &this.view.sections,
@@ -291,16 +284,10 @@ impl AppRoot {
                                     perf::request_frame(window, "library-window-hole");
                                     let row_box_h = row_box(SectionSurface::Library, row_h).height;
                                     return fold_row(
-                                        div()
+                                        row_surface(row_box_h)
                                             .id(index)
-                                            .w_full()
-                                            .flex()
-                                            .items_center()
                                             .h(px(row_box_h))
                                             .px_2()
-                                            .rounded(px(visuals::Shapes::squircle_radius(
-                                                row_box_h,
-                                            )))
                                             .bg(rgb(if selected {
                                                 palette::secondary_container()
                                             } else {
@@ -328,7 +315,7 @@ impl AppRoot {
                                 );
                                 let row_box_h = row_box(SectionSurface::Library, row_h).height;
                                 fold_row(
-                                    div()
+                                    row_surface(row_box_h)
                                         .id(gpui::ElementId::named_usize(
                                             if selected {
                                                 "library-row-selected"
@@ -337,12 +324,8 @@ impl AppRoot {
                                             },
                                             index,
                                         ))
-                                        .w_full()
-                                        .flex()
-                                        .items_center()
                                         .h(px(row_box_h))
                                         .px_2()
-                                        .rounded(px(visuals::Shapes::squircle_radius(row_box_h)))
                                         .bg(row_bg_color(selected, hover_fill))
                                         .cursor_pointer()
                                         .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
@@ -353,11 +336,11 @@ impl AppRoot {
                                                 selected,
                                                 *hovered,
                                             );
-                                            if *hovered {
-                                                this.hovered_row = Some(index);
-                                            } else if this.hovered_row == Some(index) {
-                                                this.hovered_row = None;
-                                            }
+                                            this.set_row_hovered(
+                                                LineSurface::Library,
+                                                index,
+                                                *hovered,
+                                            );
                                             cx.notify();
                                         }))
                                         .on_click(cx.listener(move |this, _, _, cx| {

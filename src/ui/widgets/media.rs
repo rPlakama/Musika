@@ -586,27 +586,51 @@ pub(crate) fn transport_controls(
         .into_any_element()
 }
 
+/// Shared row container inheriting the 3% squircle corner radius for a given
+/// row height. Callers attach ids, padding, height, and interaction handlers.
+pub(crate) fn row_surface(height: f32) -> gpui::Div {
+    div()
+        .w_full()
+        .flex()
+        .items_center()
+        .rounded(px(visuals::Shapes::squircle_radius(height)))
+}
+
+/// Shared inline error banner used by library and page surfaces.
+pub(crate) fn error_banner(
+    message: impl Into<gpui::SharedString>,
+    shapes: visuals::Shapes,
+    fonts: visuals::Fonts,
+) -> gpui::Div {
+    div()
+        .px_4()
+        .py_3()
+        .rounded(px(shapes.medium))
+        .bg(rgb(palette::error_container()))
+        .text_size(px(fonts.body_medium))
+        .text_color(rgb(palette::on_error_container()))
+        .child(message.into())
+}
+
 /// The playback progress bar, including the held-seek ghost band. The caller
-/// positions/sizes the returned bar; `rounded` keeps the fullscreen strip's
-/// pill shape while the bottom thin strip stays square.
+/// positions/sizes the returned bar.
 pub(crate) fn progress_bar(
     progress: f32,
     ghost: Option<(f32, f32)>,
     height: f32,
-    rounded: bool,
 ) -> gpui::Div {
     div()
         .relative()
         .w_full()
         .h(px(height))
         .bg(rgb(palette::surface_container_high()))
-        .when(rounded, |this| this.rounded_full())
+        .rounded_full()
         .child(
             div()
                 .h_full()
                 .w(relative(progress))
                 .bg(rgb(palette::primary()))
-                .when(rounded, |this| this.rounded_full()),
+                .rounded_full(),
         )
         .when_some(ghost, |this, (start, length)| {
             this.child(
@@ -618,7 +642,7 @@ pub(crate) fn progress_bar(
                     .w(relative(length))
                     .bg(rgb(palette::primary()))
                     .opacity(0.30)
-                    .when(rounded, |this| this.rounded_full()),
+                    .rounded_full(),
             )
         })
 }

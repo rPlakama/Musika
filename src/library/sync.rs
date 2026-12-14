@@ -250,7 +250,7 @@ pub async fn write_mirror(pool: &SqlitePool) -> Result<()> {
     let path = crate::db::mirror_path()?;
     let revision = library_revision(pool).await?;
     if let Some(revision) = revision
-        && meta_revision(pool, "mirror_rev").await? == Some(revision)
+        && crate::cache::meta_get_i64(pool, "meta", "mirror_rev").await? == Some(revision)
         && tokio::fs::try_exists(&path).await.unwrap_or(false)
     {
         return Ok(());
@@ -299,24 +299,7 @@ pub(super) async fn upsert_meta<'e, E>(executor: E, key: &str, value: &str) -> R
 where
     E: sqlx::Executor<'e, Database = sqlx::Sqlite>,
 {
-    sqlx::query(
-        "INSERT INTO meta (key, value) VALUES (?1, ?2)
-         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-    )
-    .bind(key)
-    .bind(value)
-    .execute(executor)
-    .await?;
-    Ok(())
-}
-
-/// Reads one integer-valued `meta` row; malformed values count as absent.
-async fn meta_revision(pool: &SqlitePool, key: &str) -> Result<Option<i64>> {
-    let value: Option<String> = sqlx::query_scalar("SELECT value FROM meta WHERE key = ?1")
-        .bind(key)
-        .fetch_optional(pool)
-        .await?;
-    Ok(value.and_then(|value| value.trim().parse().ok()))
+    crate::cache::meta_set(executor, "meta", key, value).await
 }
 
 /// Current library revision (`meta.library_rev`): a monotonic counter bumped
@@ -324,18 +307,17 @@ async fn meta_revision(pool: &SqlitePool, key: &str) -> Result<Option<i64>> {
 /// FTS table, the `index.txt` mirror, the in-memory search catalog) record the
 /// revision they were built from and skip an unchanged rebuild (N-16).
 pub async fn library_revision(pool: &SqlitePool) -> Result<Option<i64>> {
-    meta_revision(pool, "library_rev").await
+    crate::cache::meta_get_i64(pool, "meta", "library_rev").await
 }
 
 /// Seeds [`library_revision`] on a pre-revision database. Without this, a
 /// no-op sync would leave the revision unknown (`None`) forever and the
 /// derived caches could never start short-circuiting on an upgraded library.
 async fn ensure_library_revision(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<()> {
-    let current: Option<String> =
-        sqlx::query_scalar("SELECT value FROM meta WHERE key = 'library_rev'")
-            .fetch_optional(&mut **tx)
-            .await?;
-    if current.is_none() {
+    if crate::cache::meta_get(&mut **tx, "meta", "library_rev")
+        .await?
+        .is_none()
+    {
         upsert_meta(&mut **tx, "library_rev", "1").await?;
     }
     Ok(())
@@ -343,12 +325,8 @@ async fn ensure_library_revision(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -
 
 /// Bumps [`library_revision`] inside the sync transaction.
 async fn bump_library_revision(tx: &mut sqlx::Transaction<'_, sqlx::Sqlite>) -> Result<()> {
-    let current: Option<String> =
-        sqlx::query_scalar("SELECT value FROM meta WHERE key = 'library_rev'")
-            .fetch_optional(&mut **tx)
-            .await?;
-    let next = current
-        .and_then(|value| value.trim().parse::<i64>().ok())
+    let next = crate::cache::meta_get_i64(&mut **tx, "meta", "library_rev")
+        .await?
         .unwrap_or(0)
         .saturating_add(1);
     upsert_meta(&mut **tx, "library_rev", &next.to_string()).await

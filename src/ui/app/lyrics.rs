@@ -143,7 +143,7 @@ impl AppRoot {
         }
         let mut wrapper = window
             .text_system()
-            .line_wrapper(gpui::font("Overused Grotesk Roman"), px(size));
+            .line_wrapper(visuals::ui_font(), px(size));
         wrapper
             .wrap_line(&[gpui::LineFragment::text(text)], px(width))
             .count()

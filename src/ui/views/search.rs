@@ -8,16 +8,6 @@ use super::super::*;
 /// follow target 46/98 px rows while the list actually painted 56 px rows.
 const SEARCH_ROW_H: f32 = 56.0;
 
-/// `AppRoot::hovered_row` is one plain `Option<usize>` shared by every list
-/// surface, so raw paint indices bleed between search/queue/library. Search
-/// indices are tagged into the top bits (a different region than the queue's
-/// tag); library rows keep plain indices and cannot equal a search hover.
-const SEARCH_HOVER_TAG: usize = 2 << (usize::BITS - 4);
-
-fn search_hover_id(index: usize) -> usize {
-    SEARCH_HOVER_TAG | index
-}
-
 /// Nominal height of the floating panel: field, scope chips, the fixed
 /// five-row list, the "Most Played" caption and the footer. On short windows
 /// the panel is anchored 14% from the top, so its nominal height can run off
@@ -123,26 +113,18 @@ impl AppRoot {
         let cover =
             cover_source_with_remote(&row.cover_url, &row.cover_remote).map(std::sync::Arc::new);
         let cover_side = row_h * OVERLAY_ROW_COVER_RATIO;
-        div()
+        row_surface(row_h)
             .id(("search-row", index))
-            .flex()
-            .w_full()
-            .items_center()
             .gap_3()
             .h(px(row_h))
             .px_3()
-            .rounded(px(visuals::Shapes::squircle_radius(row_h)))
             .cursor_pointer()
             .when(selected, |this| this.bg(rgb(palette::primary_container())))
             .when(hovered && !selected, |this| {
                 this.bg(rgb(palette::surface_container_high()))
             })
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                if *hovered {
-                    this.hovered_row = Some(search_hover_id(index));
-                } else if this.hovered_row == Some(search_hover_id(index)) {
-                    this.hovered_row = None;
-                }
+                this.set_row_hovered(LineSurface::Search, index, *hovered);
                 cx.notify();
             }))
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -273,7 +255,7 @@ impl AppRoot {
                     for index in range {
                         let Some(row) = rows.get(index) else { break };
                         let selected = index == cursor || search.selection.contains(cursor, index);
-                        let hovered = this.hovered_row == Some(search_hover_id(index));
+                        let hovered = this.is_row_hovered(LineSurface::Search, index);
                         let active = selected || hovered;
                         let (scale, text_scale) =
                             this.row_emphasis(LineSurface::Search, scope, index, active);
@@ -444,9 +426,7 @@ impl AppRoot {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        SEARCH_HOVER_TAG, SEARCH_ROW_H, search_empty_label, search_hover_id, search_panel_height,
-    };
+    use super::{SEARCH_ROW_H, search_empty_label, search_panel_height};
     use crate::model::SEARCH_VISIBLE_ROWS;
 
     #[test]
@@ -471,14 +451,5 @@ mod tests {
     fn empty_most_played_view_has_its_own_label() {
         assert_eq!(search_empty_label(true), "Nothing played yet");
         assert_eq!(search_empty_label(false), "No Results");
-    }
-
-    #[test]
-    fn search_hover_ids_cannot_collide_with_plain_paint_indices() {
-        for index in [0, 1, 17, 9999] {
-            assert_ne!(search_hover_id(index), index);
-        }
-        assert_eq!(search_hover_id(0), SEARCH_HOVER_TAG);
-        assert_ne!(search_hover_id(0), search_hover_id(1));
     }
 }

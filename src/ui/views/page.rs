@@ -179,14 +179,7 @@ impl AppRoot {
         let shapes = self.visuals.shapes;
         let fonts = self.visuals.fonts;
         let content = if is_error {
-            div()
-                .px_4()
-                .py_3()
-                .rounded(px(shapes.medium))
-                .bg(rgb(palette::error_container()))
-                .text_size(px(fonts.body_medium))
-                .text_color(rgb(palette::on_error_container()))
-                .child(message)
+            error_banner(message, shapes, fonts)
         } else {
             div()
                 .text_size(px(fonts.body_medium))
@@ -367,7 +360,7 @@ impl AppRoot {
                         &this.clock,
                     );
                     fold_row(
-                        div()
+                        row_surface(box_.height)
                             .id(gpui::ElementId::named_usize(
                                 if selected {
                                     "page-row-selected"
@@ -376,13 +369,9 @@ impl AppRoot {
                                 },
                                 index,
                             ))
-                            .w_full()
-                            .flex()
-                            .items_center()
                             .h(px(box_.height))
                             .mt(px(box_.margin_top))
                             .px_3()
-                            .rounded(px(visuals::Shapes::squircle_radius(box_.height)))
                             .cursor_pointer()
                             .bg(row_bg_color(selected, hover_fill))
                             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {

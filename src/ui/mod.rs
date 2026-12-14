@@ -62,7 +62,8 @@ use self::widgets::marquee::{MarqueeText, line_width};
 use self::widgets::media::{
     CoverRole, CoverSource, RowMarks, collage_art_from_sources, cover_source_with_remote,
     format_time, full_cover_source_with_remote, highlighted_text, icon, icon_rotated,
-    loading_placeholder, loading_skeleton, page_key, progress_bar, repeat_label, row_mark_icons,
+    error_banner, loading_placeholder, loading_skeleton, page_key, progress_bar, repeat_label,
+    row_mark_icons, row_surface,
     spinning_icon, transport_controls, transport_controls_width, volume_meter,
 };
 use self::widgets::retained_icon::RetainedIcon;
@@ -1344,7 +1345,7 @@ struct AppRoot {
     clock: anim::Clock,
     palette_motion: palette::PaletteMotion,
     palette_cover: Option<String>,
-    hovered_row: Option<usize>,
+    hovered_row: Option<(LineSurface, usize)>,
     hovered_page: Option<usize>,
     pending_page_reveal: Option<PendingReveal>,
     /// (playlist id, cursor row, keep selection) to apply when an edited
@@ -1523,6 +1524,25 @@ struct AppRoot {
     activation_observed: bool,
     #[cfg(debug_assertions)]
     frame_hud: debug::FrameHud,
+}
+
+impl AppRoot {
+    pub(in crate::ui) fn is_row_hovered(&self, surface: LineSurface, index: usize) -> bool {
+        self.hovered_row == Some((surface, index))
+    }
+
+    pub(in crate::ui) fn set_row_hovered(
+        &mut self,
+        surface: LineSurface,
+        index: usize,
+        hovered: bool,
+    ) {
+        if hovered {
+            self.hovered_row = Some((surface, index));
+        } else if self.hovered_row == Some((surface, index)) {
+            self.hovered_row = None;
+        }
+    }
 }
 
 impl AppRoot {

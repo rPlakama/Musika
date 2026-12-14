@@ -7,7 +7,6 @@ use super::super::*;
 const PLAYER_ROW_GAP: f32 = 8.0;
 /// Room between the metadata text and its focus hairline.
 const UNDERLINE_GAP: f32 = 6.0;
-const COVER_RADIUS: f32 = 0.0;
 
 impl AppRoot {
     pub(in crate::ui) fn lyric_line_elements(
@@ -238,7 +237,8 @@ impl AppRoot {
             .unwrap_or_default();
         let focus = self.visuals.focus;
         let underline_fade = focus.line_fade.min(metadata_width * 0.25);
-        let ring_radius = COVER_RADIUS + focus.ring_inset;
+        let cover_radius = visuals::Shapes::squircle_radius(layout.cover_side);
+        let ring_radius = cover_radius + focus.ring_inset;
         // The floating lyrics overlay is a focused view of the same document;
         // fade the inline column out with the scrim so the two lyric columns
         // never ghost through each other. The cover/player column and the
@@ -378,7 +378,7 @@ impl AppRoot {
                                                 layout.cover_side,
                                                 layout.cover_side,
                                                 gpui::ObjectFit::Contain,
-                                                COVER_RADIUS,
+                                                cover_radius,
                                                 cover_fade,
                                             )),
                                     )

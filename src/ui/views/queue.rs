@@ -287,6 +287,9 @@ impl AppRoot {
                                                 .gap_2()
                                                 .h(px(row_geometry.height))
                                                 .px_3()
+                                                .rounded(px(visuals::Shapes::squircle_radius(
+                                                    row_geometry.height,
+                                                )))
                                                 .cursor_pointer()
                                                 .when(selected, |this| {
                                                     this.bg(rgb(palette::secondary_container()))
@@ -318,19 +321,21 @@ impl AppRoot {
                                             transform,
                                             {
                                                 let mut content = Vec::with_capacity(3);
+                                                let cover_side = this.queue_scroll_modal.row_h
+                                                    * OVERLAY_ROW_COVER_RATIO;
                                                 content.push(
                                                     CoverImage::new(
                                                         "retained-cover-queue",
                                                         index,
                                                         cover,
                                                         this.image_cache.clone(),
-                                                        this.queue_scroll_modal.row_h
-                                                            * OVERLAY_ROW_COVER_RATIO,
-                                                        this.queue_scroll_modal.row_h
-                                                            * OVERLAY_ROW_COVER_RATIO,
+                                                        cover_side,
+                                                        cover_side,
                                                         cover_scale,
                                                         gpui::ObjectFit::Contain,
-                                                        0.0,
+                                                        visuals::Shapes::squircle_radius(
+                                                            cover_side,
+                                                        ),
                                                     )
                                                     .into_any_element(),
                                                 );

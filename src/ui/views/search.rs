@@ -122,6 +122,7 @@ impl AppRoot {
         let cover_scale = self.visuals.search_cover_scale(scale);
         let cover =
             cover_source_with_remote(&row.cover_url, &row.cover_remote).map(std::sync::Arc::new);
+        let cover_side = row_h * OVERLAY_ROW_COVER_RATIO;
         div()
             .id(("search-row", index))
             .flex()
@@ -130,6 +131,7 @@ impl AppRoot {
             .gap_3()
             .h(px(row_h))
             .px_3()
+            .rounded(px(visuals::Shapes::squircle_radius(row_h)))
             .cursor_pointer()
             .when(selected, |this| this.bg(rgb(palette::primary_container())))
             .when(hovered && !selected, |this| {
@@ -155,11 +157,11 @@ impl AppRoot {
                 index,
                 cover,
                 self.image_cache.clone(),
-                row_h * OVERLAY_ROW_COVER_RATIO,
-                row_h * OVERLAY_ROW_COVER_RATIO,
+                cover_side,
+                cover_side,
                 cover_scale,
                 gpui::ObjectFit::Contain,
-                0.0,
+                visuals::Shapes::squircle_radius(cover_side),
             ))
             .child(
                 div()

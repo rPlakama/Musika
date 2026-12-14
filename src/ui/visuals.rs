@@ -36,6 +36,18 @@ pub struct Shapes {
     pub extra_large: f32,
 }
 
+impl Shapes {
+    /// Corner ratio for segments without an explicit M3 shape token
+    /// (list rows, section headers, and cover art surfaces).
+    pub const SQUIRCLE_RATIO: f32 = 0.03;
+
+    /// 3% squircle corner radius derived from a segment's shorter extent
+    /// (side length for square covers, row height for full-width rows).
+    pub fn squircle_radius(extent: f32) -> f32 {
+        extent.max(0.0) * Self::SQUIRCLE_RATIO
+    }
+}
+
 impl Default for Shapes {
     fn default() -> Self {
         Self {
@@ -272,5 +284,8 @@ mod tests {
         assert_eq!(visuals.focus.line_alpha, 0.45);
         assert_eq!(visuals.focus.line_thickness, 1.0);
         assert_eq!(visuals.focus.line_fade, 16.0);
+        assert!((Shapes::squircle_radius(100.0) - 3.0).abs() < 1e-6);
+        assert_eq!(Shapes::squircle_radius(0.0), 0.0);
+        assert_eq!(Shapes::squircle_radius(-10.0), 0.0);
     }
 }

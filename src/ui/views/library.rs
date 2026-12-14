@@ -289,14 +289,18 @@ impl AppRoot {
                                     // its section like a loaded row, so holes never
                                     // pop ahead of the rows around them.
                                     perf::request_frame(window, "library-window-hole");
+                                    let row_box_h = row_box(SectionSurface::Library, row_h).height;
                                     return fold_row(
                                         div()
                                             .id(index)
                                             .w_full()
                                             .flex()
                                             .items_center()
-                                            .h(px(row_box(SectionSurface::Library, row_h).height))
+                                            .h(px(row_box_h))
                                             .px_2()
+                                            .rounded(px(visuals::Shapes::squircle_radius(
+                                                row_box_h,
+                                            )))
                                             .bg(rgb(if selected {
                                                 palette::secondary_container()
                                             } else {
@@ -322,6 +326,7 @@ impl AppRoot {
                                     selected,
                                     hovered,
                                 );
+                                let row_box_h = row_box(SectionSurface::Library, row_h).height;
                                 fold_row(
                                     div()
                                         .id(gpui::ElementId::named_usize(
@@ -335,8 +340,9 @@ impl AppRoot {
                                         .w_full()
                                         .flex()
                                         .items_center()
-                                        .h(px(row_box(SectionSurface::Library, row_h).height))
+                                        .h(px(row_box_h))
                                         .px_2()
+                                        .rounded(px(visuals::Shapes::squircle_radius(row_box_h)))
                                         .bg(row_bg_color(selected, hover_fill))
                                         .cursor_pointer()
                                         .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
@@ -420,7 +426,7 @@ impl AppRoot {
                 cover_side,
                 paint.cover_scale,
                 gpui::ObjectFit::Contain,
-                0.0,
+                visuals::Shapes::squircle_radius(cover_side),
             )));
         }
         let id_name = match paint.surface {

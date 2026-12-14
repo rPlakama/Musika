@@ -91,7 +91,7 @@ impl AppRoot {
                     side,
                     1.0,
                     gpui::ObjectFit::Contain,
-                    0.0,
+                    visuals::Shapes::squircle_radius(side),
                 )
             }
             .into_any_element()
@@ -384,6 +384,7 @@ impl AppRoot {
                             .h(px(box_.height))
                             .mt(px(box_.margin_top))
                             .px_3()
+                            .rounded(px(visuals::Shapes::squircle_radius(box_.height)))
                             .cursor_pointer()
                             .bg(row_bg_color(selected, hover_fill))
                             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {

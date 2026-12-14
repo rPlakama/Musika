@@ -86,13 +86,19 @@ pub(crate) fn loading_placeholder(index: usize, row_h: f32) -> gpui::AnyElement 
         palette::surface_container_highest()
     };
     let muted = palette::surface_container_highest();
+    let cover_side = row_h * 0.78;
     div()
         .w_full()
         .h(px(row_h))
         .flex()
         .items_center()
         .px_1()
-        .child(div().size(px(row_h * 0.78)).bg(rgb(shade)))
+        .child(
+            div()
+                .size(px(cover_side))
+                .rounded(px(visuals::Shapes::squircle_radius(cover_side)))
+                .bg(rgb(shade)),
+        )
         .child(
             div()
                 .flex()
@@ -397,6 +403,7 @@ pub(crate) fn collage_art_from_sources(
     let mut mosaic = div()
         .relative()
         .size(px(side))
+        .rounded(px(visuals::Shapes::squircle_radius(side)))
         .overflow_hidden()
         .bg(rgb(palette::surface_container_high()));
     if sources.is_empty() {

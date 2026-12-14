@@ -142,12 +142,14 @@ impl AppRoot {
                 previous_category = category;
             }
             let selected = index == self.settings_cursor;
+            let row_h = fonts.body_medium * 1.25 + 16.0;
             panel = panel.child(
                 div()
                     .id(("settings-row", index))
                     .w_full()
                     .px_3()
                     .py_2()
+                    .rounded(px(visuals::Shapes::squircle_radius(row_h)))
                     .cursor_pointer()
                     .flex()
                     .items_center()
@@ -476,6 +478,7 @@ impl AppRoot {
                 div()
                     .h(px(row_h))
                     .px(px(self.win_w * 0.04))
+                    .rounded(px(visuals::Shapes::squircle_radius(row_h)))
                     .flex()
                     .items_center()
                     .gap(px(bar_h * 0.12))

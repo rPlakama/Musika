@@ -81,11 +81,7 @@ mod gpuui {
         assert_eq!(view.len(), 2);
         assert_eq!(view.queue()[0].id, "a");
         assert_eq!(view.current().map(|track| track.id.as_str()), Some("a"));
-        assert_eq!(view.queue_snapshot().len(), 2);
 
-        // The snapshot is cached until the rows change.
-        let first = view.queue_snapshot();
-        assert!(Arc::ptr_eq(&first, &view.queue_snapshot()));
         view.apply_delta(delta(
             8,
             QueueOp::Patch {
@@ -94,7 +90,6 @@ mod gpuui {
             },
         ));
         assert!(view.queue()[0].favorite);
-        assert!(!Arc::ptr_eq(&first, &view.queue_snapshot()));
         assert!(!view.take_resync());
     }
 

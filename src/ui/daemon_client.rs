@@ -846,7 +846,6 @@ pub struct PlaybackView {
     rows: Vec<Track>,
     last_seq: u64,
     last_error: Option<String>,
-    snapshot: std::cell::RefCell<Option<Arc<Vec<Track>>>>,
     resync: bool,
 }
 
@@ -869,7 +868,6 @@ impl Default for PlaybackView {
             rows: Vec::new(),
             last_seq: 0,
             last_error: None,
-            snapshot: std::cell::RefCell::new(None),
             resync: false,
         }
     }
@@ -914,7 +912,6 @@ impl PlaybackView {
         } else {
             index
         };
-        self.snapshot.get_mut().take();
     }
 
     /// Applies one row-level queue change.
@@ -1005,7 +1002,6 @@ impl PlaybackView {
                 }
             }
         }
-        self.snapshot.get_mut().take();
     }
 
     /// Applies one chunk of row bodies (`QueueRows`; bounded chunks).
@@ -1018,7 +1014,6 @@ impl PlaybackView {
             self.queue_rev = rows.rev;
         }
         self.fill_rows(rows.start as usize, rows.rows);
-        self.snapshot.get_mut().take();
     }
 
     /// Records the outcome of one `PlayerOp`. Results travel outside the reply,
@@ -1085,17 +1080,6 @@ impl PlaybackView {
 
     pub fn queue(&self) -> &[Track] {
         &self.rows
-    }
-
-    /// Cached snapshot for render closures; rebuilt only when rows change.
-    pub fn queue_snapshot(&self) -> Arc<Vec<Track>> {
-        let mut cache = self.snapshot.borrow_mut();
-        if let Some(snapshot) = cache.as_ref() {
-            return Arc::clone(snapshot);
-        }
-        let snapshot = Arc::new(self.rows.clone());
-        *cache = Some(Arc::clone(&snapshot));
-        snapshot
     }
 
     /// The anchor position as reported by the core (no extrapolation).
@@ -1366,9 +1350,6 @@ impl AppPlayer {
     }
     pub fn queue(&self) -> &[Track] {
         self.view.queue()
-    }
-    pub fn queue_snapshot(&self) -> Arc<Vec<Track>> {
-        self.view.queue_snapshot()
     }
     pub fn position_now(&self) -> f64 {
         self.view.position_now()

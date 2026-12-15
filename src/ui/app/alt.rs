@@ -473,8 +473,8 @@ impl AppRoot {
 
         if self.queue_open {
             if self.queue_list.selection.active() {
-                let queue = self.player.queue_snapshot();
                 let indices = self.queue_selection_data(false);
+                let queue = self.player.queue();
                 let tracks: Vec<&crate::player::Track> = indices
                     .iter()
                     .filter_map(|index| queue.get(*index))
@@ -516,8 +516,8 @@ impl AppRoot {
             {
                 return Some((menu, target, self.queue_alt_anchor()));
             }
-            let queue = self.player.queue_snapshot();
-            let track = queue.get(self.queue_cursor_item()?)?;
+            let index = self.queue_cursor_item()?;
+            let track = self.player.queue().get(index)?;
             let menu = QuickMenu::song_with(track.favorite);
             let target = AltTarget {
                 kind: RowKind::Song,

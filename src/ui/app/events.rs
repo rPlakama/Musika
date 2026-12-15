@@ -821,9 +821,7 @@ impl AppRoot {
                 });
                 if new_song {
                     self.lyrics_window_start = 0;
-                    self.lyrics_line_opacity.clear();
-                    self.lyrics_line_emphasis.clear();
-                    self.lyrics_line_color.clear();
+                    self.lyrics_lines = Vec::new();
                     self.lyrics_layout = None;
                     self.release_lyrics_hold();
                     self.clock.tick();
@@ -1099,9 +1097,7 @@ impl AppRoot {
         self.lyrics_layout = None;
         self.lyrics_active_line = None;
         self.lyrics_window_start = 0;
-        self.lyrics_line_opacity.clear();
-        self.lyrics_line_emphasis.clear();
-        self.lyrics_line_color.clear();
+        self.lyrics_lines = Vec::new();
         self.lyrics_shift = anim::Behavior::new(0.0);
         self.lyrics_track_fade = anim::Behavior::new(1.0);
         self.release_lyrics_hold();
@@ -1121,8 +1117,8 @@ impl AppRoot {
         self.close_line_search();
         self.close_command_line();
         self.command_suggestions_generation = 0;
-        self.line_search_snapshot.clear();
-        self.line_search_surfaces.clear();
+        self.line_search_snapshot = Vec::new();
+        self.line_search_surfaces = Vec::new();
         self.pending_ipc.clear();
         self.alt.dismiss();
         self.alt_menu = None;

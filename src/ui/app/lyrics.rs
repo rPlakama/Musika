@@ -80,7 +80,11 @@ impl AppRoot {
             0
         };
         self.lyrics_active_line = Some(active);
-        for (index, _) in lyrics.lines.iter().enumerate() {
+        let line_count = lyrics.lines.len();
+        if self.lyrics_lines.len() > line_count {
+            self.lyrics_lines.truncate(line_count);
+        }
+        for index in 0..line_count {
             let opacity = if !lyrics.synced {
                 0.8
             } else {
@@ -90,45 +94,42 @@ impl AppRoot {
                     _ => 0.5,
                 }
             };
-            self.lyrics_line_opacity
-                .entry(index)
-                .or_insert_with(|| anim::Behavior::new(opacity))
-                .target(
-                    opacity,
-                    self.visuals.motion.lyrics_fade_ms,
-                    anim::Curve::Standard,
-                    &self.clock,
-                );
-
             let emphasis = if lyrics.synced && index == active {
                 lyrics_layout::EMPHASIS
             } else {
                 1.0
             };
-            self.lyrics_line_emphasis
-                .entry(index)
-                .or_insert_with(|| anim::Behavior::new(1.0))
-                .target(
-                    emphasis,
-                    self.visuals.motion.lyrics_line_ms,
-                    anim::Curve::Standard,
-                    &self.clock,
-                );
-
             let color = if lyrics.synced && index == active {
                 palette::on_surface()
             } else {
                 palette::on_surface_variant()
             };
-            self.lyrics_line_color
-                .entry(index)
-                .or_insert_with(|| anim::ColorBehavior::new(color))
-                .target(
-                    color,
-                    self.visuals.motion.lyrics_fade_ms,
-                    anim::Curve::Standard,
-                    &self.clock,
-                );
+            if index == self.lyrics_lines.len() {
+                self.lyrics_lines.push(LyricLineAnim {
+                    opacity: anim::Behavior::new(opacity),
+                    emphasis: anim::Behavior::new(1.0),
+                    color: anim::ColorBehavior::new(color),
+                });
+            }
+            let entry = &mut self.lyrics_lines[index];
+            entry.opacity.target(
+                opacity,
+                self.visuals.motion.lyrics_fade_ms,
+                anim::Curve::Standard,
+                &self.clock,
+            );
+            entry.emphasis.target(
+                emphasis,
+                self.visuals.motion.lyrics_line_ms,
+                anim::Curve::Standard,
+                &self.clock,
+            );
+            entry.color.target(
+                color,
+                self.visuals.motion.lyrics_fade_ms,
+                anim::Curve::Standard,
+                &self.clock,
+            );
         }
     }
 

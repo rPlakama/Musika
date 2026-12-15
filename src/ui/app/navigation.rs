@@ -410,7 +410,7 @@ impl AppRoot {
         label: &str,
         verb: SectionBulkVerb,
     ) {
-        let queue = self.player.queue_snapshot();
+        let queue = self.player.queue();
         let end = data_start.saturating_add(count).min(queue.len());
         let start = data_start.min(end);
         let rows: Vec<(RowKind, String)> = queue[start..end]

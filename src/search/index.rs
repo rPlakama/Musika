@@ -125,7 +125,9 @@ impl SongHit {
 /// allocates one per item per keystroke.
 struct Indexed<T> {
     row: Arc<T>,
-    haystack: String,
+    /// Pre-formatted `"{title} {artist}"` only when `artist` is non-empty;
+    /// otherwise the matcher borrows `&row.title` with zero extra allocation.
+    haystack: Option<Box<str>>,
 }
 
 struct SongIndex {
@@ -148,12 +150,12 @@ pub struct SearchResults {
 /// `by_album_tracks` buffer instead of per-album heap `Vec`s.
 pub struct SearchIndex {
     songs: std::sync::Mutex<SongIndex>,
-    artists: Vec<Arc<ArtistRow>>,
-    albums: Vec<Indexed<AlbumRow>>,
-    most_played: Vec<u32>,
-    by_album_tracks: Vec<u32>,
+    artists: Box<[Arc<ArtistRow>]>,
+    albums: Box<[Indexed<AlbumRow>]>,
+    most_played: Box<[u32]>,
+    by_album_tracks: Box<[u32]>,
     by_album: HashMap<Arc<str>, (u32, u32)>,
-    pool: Vec<Arc<SongHit>>,
+    pool: Box<[Arc<SongHit>]>,
     /// `library_revision` this catalog was built from; `None` for builds that
     /// did not come from the sync path (tests) and for pre-revision databases.
     revision: Option<i64>,
@@ -168,7 +170,7 @@ impl SearchIndex {
         artists: Vec<ArtistRow>,
         albums: Vec<AlbumRow>,
     ) -> Self {
-        let workers = crate::app::worker_limit().clamp(1, 4);
+        let workers = crate::app::worker_limit().clamp(1, 2);
         let nucleo = Nucleo::new(matcher_config(), Arc::new(|| {}), Some(workers), 1);
         {
             let injector = nucleo.injector();
@@ -179,15 +181,23 @@ impl SearchIndex {
             }
         }
 
-        // ARC-RS-4.6: compact `u32` indices into `pool`.
+        // ARC-RS-4.6: keep only the top `SEARCH_FETCH_ROWS` played indices
+        // instead of sorting and retaining all N song indices.
         let mut most_played: Vec<u32> = (0..songs.len() as u32).collect();
-        most_played.sort_by(|&a, &b| {
+        let cmp_played = |&a: &u32, &b: &u32| {
             let sa = &songs[a as usize];
             let sb = &songs[b as usize];
             sb.play_count
                 .cmp(&sa.play_count)
                 .then_with(|| sa.title.cmp(&sb.title))
-        });
+        };
+        let cap = crate::model::SEARCH_FETCH_ROWS;
+        if most_played.len() > cap {
+            most_played.select_nth_unstable_by(cap, cmp_played);
+            most_played.truncate(cap);
+        }
+        most_played.sort_unstable_by(cmp_played);
+        let most_played = most_played.into_boxed_slice();
 
         let mut grouped: HashMap<Arc<str>, Vec<u32>> = HashMap::new();
         for (idx, song) in songs.iter().enumerate() {
@@ -216,15 +226,17 @@ impl SearchIndex {
             by_album_tracks.extend_from_slice(&tracks);
             by_album.insert(album_id, (offset, len));
         }
+        by_album.shrink_to_fit();
 
-        let artists = artists.into_iter().map(Arc::new).collect();
-        let albums = albums
+        let artists: Box<[Arc<ArtistRow>]> = artists.into_iter().map(Arc::new).collect();
+        let albums: Box<[Indexed<AlbumRow>]> = albums
             .into_iter()
             .map(|row| {
-                let haystack = match row.artist.as_deref().filter(|value| !value.is_empty()) {
-                    Some(artist) => format!("{} {}", row.title, artist),
-                    None => row.title.clone(),
-                };
+                let haystack = row
+                    .artist
+                    .as_deref()
+                    .filter(|value| !value.is_empty())
+                    .map(|artist| format!("{} {artist}", row.title).into_boxed_str());
                 Indexed {
                     row: Arc::new(row),
                     haystack,
@@ -240,9 +252,9 @@ impl SearchIndex {
             artists,
             albums,
             most_played,
-            by_album_tracks,
+            by_album_tracks: by_album_tracks.into_boxed_slice(),
             by_album,
-            pool: songs,
+            pool: songs.into_boxed_slice(),
             revision: None,
         }
     }
@@ -282,7 +294,7 @@ impl SearchIndex {
         let albums = match_items(
             &pattern,
             &self.albums,
-            |item| &item.haystack,
+            |item| item.haystack.as_deref().unwrap_or(&item.row.title),
             |item| Arc::clone(&item.row),
             &mut matcher,
             limit,

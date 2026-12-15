@@ -1303,6 +1303,18 @@ fn connect_unavailable(notice: String) -> StartupConnect {
 /// Preloaded `(count, sections, first window)` for one scope/order.
 type WarmPayload = (usize, Vec<crate::model::Section>, Vec<Row>);
 
+/// Maximum number of visited pages whose folded-section state is retained in
+/// memory for the current session.
+const PAGE_FOLDS_BUDGET: usize = 64;
+
+/// Per-line animation channels for the fullscreen / overlay lyrics pane.
+/// Stored in one contiguous `Vec` instead of three separate `HashMap`s.
+pub(in crate::ui) struct LyricLineAnim {
+    pub opacity: anim::Behavior,
+    pub emphasis: anim::Behavior,
+    pub color: anim::ColorBehavior,
+}
+
 struct AppRoot {
     focus: FocusHandle,
     bridge: RemoteBridge,
@@ -1408,9 +1420,7 @@ struct AppRoot {
     lyrics_overlay_wanted: bool,
     lyrics_overlay_anim: anim::Behavior,
     lyrics_active_line: Option<usize>,
-    lyrics_line_opacity: std::collections::HashMap<usize, anim::Behavior>,
-    lyrics_line_emphasis: std::collections::HashMap<usize, anim::Behavior>,
-    lyrics_line_color: std::collections::HashMap<usize, anim::ColorBehavior>,
+    lyrics_lines: Vec<LyricLineAnim>,
     lyrics_layout: Option<lyrics_layout::LyricsLayout>,
     lyrics_window_start: usize,
     /// LYR-8: while a manual scroll holds the pane, this is the line it is
@@ -1482,7 +1492,7 @@ struct AppRoot {
     warm: std::collections::HashMap<(Scope, usize), WarmPayload>,
     /// Session fold memory per library scope/order, page identity and queue.
     library_folds: std::collections::HashMap<(Scope, usize), std::collections::HashSet<String>>,
-    page_folds: std::collections::HashMap<
+    page_folds: covers::BoundedFifo<
         (PageKind, String, Option<state::ArtistView>),
         std::collections::HashSet<String>,
     >,
@@ -1799,9 +1809,7 @@ impl AppRoot {
             lyrics_overlay_wanted: false,
             lyrics_overlay_anim: anim::Behavior::new(0.0),
             lyrics_active_line: None,
-            lyrics_line_opacity: std::collections::HashMap::new(),
-            lyrics_line_emphasis: std::collections::HashMap::new(),
-            lyrics_line_color: std::collections::HashMap::new(),
+            lyrics_lines: Vec::new(),
             lyrics_layout: None,
             lyrics_window_start: 0,
             lyrics_hold: None,
@@ -1852,7 +1860,7 @@ impl AppRoot {
             marks: MarksState::default(),
             warm: std::collections::HashMap::new(),
             library_folds: std::collections::HashMap::new(),
-            page_folds: std::collections::HashMap::new(),
+            page_folds: covers::BoundedFifo::new(PAGE_FOLDS_BUDGET),
             queue_folds: std::collections::HashSet::new(),
             library_fold_motion: anim::FoldMotionState::new(visuals.motion),
             page_fold_motion: anim::FoldMotionState::new(visuals.motion),

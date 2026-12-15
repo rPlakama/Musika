@@ -45,10 +45,10 @@ use gpui::{
 use super::fast_image::{self, quantize_edge};
 
 /// Decoded RGBA budget for cover art. Covers are now decoded at their painted
-/// size, so this is a backstop rather than the per-page peak: 96 MiB comfortably
-/// holds every visible cover (and a transiently re-decoded larger hero) while
-/// still refusing unbounded history.
-pub(crate) const DEFAULT_BUDGET_MIB: usize = 96;
+/// size, so this is a backstop rather than the per-page peak: 48 MiB comfortably
+/// holds every visible cover (and 3 warm heroes at the 2048 px cap) while
+/// refusing unbounded history.
+pub(crate) const DEFAULT_BUDGET_MIB: usize = 48;
 const MIN_BUDGET_MIB: usize = 8;
 const MAX_BUDGET_MIB: usize = 512;
 const BYTES_PER_MIB: usize = 1024 * 1024;
@@ -76,9 +76,9 @@ const LOAD_SAMPLE_WINDOW: usize = 128;
 const WARM_MIN_EDGE: u32 = 512;
 
 /// Absolute longest edge decoded for a local cover file, independent of the
-/// display size. This only guards pathological sources and huge transient
-/// decodes; painted covers normally decode at their physical screen size.
-const DECODE_MAX_EDGE: u32 = 4096;
+/// display size. 2048 px (16 MiB max BGRA) stays pixel-sharp even on 4K HiDPI
+/// fullscreen covers while cutting peak single-texture memory 4x vs 4096 px.
+const DECODE_MAX_EDGE: u32 = 2048;
 const DECODE_MIN_EDGE: u32 = 512;
 const DECODE_MAX_EDGE_LIMIT: u32 = 8192;
 
@@ -296,11 +296,15 @@ impl BoundedImageCache {
     /// Cached per rendered frame: the result is recomputed at most once per
     /// frame and after any entry change, instead of sorting every resident entry
     /// on each of the frame's cover loads and eviction passes.
-    fn warm_keys(&mut self) -> &HashSet<u64> {
+    fn refresh_warm_keys(&mut self) {
         if self.warm_frame != Some(self.frame) {
             self.warm_cache = compute_warm_keys(&self.entries, self.warm_slots);
             self.warm_frame = Some(self.frame);
         }
+    }
+
+    fn warm_keys(&mut self) -> &HashSet<u64> {
+        self.refresh_warm_keys();
         &self.warm_cache
     }
 
@@ -519,16 +523,17 @@ impl BoundedImageCache {
     /// (page heroes, fullscreen art, the playing cover) stay resident so
     /// album -> artist -> album does not re-decode them.
     pub(crate) fn purge_retired(&mut self, window: &mut Window, cx: &mut App) {
-        let warm = self.warm_keys().clone();
+        self.refresh_warm_keys();
         let keys: Vec<u64> = self
             .entries
             .keys()
             .copied()
-            .filter(|key| !warm.contains(key))
+            .filter(|key| !self.warm_cache.contains(key))
             .collect();
         for key in keys {
             self.unload(key, window, cx);
         }
+        self.shrink_if_slack();
     }
 
     /// Starts a render frame and unloads images nothing painted for a while.
@@ -555,6 +560,16 @@ impl BoundedImageCache {
         for key in keys {
             self.unload(key, window, cx);
         }
+        self.shrink_if_slack();
+    }
+
+    /// Reclaims hash-table and deque slack after a large scroll/purge burst.
+    fn shrink_if_slack(&mut self) {
+        let floor = self.entries.len().max(32);
+        if self.entries.capacity() > floor * 4 {
+            self.entries.shrink_to(floor);
+        }
+        self.lru.shrink_if_slack();
     }
 
     /// Drops images that have not been requested for [`STALE_FRAMES`] frames.
@@ -564,11 +579,13 @@ impl BoundedImageCache {
     /// never a candidate.
     fn evict_stale(&mut self, window: &mut Window, cx: &mut App) {
         let frame = self.frame;
-        let warm = self.warm_keys().clone();
+        self.refresh_warm_keys();
         let stale: Vec<u64> = self
             .entries
             .iter()
-            .filter(|(key, entry)| is_stale(frame, entry.last_used) && !warm.contains(key))
+            .filter(|(key, entry)| {
+                is_stale(frame, entry.last_used) && !self.warm_cache.contains(key)
+            })
             .map(|(key, _)| *key)
             .collect();
         for key in stale {
@@ -586,7 +603,7 @@ impl BoundedImageCache {
     fn evict_budget(&mut self, window: &mut Window, cx: &mut App) {
         while self.lru.over_budget() {
             let frame = self.frame;
-            let warm = self.warm_keys().clone();
+            self.refresh_warm_keys();
             let evictable = |key: u64| {
                 matches!(
                     self.entries.get(&key),
@@ -601,7 +618,7 @@ impl BoundedImageCache {
             // decoded-byte budget is a hard cap and they go too.
             let key = self
                 .lru
-                .eviction_candidate(|key| evictable(key) && !warm.contains(&key))
+                .eviction_candidate(|key| evictable(key) && !self.warm_cache.contains(&key))
                 .or_else(|| self.lru.eviction_candidate(evictable));
             let Some(key) = key else {
                 break;
@@ -838,6 +855,17 @@ impl LruBudget {
     /// Oldest key accepted by `is_loaded`; loading entries are skipped.
     fn eviction_candidate(&self, is_loaded: impl Fn(u64) -> bool) -> Option<u64> {
         self.order.iter().copied().find(|key| is_loaded(*key))
+    }
+
+    fn shrink_if_slack(&mut self) {
+        let floor = self.bytes.len().max(32);
+        if self.bytes.capacity() > floor * 4 {
+            self.bytes.shrink_to(floor);
+        }
+        let order_floor = self.order.len().max(32);
+        if self.order.capacity() > order_floor * 4 {
+            self.order.shrink_to(order_floor);
+        }
     }
 }
 

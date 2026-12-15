@@ -211,9 +211,9 @@ impl AppRoot {
         }
 
         if self.queue_open {
-            let queue = self.player.queue_snapshot();
             let sections = self.queue_sections();
             let range = self.queue_scroll_modal.visible_range(&sections);
+            let queue = self.player.queue();
             let mut lines = vec![None; queue.len()];
             for display_index in range {
                 let Some(DisplaySlot::Item(index)) = sections.display_to_slot(display_index) else {
@@ -353,8 +353,8 @@ impl AppRoot {
 
     pub(in crate::ui) fn close_line_search(&mut self) {
         self.line_search.close();
-        self.line_search_snapshot.clear();
-        self.line_search_surfaces.clear();
+        self.line_search_snapshot = Vec::new();
+        self.line_search_surfaces = Vec::new();
         self.line_search_denied_at = None;
         self.line_search_denied_query.clear();
         self.line_search_anim

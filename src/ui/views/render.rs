@@ -431,18 +431,11 @@ impl Render for AppRoot {
         }
         if !self.lyrics_shift.settled(&self.clock)
             || !self.lyrics_track_fade.settled(&self.clock)
-            || self
-                .lyrics_line_opacity
-                .values()
-                .any(|value| !value.settled(&self.clock))
-            || self
-                .lyrics_line_emphasis
-                .values()
-                .any(|value| !value.settled(&self.clock))
-            || self
-                .lyrics_line_color
-                .values()
-                .any(|color| !color.settled(&self.clock))
+            || self.lyrics_lines.iter().any(|line| {
+                !line.opacity.settled(&self.clock)
+                    || !line.emphasis.settled(&self.clock)
+                    || !line.color.settled(&self.clock)
+            })
         {
             request_frame(window, "lyrics-behaviors");
         }

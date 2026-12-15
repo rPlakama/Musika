@@ -521,6 +521,7 @@ impl AppRoot {
             self.refresh_fullscreen_album_state();
         } else {
             self.release_lyrics_hold();
+            crate::linux::malloc_trim();
         }
         cx.notify();
     }
@@ -943,6 +944,8 @@ impl AppRoot {
             // coincident labels would look like a phantom animation.
             self.queue_fold_motion.clear();
             self.land_queue_data(self.player.index());
+        } else {
+            crate::linux::malloc_trim();
         }
         cx.notify();
     }
@@ -1012,9 +1015,9 @@ impl AppRoot {
                 .and_then(|(kind, ids)| kind.clipboard_kind().map(|kind| (kind, ids)));
         }
         if self.queue_open {
-            let queue = self.player.queue_snapshot();
-            let ids: Vec<String> = self
-                .queue_selection_data(false)
+            let indices = self.queue_selection_data(false);
+            let queue = self.player.queue();
+            let ids: Vec<String> = indices
                 .into_iter()
                 .filter_map(|index| queue.get(index).map(|track| track.id.clone()))
                 .filter(|id| !id.is_empty())
@@ -1058,8 +1061,8 @@ impl AppRoot {
             return 0;
         }
         if self.queue_open {
-            let queue = self.player.queue_snapshot();
             let indices = self.queue_selection_data(row_only);
+            let queue = self.player.queue();
             let ids: Vec<String> = indices
                 .iter()
                 .filter_map(|index| queue.get(*index).map(|track| track.id.clone()))

@@ -20,15 +20,12 @@ impl AppRoot {
             .iter()
             .map(|row| {
                 let is_active = synced && row.active;
-                let emphasis = self
-                    .lyrics_line_emphasis
-                    .get(&row.index)
-                    .map(|anim| anim.value(&self.clock))
+                let line_anim = self.lyrics_lines.get(row.index);
+                let emphasis = line_anim
+                    .map(|anim| anim.emphasis.value(&self.clock))
                     .unwrap_or(1.0);
-                let color = self
-                    .lyrics_line_color
-                    .get(&row.index)
-                    .map(|anim| anim.value(&self.clock))
+                let color = line_anim
+                    .map(|anim| anim.color.value(&self.clock))
                     .unwrap_or_else(|| {
                         if is_active {
                             palette::on_surface()
@@ -36,10 +33,8 @@ impl AppRoot {
                             palette::on_surface_variant()
                         }
                     });
-                let opacity = self
-                    .lyrics_line_opacity
-                    .get(&row.index)
-                    .map(|anim| anim.value(&self.clock))
+                let opacity = line_anim
+                    .map(|anim| anim.opacity.value(&self.clock))
                     .unwrap_or(1.0);
                 let text = lines
                     .get(row.index)

@@ -139,14 +139,14 @@ impl CoverStore {
 }
 
 #[derive(Debug)]
-struct BoundedFifo<K, V> {
+pub(in crate::ui) struct BoundedFifo<K, V> {
     max_entries: usize,
     entries: HashMap<K, V>,
     order: VecDeque<K>,
 }
 
 impl<K: Eq + Hash + Clone, V> BoundedFifo<K, V> {
-    fn new(max_entries: usize) -> Self {
+    pub(in crate::ui) fn new(max_entries: usize) -> Self {
         Self {
             max_entries,
             entries: HashMap::new(),
@@ -154,7 +154,7 @@ impl<K: Eq + Hash + Clone, V> BoundedFifo<K, V> {
         }
     }
 
-    fn get<Q>(&self, key: &Q) -> Option<&V>
+    pub(in crate::ui) fn get<Q>(&self, key: &Q) -> Option<&V>
     where
         K: Borrow<Q>,
         Q: Eq + Hash + ?Sized,
@@ -162,7 +162,7 @@ impl<K: Eq + Hash + Clone, V> BoundedFifo<K, V> {
         self.entries.get(key)
     }
 
-    fn insert(&mut self, key: K, value: V) {
+    pub(in crate::ui) fn insert(&mut self, key: K, value: V) {
         if self.max_entries == 0 {
             return;
         }
@@ -179,15 +179,27 @@ impl<K: Eq + Hash + Clone, V> BoundedFifo<K, V> {
         }
     }
 
+    pub(in crate::ui) fn remove<Q>(&mut self, key: &Q) -> Option<V>
+    where
+        K: Borrow<Q>,
+        Q: Eq + Hash + ?Sized,
+    {
+        let removed = self.entries.remove(key)?;
+        if let Some(pos) = self.order.iter().position(|existing| existing.borrow() == key) {
+            self.order.remove(pos);
+        }
+        Some(removed)
+    }
+
     #[cfg_attr(
         not(test),
         expect(dead_code, reason = "only the GPUI unit tests exercise this helper")
     )]
-    fn count(&self) -> usize {
+    pub(in crate::ui) fn count(&self) -> usize {
         self.entries.len()
     }
 
-    fn clear(&mut self) {
+    pub(in crate::ui) fn clear(&mut self) {
         self.entries.clear();
         self.order.clear();
     }

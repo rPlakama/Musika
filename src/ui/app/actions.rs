@@ -58,6 +58,8 @@ pub(in crate::ui) struct ShiftRoute {
     pub artist_view: Option<state::ArtistView>,
     /// The main library scope, so a Home dispatch can name its target.
     pub library_scope: Scope,
+    /// Availability snapshot for the open artist page's sub-scopes.
+    pub artist_availability: crate::model::ArtistAvailability,
 }
 
 impl Default for ShiftRoute {
@@ -69,6 +71,7 @@ impl Default for ShiftRoute {
             page_kind: None,
             artist_view: None,
             library_scope: Scope::Albums,
+            artist_availability: crate::model::ArtistAvailability::ALL,
         }
     }
 }
@@ -127,7 +130,8 @@ pub(in crate::ui) fn shift_target(route: &ShiftRoute, axis: ShiftAxis, next: boo
                 }
                 ShiftAxis::Order => {
                     let mut view = view;
-                    view.cycle_order(if next { 1 } else { -1 });
+                    let available = route.artist_availability.for_scope(view.scope);
+                    view.cycle_order_available(if next { 1 } else { -1 }, available);
                     view
                 }
             };
@@ -428,6 +432,7 @@ impl AppRoot {
             page_kind: self.page.as_ref().map(|page| page.descriptor.kind),
             artist_view: self.page.as_ref().and_then(|page| page.artist_view),
             library_scope: self.view.scope,
+            artist_availability: self.artist_availability,
         }
     }
 

@@ -2,6 +2,16 @@
 
 use super::*;
 
+async fn library_availability_for(dbs: &crate::db::Dbs) -> crate::model::LibraryAvailability {
+    match crate::rows::library_availability(dbs).await {
+        Ok(availability) => availability,
+        Err(err) => {
+            crate::debug_log!("bridge: library availability failed: {err:#}");
+            crate::model::LibraryAvailability::ALL
+        }
+    }
+}
+
 impl Bridge {
     pub fn refresh_header(&self) {
         let tx = self.tx.clone();
@@ -67,12 +77,17 @@ impl Bridge {
                 let event = match library_rows(scope, order, offline).await {
                     Ok((rows, sections)) => {
                         crate::debug_log!("bridge: {} {} rows", scope.label(), rows.len());
+                        let library_availability = match crate::app::dbs() {
+                            Some(dbs) => library_availability_for(&dbs).await,
+                            None => crate::model::LibraryAvailability::ALL,
+                        };
                         Event::Library {
                             generation,
                             scope,
                             order,
                             rows,
                             sections,
+                            library_availability,
                         }
                     }
                     Err(err) => Event::Error(format!("Library load failed: {err:#}")),
@@ -94,13 +109,17 @@ impl Bridge {
                     )
                     .await
                     {
-                        Ok(surface) => Event::LibraryCount {
-                            generation,
-                            scope,
-                            order,
-                            count: surface.total,
-                            sections: surface.sections,
-                        },
+                        Ok(surface) => {
+                            let library_availability = library_availability_for(&dbs).await;
+                            Event::LibraryCount {
+                                generation,
+                                scope,
+                                order,
+                                count: surface.total,
+                                sections: surface.sections,
+                                library_availability,
+                            }
+                        }
                         Err(err) => Event::Error(format!("Library count failed: {err:#}")),
                     }
                 }
@@ -199,12 +218,14 @@ impl Bridge {
             else {
                 return;
             };
+            let library_availability = library_availability_for(&dbs).await;
             _ = tx.send(Event::Preload {
                 scope,
                 order,
                 count: surface.total,
                 rows,
                 sections: surface.sections,
+                library_availability,
             });
         });
     }

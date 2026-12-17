@@ -647,6 +647,16 @@ pub const ARTIST_ALBUM_ORDERS: [&str; 4] = ["Year", "Name", "Recent", DOWNLOADED
 /// intra-bucket tiebreaker. `Downloaded` is the filtered album-major view.
 pub const ARTIST_SONG_ORDERS: [&str; 5] = ["Album", "Name", "Year", "Recent", DOWNLOADED_ORDER];
 
+/// The order vocabulary of one library scope — the single source the UI's
+/// order labels/cycling and the bridge payloads clamp against.
+pub fn orders_for_scope(scope: crate::model::Scope) -> &'static [&'static str] {
+    match scope {
+        crate::model::Scope::Albums | crate::model::Scope::Songs => &ORDERS,
+        crate::model::Scope::Artists => &ARTIST_ORDERS,
+        crate::model::Scope::Playlists => &PLAYLIST_ORDERS,
+    }
+}
+
 /// The order vocabulary of one artist sub-scope — the single source the wire
 /// [`crate::model::ArtistView`] clamps and cycles against.
 pub fn orders_for_artist_scope(scope: crate::model::ArtistScope) -> &'static [&'static str] {
@@ -669,6 +679,71 @@ pub(crate) fn cycle_in(orders: &[&'static str], current: &str, delta: i64) -> &'
         .unwrap_or(0) as i64;
     let next = (index + delta).rem_euclid(orders.len() as i64) as usize;
     orders[next]
+}
+
+/// Cycles one of the order lists by `delta`, skipping the `Downloaded` filter
+/// entry when the current surface has no downloaded rows. Unknown values snap
+/// to the first order like [`cycle_in`].
+pub fn cycle_in_available(
+    orders: &[&'static str],
+    current: &str,
+    delta: i64,
+    downloaded_available: bool,
+) -> &'static str {
+    let index = orders
+        .iter()
+        .position(|order| *order == current)
+        .unwrap_or(0) as i64;
+    let len = orders.len() as i64;
+    let mut next = index;
+    for _ in 0..orders.len() {
+        next = (next + delta).rem_euclid(len);
+        let candidate = orders[next as usize];
+        if downloaded_available || !is_downloaded_order(candidate) {
+            return candidate;
+        }
+    }
+    orders[0]
+}
+
+/// The order a surface falls back to when an active `Downloaded` filter no
+/// longer has any rows: the entry immediately before it (or the first order
+/// for a vocabulary that starts with `Downloaded`).
+pub fn fallback_order_index(orders: &[&'static str]) -> usize {
+    let Some(downloaded) = orders.iter().position(|order| is_downloaded_order(order)) else {
+        return 0;
+    };
+    downloaded.saturating_sub(1)
+}
+
+/// Cycles an album/song order label by `delta`, skipping `Downloaded` when
+/// `downloaded_available` is false.
+pub fn cycle_order_available(
+    current: &str,
+    delta: i64,
+    downloaded_available: bool,
+) -> &'static str {
+    cycle_in_available(&ORDERS, current, delta, downloaded_available)
+}
+
+/// Cycles an artist order label by `delta`, skipping `Downloaded` when
+/// `downloaded_available` is false.
+pub fn cycle_artist_order_available(
+    current: &str,
+    delta: i64,
+    downloaded_available: bool,
+) -> &'static str {
+    cycle_in_available(&ARTIST_ORDERS, current, delta, downloaded_available)
+}
+
+/// Cycles a playlist order label by `delta`, skipping `Downloaded` when
+/// `downloaded_available` is false.
+pub fn cycle_playlist_order_available(
+    current: &str,
+    delta: i64,
+    downloaded_available: bool,
+) -> &'static str {
+    cycle_in_available(&PLAYLIST_ORDERS, current, delta, downloaded_available)
 }
 
 /// Cycles an album/song order label by `delta` (albums and songs share it).
@@ -875,7 +950,8 @@ const ARTIST_SELECT: &str =
 
 /// The listable-artist predicate: the artist list is driven by real album
 /// rows, not by the provider's `album_count` snapshot.
-const ARTIST_HAS_ALBUM: &str = "EXISTS (SELECT 1 FROM albums WHERE albums.artist_id = artists.id)";
+pub(crate) const ARTIST_HAS_ALBUM: &str =
+    "EXISTS (SELECT 1 FROM albums WHERE albums.artist_id = artists.id)";
 
 /// True when the artist list is ordered by album count (`Artists → Albums`).
 pub(crate) fn is_albums_order(order: &str) -> bool {

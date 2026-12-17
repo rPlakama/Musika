@@ -306,6 +306,7 @@ async fn seed_songs(pool: &SqlitePool) {
 /// payloads.
 pub(crate) async fn one_album_artist_dbs() -> crate::db::Dbs {
     let pool = library_pool().await;
+    let media = media_pool().await;
     sqlx::query("INSERT INTO artists (id, name, album_count) VALUES ('ar1', 'Radiohead', 1)")
         .execute(&pool)
         .await
@@ -317,7 +318,14 @@ pub(crate) async fn one_album_artist_dbs() -> crate::db::Dbs {
     .execute(&pool)
     .await
     .unwrap();
-    dbs_on(&pool)
+    dbs_with_media(&pool, &media)
+}
+
+/// One library pool plus an empty media pool for the artist page payload,
+/// which reads the download ledger for its availability snapshot.
+async fn page_dbs(library: &SqlitePool) -> crate::db::Dbs {
+    let media = media_pool().await;
+    dbs_with_media(library, &media)
 }
 
 /// Seeds the download ledger with finished downloads (the same path the
@@ -341,7 +349,7 @@ async fn seed_downloads(download: &SqlitePool, ids: &[&str]) {
 async fn bridge_artist_page_carries_sections_and_artist_view() {
     let library = library_pool().await;
     seed_albums(&library).await;
-    let dbs = dbs_on(&library);
+    let dbs = page_dbs(&library).await;
     let descriptor = PageDescriptor::new(PageKind::Artist, "ar1");
 
     let data: PageData = artist_page_data(&dbs, &descriptor, ArtistView::default(), false)
@@ -386,7 +394,7 @@ async fn bridge_artist_page_carries_sections_and_artist_view() {
 async fn artist_album_orders_paint_rows_and_aligned_sections() {
     let library = library_pool().await;
     seed_albums(&library).await;
-    let dbs = dbs_on(&library);
+    let dbs = page_dbs(&library).await;
     let descriptor = PageDescriptor::new(PageKind::Artist, "ar1");
 
     for (order, expected_rows, expected_sections, kind) in [
@@ -441,7 +449,7 @@ async fn artist_album_orders_paint_rows_and_aligned_sections() {
 async fn artist_song_orders_paint_rows_and_aligned_sections() {
     let library = library_pool().await;
     seed_songs(&library).await;
-    let dbs = dbs_on(&library);
+    let dbs = page_dbs(&library).await;
     let descriptor = PageDescriptor::new(PageKind::Artist, "ar1");
 
     for (order, expected_rows, expected_sections, kind) in [
@@ -691,10 +699,58 @@ async fn artist_empty_downloaded_subset_keeps_the_view() {
 /// backend sections (the album page's `Disc N` headers are built UI-side), even
 /// when a caller hands an artist view to the generic entry point.
 #[tokio::test]
+async fn artist_page_payload_reports_artist_availability() {
+    let library = library_pool().await;
+    seed_albums(&library).await;
+    let media = media_pool().await;
+    let download = download_pool().await;
+    let dbs = dbs_with_download(&library, &media, &download);
+    let descriptor = PageDescriptor::new(PageKind::Artist, "ar1");
+    let none = crate::model::ArtistAvailability {
+        albums: false,
+        songs: false,
+    };
+
+    let data = artist_page_data(&dbs, &descriptor, ArtistView::default(), false)
+        .await
+        .expect("artist page payload with empty ledger");
+    assert_eq!(data.artist_availability, none);
+
+    seed_album_download_songs(&library).await;
+    seed_downloads(&download, &["s-kid"]).await;
+    let data = artist_page_data(&dbs, &descriptor, ArtistView::default(), false)
+        .await
+        .expect("artist page payload with a downloaded song");
+    assert_eq!(
+        data.artist_availability,
+        crate::model::ArtistAvailability {
+            albums: true,
+            songs: true,
+        }
+    );
+
+    let other = PageDescriptor::new(PageKind::Artist, "ar2");
+    let other_data = artist_page_data(&dbs, &other, ArtistView::default(), false)
+        .await
+        .expect("other artist page payload");
+    assert_eq!(other_data.artist_availability, none);
+
+    // Non-artist pages keep the all-available default (omitted on the wire).
+    let album = PageDescriptor::new(PageKind::Album, "al-kid");
+    let payload = page_data_on(&dbs, &album, None, false)
+        .await
+        .expect("album page payload");
+    assert_eq!(
+        payload.artist_availability,
+        crate::model::ArtistAvailability::ALL
+    );
+}
+
+#[tokio::test]
 async fn non_artist_page_payload_keeps_no_artist_view_or_sections() {
     let library = library_pool().await;
     seed_songs(&library).await;
-    let dbs = dbs_on(&library);
+    let dbs = page_dbs(&library).await;
     let album = PageDescriptor::new(PageKind::Album, "al-alpha");
 
     let payload = page_data_on(&dbs, &album, None, false)

@@ -440,14 +440,6 @@ impl ViewState {
         }
     }
 
-    pub fn order_len(&self) -> usize {
-        match self.scope {
-            Scope::Albums | Scope::Songs => crate::library::ORDERS.len(),
-            Scope::Artists => crate::library::ARTIST_ORDERS.len(),
-            Scope::Playlists => crate::library::PLAYLIST_ORDERS.len(),
-        }
-    }
-
     pub fn clear_for(&mut self, scope: Scope) {
         self.list.clear();
         self.scope = scope;
@@ -752,13 +744,13 @@ mod tests {
         view.scope = Scope::Artists;
         view.order = 1;
         assert_eq!(view.order_label(), "Albums");
-        assert_eq!(view.order_len(), 3);
+        assert_eq!(crate::library::orders_for_scope(view.scope).len(), 3);
         view.order = 2;
         assert_eq!(view.order_label(), crate::library::DOWNLOADED_ORDER);
         view.scope = Scope::Playlists;
         view.order = 1;
         assert_eq!(view.order_label(), crate::library::DOWNLOADED_ORDER);
-        assert_eq!(view.order_len(), 2);
+        assert_eq!(crate::library::orders_for_scope(view.scope).len(), 2);
     }
 
     #[test]

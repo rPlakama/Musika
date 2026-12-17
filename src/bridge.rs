@@ -87,6 +87,14 @@ pub enum NotesKind {
     Artist,
 }
 
+fn is_all_library_availability(value: &crate::model::LibraryAvailability) -> bool {
+    *value == crate::model::LibraryAvailability::ALL
+}
+
+fn is_all_artist_availability(value: &crate::model::ArtistAvailability) -> bool {
+    *value == crate::model::ArtistAvailability::ALL
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub enum Event {
     LoginRequired {
@@ -156,6 +164,11 @@ pub enum Event {
         /// headers.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         sections: Vec<crate::model::Section>,
+        /// Which library scopes have rows under their `Downloaded` filter.
+        /// Defaulted to all-available so a payload serialized before the
+        /// field keeps the full order cycle.
+        #[serde(default, skip_serializing_if = "is_all_library_availability")]
+        library_availability: crate::model::LibraryAvailability,
     },
     LibraryWindow {
         generation: u64,
@@ -187,6 +200,8 @@ pub enum Event {
         rows: Vec<crate::model::Row>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         sections: Vec<crate::model::Section>,
+        #[serde(default, skip_serializing_if = "is_all_library_availability")]
+        library_availability: crate::model::LibraryAvailability,
     },
     Page {
         generation: u64,
@@ -205,6 +220,11 @@ pub enum Event {
         /// `Disc N` headers), so their payload keeps its old shape.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         sections: Vec<crate::model::Section>,
+        /// Which artist-page sub-scopes have rows under their `Downloaded`
+        /// filter. Defaulted to all-available for non-artist payloads and
+        /// legacy peers.
+        #[serde(default, skip_serializing_if = "is_all_artist_availability")]
+        artist_availability: crate::model::ArtistAvailability,
     },
     Notes {
         /// Album or artist id the payload belongs to.
@@ -227,6 +247,8 @@ pub enum Event {
         rows: Vec<crate::model::Row>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         sections: Vec<crate::model::Section>,
+        #[serde(default, skip_serializing_if = "is_all_library_availability")]
+        library_availability: crate::model::LibraryAvailability,
     },
     RowsPatched {
         kind: crate::model::RowKind,
@@ -624,6 +646,10 @@ mod serde_tests {
                 data_start: 0,
                 count: 2,
             }],
+            artist_availability: crate::model::ArtistAvailability {
+                albums: true,
+                songs: false,
+            },
         }
     }
 
@@ -642,6 +668,8 @@ mod serde_tests {
         assert_eq!(page["artist_view"]["order"], 2);
         assert_eq!(page["sections"][0]["label"], "A");
         assert_eq!(page["sections"][0]["count"], 2);
+        assert_eq!(page["artist_availability"]["albums"], true);
+        assert_eq!(page["artist_availability"]["songs"], false);
     }
 
     /// The added fields are serde-defaulted: a payload serialized before the
@@ -652,10 +680,12 @@ mod serde_tests {
         let page = value["Page"].as_object_mut().expect("page payload");
         page.remove("artist_view");
         page.remove("sections");
+        page.remove("artist_availability");
         let event: Event = serde_json::from_value(value).expect("legacy page payload");
         let Event::Page {
             artist_view,
             sections,
+            artist_availability,
             ..
         } = event
         else {
@@ -663,6 +693,11 @@ mod serde_tests {
         };
         assert_eq!(artist_view, None);
         assert!(sections.is_empty());
+        assert_eq!(
+            artist_availability,
+            crate::model::ArtistAvailability::ALL,
+            "a legacy payload assumes every sub-scope can filter"
+        );
     }
 
     /// Non-artist pages keep their old wire shape: no view and the empty
@@ -676,6 +711,7 @@ mod serde_tests {
             rows: Vec::new(),
             artist_view: None,
             sections: Vec::new(),
+            artist_availability: crate::model::ArtistAvailability::ALL,
         };
         let value = serde_json::to_value(event).unwrap();
         let page = value["Page"].as_object().expect("page payload");
@@ -684,5 +720,129 @@ mod serde_tests {
             "an empty sections span must stay off the wire"
         );
         assert!(page["artist_view"].is_null());
+        assert!(
+            page.get("artist_availability").is_none(),
+            "the default availability must stay off non-artist payloads"
+        );
+    }
+
+    /// Library payloads carry the per-scope availability snapshot; a payload
+    /// serialized before it existed decodes with every scope available.
+    #[test]
+    fn library_payloads_carry_availability_and_legacy_decode_defaults_all() {
+        let availability = crate::model::LibraryAvailability {
+            albums: true,
+            songs: false,
+            artists: true,
+            playlists: false,
+        };
+        let events = [
+            (
+                "LibraryCount",
+                Event::LibraryCount {
+                    generation: 3,
+                    scope: crate::model::Scope::Songs,
+                    order: 1,
+                    count: 4,
+                    sections: Vec::new(),
+                    library_availability: availability,
+                },
+            ),
+            (
+                "Library",
+                Event::Library {
+                    generation: 4,
+                    scope: crate::model::Scope::Playlists,
+                    order: 0,
+                    rows: Vec::new(),
+                    sections: Vec::new(),
+                    library_availability: availability,
+                },
+            ),
+            (
+                "Preload",
+                Event::Preload {
+                    scope: crate::model::Scope::Albums,
+                    order: 2,
+                    count: 8,
+                    rows: Vec::new(),
+                    sections: Vec::new(),
+                    library_availability: availability,
+                },
+            ),
+        ];
+        for (key, event) in events {
+            let json = serde_json::to_string(&event).unwrap();
+            let back: Event = serde_json::from_str(&json).unwrap();
+            assert_eq!(serde_json::to_string(&back).unwrap(), json);
+
+            let mut value: serde_json::Value = serde_json::from_str(&json).unwrap();
+            let payload = value[key].as_object_mut().expect("event payload");
+            assert_eq!(payload["library_availability"]["songs"], false);
+            payload.remove("library_availability");
+            let legacy: Event = serde_json::from_value(value).expect("legacy library payload");
+            let decoded = match legacy {
+                Event::LibraryCount {
+                    library_availability,
+                    ..
+                }
+                | Event::Library {
+                    library_availability,
+                    ..
+                }
+                | Event::Preload {
+                    library_availability,
+                    ..
+                } => library_availability,
+                other => panic!("unexpected event: {other:?}"),
+            };
+            assert_eq!(
+                decoded,
+                crate::model::LibraryAvailability::ALL,
+                "{key}: a legacy payload assumes every scope can filter"
+            );
+        }
+    }
+
+    #[test]
+    fn all_available_library_payloads_omit_the_availability_field() {
+        let all = crate::model::LibraryAvailability::ALL;
+        for event in [
+            Event::LibraryCount {
+                generation: 1,
+                scope: crate::model::Scope::Albums,
+                order: 0,
+                count: 0,
+                sections: Vec::new(),
+                library_availability: all,
+            },
+            Event::Library {
+                generation: 2,
+                scope: crate::model::Scope::Playlists,
+                order: 0,
+                rows: Vec::new(),
+                sections: Vec::new(),
+                library_availability: all,
+            },
+            Event::Preload {
+                scope: crate::model::Scope::Artists,
+                order: 1,
+                count: 0,
+                rows: Vec::new(),
+                sections: Vec::new(),
+                library_availability: all,
+            },
+        ] {
+            let value = serde_json::to_value(&event).unwrap();
+            let payload = value
+                .as_object()
+                .and_then(|object| object.values().next())
+                .and_then(|payload| payload.as_object())
+                .expect("event payload");
+            assert!(
+                payload.get("library_availability").is_none(),
+                "the default availability must stay off the wire"
+            );
+        }
     }
 }

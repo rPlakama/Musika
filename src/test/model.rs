@@ -391,6 +391,7 @@ fn library_events_default_missing_sections_to_empty() {
             order: 1,
             count: 2,
             sections: vec![section.clone()],
+            library_availability: crate::model::LibraryAvailability::ALL,
         },
         Event::Library {
             generation: 2,
@@ -398,6 +399,7 @@ fn library_events_default_missing_sections_to_empty() {
             order: 0,
             rows: Vec::new(),
             sections: vec![section.clone()],
+            library_availability: crate::model::LibraryAvailability::ALL,
         },
         Event::Preload {
             scope: Scope::Artists,
@@ -405,6 +407,7 @@ fn library_events_default_missing_sections_to_empty() {
             count: 2,
             rows: Vec::new(),
             sections: vec![section],
+            library_availability: crate::model::LibraryAvailability::ALL,
         },
     ] {
         let json = serde_json::to_value(&event).unwrap();

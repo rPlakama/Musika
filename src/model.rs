@@ -177,6 +177,30 @@ impl ArtistView {
         self.order = orders.iter().position(|order| *order == next).unwrap_or(0);
     }
 
+    /// Cycles the active order while skipping `Downloaded` when the active
+    /// sub-scope has no downloaded rows to filter to.
+    pub fn cycle_order_available(&mut self, delta: i64, downloaded_available: bool) {
+        let orders = self.orders();
+        let next = crate::library::cycle_in_available(
+            orders,
+            self.order_label(),
+            delta,
+            downloaded_available,
+        );
+        self.order = orders.iter().position(|order| *order == next).unwrap_or(0);
+    }
+
+    /// Falls back to the last non-downloaded order when the active view is
+    /// `Downloaded` but this artist/sub-scope has no downloaded rows.
+    pub fn without_unavailable_downloaded(mut self, availability: ArtistAvailability) -> Self {
+        if crate::library::is_downloaded_order(self.order_label())
+            && !availability.for_scope(self.scope)
+        {
+            self.order = crate::library::fallback_order_index(self.orders());
+        }
+        self
+    }
+
     /// Switches the sub-scope and resets to that scope's default order
     /// (`Albums` = `Year`, `Songs` = `Album`).
     pub fn with_scope(self, scope: ArtistScope) -> Self {
@@ -191,6 +215,76 @@ impl ArtistView {
     /// `Shift-K`: the previous sub-scope at its default order.
     pub fn prev_scope(self) -> Self {
         self.with_scope(self.scope.prev())
+    }
+}
+
+/// Whether each library scope has rows under its downloaded filter. Backend
+/// payloads carry this snapshot so ordering cycling can skip the `Downloaded`
+/// entry on scopes with nothing downloaded. Defaults to `true` so payloads
+/// serialized before the field existed keep the old full cycle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LibraryAvailability {
+    pub albums: bool,
+    pub songs: bool,
+    pub artists: bool,
+    pub playlists: bool,
+}
+
+impl LibraryAvailability {
+    /// All scopes available (the legacy/default assumption).
+    pub const ALL: Self = Self {
+        albums: true,
+        songs: true,
+        artists: true,
+        playlists: true,
+    };
+
+    /// Whether the scope has at least one filtered downloaded row.
+    pub fn for_scope(self, scope: Scope) -> bool {
+        match scope {
+            Scope::Albums => self.albums,
+            Scope::Songs => self.songs,
+            Scope::Artists => self.artists,
+            Scope::Playlists => self.playlists,
+        }
+    }
+}
+
+impl Default for LibraryAvailability {
+    fn default() -> Self {
+        Self::ALL
+    }
+}
+
+/// Whether an artist page's `Albums` and `Songs` sub-scopes have downloaded
+/// rows. Defaults to `true` for payloads serialized before the field existed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ArtistAvailability {
+    pub albums: bool,
+    pub songs: bool,
+}
+
+impl ArtistAvailability {
+    /// Both sub-scopes available (the legacy/default assumption).
+    pub const ALL: Self = Self {
+        albums: true,
+        songs: true,
+    };
+
+    /// Whether the sub-scope has at least one filtered downloaded row.
+    pub fn for_scope(self, scope: ArtistScope) -> bool {
+        match scope {
+            ArtistScope::Albums => self.albums,
+            ArtistScope::Songs => self.songs,
+        }
+    }
+}
+
+impl Default for ArtistAvailability {
+    fn default() -> Self {
+        Self::ALL
     }
 }
 
@@ -658,5 +752,165 @@ mod artist_view_tests {
         let view = ArtistView::new(ArtistScope::Songs, 1);
         let json = serde_json::to_string(&view).unwrap();
         assert_eq!(serde_json::from_str::<ArtistView>(&json).unwrap(), view);
+    }
+
+    #[test]
+    fn artist_view_cycles_available_orders_and_skips_downloaded() {
+        // Albums: Year, Name, Recent, Downloaded.
+        let mut albums = ArtistView::new(ArtistScope::Albums, 0);
+        albums.cycle_order_available(-1, false);
+        assert_eq!(albums.order_label(), "Recent");
+        albums.cycle_order_available(1, false);
+        assert_eq!(albums.order_label(), "Year");
+        albums.cycle_order_available(1, true);
+        assert_eq!(albums.order_label(), "Name");
+
+        let mut ready = ArtistView::new(
+            ArtistScope::Albums,
+            ARTIST_ALBUM_ORDERS
+                .iter()
+                .position(|order| *order == DOWNLOADED_ORDER)
+                .unwrap(),
+        );
+        ready.cycle_order_available(1, true);
+        assert_eq!(ready.order_label(), "Year");
+        ready.cycle_order_available(-1, false);
+        assert_eq!(ready.order_label(), "Recent");
+
+        // Songs: Album, Name, Year, Recent, Downloaded.
+        let mut songs = ArtistView::default().with_scope(ArtistScope::Songs);
+        songs.cycle_order_available(-1, false);
+        assert_eq!(songs.order_label(), "Recent");
+        songs.cycle_order_available(1, false);
+        assert_eq!(songs.order_label(), "Album");
+        songs.cycle_order_available(-1, true);
+        assert_eq!(songs.order_label(), DOWNLOADED_ORDER);
+    }
+
+    #[test]
+    fn artist_view_falls_back_when_downloaded_is_unavailable() {
+        let downloaded = |scope| {
+            let orders = orders_for_artist_scope(scope);
+            let index = orders
+                .iter()
+                .position(|order| *order == DOWNLOADED_ORDER)
+                .unwrap();
+            ArtistView::new(scope, index)
+        };
+        let albums = downloaded(ArtistScope::Albums);
+        assert_eq!(
+            albums.without_unavailable_downloaded(ArtistAvailability::ALL),
+            albums,
+            "an available Downloaded stays active"
+        );
+        assert_eq!(
+            albums
+                .without_unavailable_downloaded(ArtistAvailability {
+                    albums: false,
+                    songs: true,
+                })
+                .order_label(),
+            "Recent"
+        );
+        let songs = downloaded(ArtistScope::Songs);
+        assert_eq!(
+            songs
+                .without_unavailable_downloaded(ArtistAvailability {
+                    albums: true,
+                    songs: false,
+                })
+                .order_label(),
+            "Recent"
+        );
+        assert_eq!(
+            songs.without_unavailable_downloaded(ArtistAvailability {
+                albums: false,
+                songs: true,
+            }),
+            songs,
+            "availability is per sub-scope"
+        );
+        let named = ArtistView::new(ArtistScope::Albums, 1);
+        assert_eq!(
+            named.without_unavailable_downloaded(ArtistAvailability {
+                albums: false,
+                songs: false,
+            }),
+            named,
+            "a non-downloaded order is never rewritten"
+        );
+    }
+}
+
+#[cfg(test)]
+mod availability_tests {
+    use super::*;
+
+    #[test]
+    fn availability_snapshots_default_to_all_and_scope_themselves() {
+        let library = LibraryAvailability::default();
+        assert_eq!(library, LibraryAvailability::ALL);
+        for scope in Scope::ALL {
+            assert!(library.for_scope(scope), "{scope:?}");
+        }
+        let unavailable = LibraryAvailability {
+            albums: false,
+            songs: false,
+            artists: false,
+            playlists: false,
+        };
+        for scope in Scope::ALL {
+            assert!(!unavailable.for_scope(scope), "{scope:?}");
+        }
+        let mixed = LibraryAvailability {
+            albums: true,
+            songs: false,
+            artists: false,
+            playlists: true,
+        };
+        assert!(mixed.for_scope(Scope::Albums));
+        assert!(!mixed.for_scope(Scope::Songs));
+        assert!(!mixed.for_scope(Scope::Artists));
+        assert!(mixed.for_scope(Scope::Playlists));
+
+        let artist = ArtistAvailability::default();
+        assert_eq!(artist, ArtistAvailability::ALL);
+        for scope in ArtistScope::ALL {
+            assert!(artist.for_scope(scope), "{scope:?}");
+        }
+        let no_albums = ArtistAvailability {
+            albums: false,
+            songs: true,
+        };
+        assert!(!no_albums.for_scope(ArtistScope::Albums));
+        assert!(no_albums.for_scope(ArtistScope::Songs));
+    }
+
+    #[test]
+    fn legacy_availability_payloads_default_every_scope_to_available() {
+        assert_eq!(
+            serde_json::from_str::<LibraryAvailability>("{}").unwrap(),
+            LibraryAvailability::ALL
+        );
+        assert_eq!(
+            serde_json::from_str::<LibraryAvailability>(r#"{"songs":false}"#).unwrap(),
+            LibraryAvailability {
+                albums: true,
+                songs: false,
+                artists: true,
+                playlists: true,
+            }
+        );
+        assert_eq!(
+            serde_json::from_str::<ArtistAvailability>("{}").unwrap(),
+            ArtistAvailability::ALL
+        );
+        assert_eq!(
+            serde_json::from_str::<ArtistAvailability>(r#"{"songs":false}"#).unwrap(),
+            ArtistAvailability {
+                albums: true,
+                songs: false,
+            }
+        );
     }
 }

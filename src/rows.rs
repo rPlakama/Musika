@@ -57,6 +57,124 @@ struct DownloadedCatalog {
     artists: HashMap<String, i64>,
 }
 
+/// Whether each library scope has at least one row under its downloaded
+/// filter. The checks mirror the exact rows the filtered readers select:
+/// songs/albums/artists must still exist in the catalog (and artists must own
+/// an album), while playlists must be listed and contain a downloaded song.
+///
+/// Reads the download ledger directly instead of the process-wide offline
+/// cache, so availability is always fresh and independent of the offline flag.
+pub(crate) async fn library_availability(
+    dbs: &Dbs,
+) -> anyhow::Result<crate::model::LibraryAvailability> {
+    use crate::model::LibraryAvailability;
+
+    let songs = crate::download::downloaded_song_ids(dbs).await?;
+    if songs.is_empty() {
+        return Ok(LibraryAvailability {
+            albums: false,
+            songs: false,
+            artists: false,
+            playlists: false,
+        });
+    }
+    let ids: Vec<String> = songs.iter().cloned().collect();
+    let (albums, artists) = crate::library::downloaded_owners(&dbs.library, &ids).await?;
+    let album_ids: Vec<String> = albums.into_keys().collect();
+    let artist_ids: Vec<String> = artists.into_keys().collect();
+    let albums = any_existing_row(&dbs.library, "albums", "", &album_ids).await?;
+    let songs_exist = any_existing_row(&dbs.library, "songs", "", &ids).await?;
+    let artists = any_existing_row(
+        &dbs.library,
+        "artists",
+        crate::library::ARTIST_HAS_ALBUM,
+        &artist_ids,
+    )
+    .await?;
+    let playlists = crate::playlists::downloaded_available(dbs, &songs).await?;
+    Ok(LibraryAvailability {
+        albums,
+        songs: songs_exist,
+        artists,
+        playlists,
+    })
+}
+
+/// Whether one artist page's album and song sub-scopes have downloaded rows.
+/// Mirrors the artist page readers: albums need a downloaded track on an album
+/// owned by this artist, songs need a downloaded track whose album belongs to
+/// this artist.
+pub(crate) async fn artist_availability(
+    dbs: &Dbs,
+    artist_id: &str,
+) -> anyhow::Result<crate::model::ArtistAvailability> {
+    use crate::model::ArtistAvailability;
+
+    let songs = crate::download::downloaded_song_ids(dbs).await?;
+    if songs.is_empty() {
+        return Ok(ArtistAvailability {
+            albums: false,
+            songs: false,
+        });
+    }
+    let ids: Vec<String> = songs.into_iter().collect();
+    let downloaded = any_artist_downloaded_song(&dbs.library, artist_id, &ids).await?;
+    Ok(ArtistAvailability {
+        albums: downloaded,
+        songs: downloaded,
+    })
+}
+
+/// Does any downloaded song sit on an album owned by `artist_id`? Both artist
+/// sub-scopes select from that same joined set, so one existence probe answers
+/// their availability.
+async fn any_artist_downloaded_song(
+    pool: &sqlx::SqlitePool,
+    artist_id: &str,
+    song_ids: &[String],
+) -> anyhow::Result<bool> {
+    for chunk in song_ids.chunks(crate::cache::IN_BATCH) {
+        let mut builder = sqlx::QueryBuilder::new(
+            "SELECT 1 FROM songs s JOIN albums al ON al.id = s.album_id WHERE al.artist_id = ",
+        );
+        builder.push_bind(artist_id);
+        builder.push(" AND s.id IN (");
+        crate::cache::push_in_list(&mut builder, chunk);
+        builder.push(" LIMIT 1");
+        let found: Option<i64> = builder.build_query_scalar().fetch_optional(pool).await?;
+        if found.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Does any row of `table` with an id in `ids` exist and satisfy `extra`?
+async fn any_existing_row(
+    pool: &sqlx::SqlitePool,
+    table: &'static str,
+    extra: &'static str,
+    ids: &[String],
+) -> anyhow::Result<bool> {
+    if ids.is_empty() {
+        return Ok(false);
+    }
+    for chunk in ids.chunks(crate::cache::IN_BATCH) {
+        let mut builder = sqlx::QueryBuilder::new(format!("SELECT 1 FROM {table} WHERE id IN ("));
+        crate::cache::push_in_list(&mut builder, chunk);
+        if !extra.is_empty() {
+            builder.push(" AND ");
+            builder.push(extra);
+        }
+        builder.push(" LIMIT 1");
+        let found: Option<i64> = builder.build_query_scalar().fetch_optional(pool).await?;
+        if found.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The downloaded catalog when this surface must be filtered (`offline`, or
 /// the downloaded ordering); `None` means the full library.
 async fn surface_filter(

@@ -861,6 +861,29 @@ pub async fn list_filtered(dbs: &Dbs, downloaded_only: bool) -> Result<Vec<crate
     Ok(list_with_sections(dbs, downloaded_only).await?.0)
 }
 
+/// Whether any listed playlist (non-empty) contains at least one downloaded
+/// song — the exact predicate [`list_with_sections`] applies when filtering.
+pub(crate) async fn downloaded_available(
+    dbs: &Dbs,
+    downloaded_songs: &std::collections::HashSet<String>,
+) -> Result<bool> {
+    let playlists: Vec<String> = sqlx::query_scalar("SELECT id FROM playlist WHERE song_count > 0")
+        .fetch_all(&dbs.playlist)
+        .await?;
+    if playlists.is_empty() {
+        return Ok(false);
+    }
+    let listed: std::collections::HashSet<&str> = playlists.iter().map(String::as_str).collect();
+    let entries: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT playlist_id, song_id FROM playlist_song")
+            .fetch_all(&dbs.playlist)
+            .await?;
+    Ok(entries.into_iter().any(|(playlist_id, song_id)| {
+        listed.contains(playlist_id.as_str())
+            && song_id.is_some_and(|song_id| downloaded_songs.contains(&song_id))
+    }))
+}
+
 /// [`list_filtered`] plus the alphabetical section projection the library list
 /// paints. Both come from the same filtered rows, so a header can never cover
 /// rows the filter dropped (the downloaded filter is applied exactly once).

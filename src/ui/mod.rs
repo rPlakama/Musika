@@ -1323,6 +1323,12 @@ struct AppRoot {
     /// The core's health probe reports the server unreachable: lists serve the
     /// downloaded catalog, and the top bar says so.
     connection_offline: bool,
+    /// Backend-computed which library scopes have rows under the `Downloaded`
+    /// filter, so order cycling can skip the unavailable entry.
+    library_availability: crate::model::LibraryAvailability,
+    /// Backend-computed which sub-scopes of the open artist page have rows
+    /// under the `Downloaded` filter.
+    artist_availability: crate::model::ArtistAvailability,
     /// Active EQ profile name (`None` = bypass), mirrored from the core.
     eq_profile: Option<String>,
     /// Last playback settings snapshot published by the core.
@@ -1656,6 +1662,8 @@ impl AppRoot {
                             this.generation = 0;
                             this.view.rows.generation = 0;
                             this.view.sections = SectionIndex::default();
+                            this.library_availability = crate::model::LibraryAvailability::ALL;
+                            this.artist_availability = crate::model::ArtistAvailability::ALL;
                             this.warm.clear();
                             this.preloaded = false;
                             this.page_generation = 0;
@@ -1718,6 +1726,8 @@ impl AppRoot {
             view,
             header: None,
             connection_offline: false,
+            library_availability: crate::model::LibraryAvailability::ALL,
+            artist_availability: crate::model::ArtistAvailability::ALL,
             eq_profile: None,
             settings: crate::playback_settings::PlaybackSettings::default(),
             track_info: None,

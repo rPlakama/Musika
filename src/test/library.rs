@@ -209,6 +209,52 @@ fn playlist_order_cycles_both_ways() {
     assert_eq!(cycle_playlist_order("Name", -1), DOWNLOADED_ORDER);
 }
 
+#[test]
+fn order_cycling_skips_downloaded_when_the_scope_has_no_downloads() {
+    // Album/song vocabulary: Artist, Name, Year, Recent, Downloaded.
+    assert_eq!(cycle_order_available("Recent", 1, false), "Artist");
+    assert_eq!(cycle_order_available("Artist", -1, false), "Recent");
+    assert_eq!(cycle_order_available("Year", 1, true), "Recent");
+    assert_eq!(cycle_order_available("Recent", 1, true), DOWNLOADED_ORDER);
+    assert_eq!(cycle_order_available("Year", 1, false), "Recent");
+    // Stepping off an unavailable Downloaded still lands on a non-downloaded
+    // order in both directions.
+    assert_eq!(cycle_order_available(DOWNLOADED_ORDER, 1, false), "Artist");
+    assert_eq!(cycle_order_available(DOWNLOADED_ORDER, -1, false), "Recent");
+
+    // Artist vocabulary: Name, Albums, Downloaded.
+    assert_eq!(cycle_artist_order_available("Albums", 1, false), "Name");
+    assert_eq!(cycle_artist_order_available("Name", -1, false), "Albums");
+    assert_eq!(
+        cycle_artist_order_available("Albums", 1, true),
+        DOWNLOADED_ORDER
+    );
+
+    // Playlist vocabulary has only Name and Downloaded; skipping Downloaded
+    // keeps the current order in both directions.
+    assert_eq!(cycle_playlist_order_available("Name", 1, false), "Name");
+    assert_eq!(cycle_playlist_order_available("Name", -1, false), "Name");
+    assert_eq!(
+        cycle_playlist_order_available("Name", 1, true),
+        DOWNLOADED_ORDER
+    );
+}
+
+#[test]
+fn availability_helpers_match_each_order_vocabulary() {
+    use crate::model::Scope;
+    assert_eq!(orders_for_scope(Scope::Albums), &ORDERS[..]);
+    assert_eq!(orders_for_scope(Scope::Songs), &ORDERS[..]);
+    assert_eq!(orders_for_scope(Scope::Artists), &ARTIST_ORDERS[..]);
+    assert_eq!(orders_for_scope(Scope::Playlists), &PLAYLIST_ORDERS[..]);
+    assert_eq!(fallback_order_index(&ORDERS), 3);
+    assert_eq!(fallback_order_index(&ARTIST_ORDERS), 1);
+    assert_eq!(fallback_order_index(&PLAYLIST_ORDERS), 0);
+    assert_eq!(fallback_order_index(&ARTIST_ALBUM_ORDERS), 2);
+    assert_eq!(fallback_order_index(&ARTIST_SONG_ORDERS), 3);
+    assert_eq!(fallback_order_index(&["Name"]), 0);
+}
+
 #[tokio::test]
 async fn artist_orders_switch_between_name_and_album_count() {
     let pool = library_pool().await;

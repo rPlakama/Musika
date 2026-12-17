@@ -57,6 +57,9 @@ pub(crate) struct PageData {
     /// Contiguous section spans over `rows`. Empty on surfaces whose sections
     /// are derived UI-side (the album page's `Disc N` headers).
     pub(crate) sections: Vec<crate::model::Section>,
+    /// Whether each artist page sub-scope has downloaded rows; defaulted for
+    /// non-artist payloads and legacy peers.
+    pub(crate) artist_availability: crate::model::ArtistAvailability,
 }
 
 impl PageData {
@@ -68,6 +71,7 @@ impl PageData {
             rows,
             artist_view: None,
             sections: Vec::new(),
+            artist_availability: crate::model::ArtistAvailability::ALL,
         }
     }
 }
@@ -355,8 +359,15 @@ pub(crate) async fn artist_page_data(
 ) -> anyhow::Result<PageData> {
     let downloaded_only = downloaded_order_active(offline, view.order_label());
     let filter = crate::offline::load(dbs, downloaded_only).await?;
-    artist_page_data_with_downloaded(dbs, descriptor, view, optional_lookup(filter.as_deref()))
-        .await
+    let artist_availability = crate::rows::artist_availability(dbs, &descriptor.id).await?;
+    artist_page_data_with_downloaded(
+        dbs,
+        descriptor,
+        view,
+        optional_lookup(filter.as_deref()),
+        artist_availability,
+    )
+    .await
 }
 
 /// [`artist_page_data`] with the downloaded catalog already resolved, so the
@@ -366,6 +377,7 @@ async fn artist_page_data_with_downloaded(
     descriptor: &crate::model::PageDescriptor,
     view: crate::model::ArtistView,
     downloaded: Option<&dyn DownloadedLookup>,
+    artist_availability: crate::model::ArtistAvailability,
 ) -> anyhow::Result<PageData> {
     let artist = crate::library::artist(&dbs.library, &descriptor.id)
         .await?
@@ -413,6 +425,7 @@ async fn artist_page_data_with_downloaded(
                 rows,
                 artist_view: Some(view),
                 sections,
+                artist_availability,
             })
         }
         crate::model::ArtistScope::Songs => {
@@ -449,6 +462,7 @@ async fn artist_page_data_with_downloaded(
                 rows,
                 artist_view: Some(view),
                 sections,
+                artist_availability,
             })
         }
     }
@@ -769,6 +783,21 @@ mod tests {
             .run(&pool)
             .await
             .expect("library migrations");
+        // The artist page payload reads the download ledger for its
+        // availability snapshot; the single-pool fixture mirrors that table.
+        sqlx::raw_sql(
+            "CREATE TABLE download (
+                song_id TEXT PRIMARY KEY,
+                state TEXT NOT NULL,
+                error TEXT,
+                rule_id TEXT,
+                requested_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            )",
+        )
+        .execute(&pool)
+        .await
+        .expect("download table");
         pool
     }
 
@@ -1272,9 +1301,15 @@ mod tests {
             ArtistScope::Albums,
             album_order_index(crate::library::DOWNLOADED_ORDER),
         );
-        let data = artist_page_data_with_downloaded(&dbs, &descriptor, view, Some(downloaded))
-            .await
-            .expect("downloaded album payload");
+        let data = artist_page_data_with_downloaded(
+            &dbs,
+            &descriptor,
+            view,
+            Some(downloaded),
+            crate::model::ArtistAvailability::ALL,
+        )
+        .await
+        .expect("downloaded album payload");
         assert_eq!(data.artist_view, Some(view));
         assert_eq!(row_ids(&data.rows), ["al-kid", "al-untitled"]);
         assert_eq!(
@@ -1301,9 +1336,15 @@ mod tests {
         // Offline mode keeps the active order and only filters: `Year` over the
         // same downloaded subset stays year-descending.
         let view = ArtistView::new(ArtistScope::Albums, album_order_index("Year"));
-        let data = artist_page_data_with_downloaded(&dbs, &descriptor, view, Some(downloaded))
-            .await
-            .expect("offline artist album payload");
+        let data = artist_page_data_with_downloaded(
+            &dbs,
+            &descriptor,
+            view,
+            Some(downloaded),
+            crate::model::ArtistAvailability::ALL,
+        )
+        .await
+        .expect("offline artist album payload");
         assert_eq!(row_ids(&data.rows), ["al-kid", "al-untitled"]);
         assert_eq!(
             section_pairs(&data.sections),
@@ -1320,6 +1361,7 @@ mod tests {
             &descriptor,
             view,
             Some(&empty as &dyn DownloadedLookup),
+            crate::model::ArtistAvailability::ALL,
         )
         .await
         .expect("empty downloaded payload");
@@ -1353,9 +1395,15 @@ mod tests {
             ArtistScope::Songs,
             song_order_index(crate::library::DOWNLOADED_ORDER),
         );
-        let data = artist_page_data_with_downloaded(&dbs, &descriptor, view, Some(downloaded))
-            .await
-            .expect("downloaded song payload");
+        let data = artist_page_data_with_downloaded(
+            &dbs,
+            &descriptor,
+            view,
+            Some(downloaded),
+            crate::model::ArtistAvailability::ALL,
+        )
+        .await
+        .expect("downloaded song payload");
         assert_eq!(data.artist_view, Some(view));
         assert_eq!(row_ids(&data.rows), ["s-beta", "s-gamma", "s-alpha"]);
         assert_eq!(
@@ -1368,9 +1416,15 @@ mod tests {
         // `Name` while offline (or kept from before going offline): the same
         // retained subset, bucketed by the grouped section builder.
         let view = ArtistView::new(ArtistScope::Songs, song_order_index("Name"));
-        let data = artist_page_data_with_downloaded(&dbs, &descriptor, view, Some(downloaded))
-            .await
-            .expect("offline artist song payload");
+        let data = artist_page_data_with_downloaded(
+            &dbs,
+            &descriptor,
+            view,
+            Some(downloaded),
+            crate::model::ArtistAvailability::ALL,
+        )
+        .await
+        .expect("offline artist song payload");
         assert_eq!(row_ids(&data.rows), ["s-alpha", "s-beta", "s-gamma"]);
         assert_eq!(
             section_pairs(&data.sections),
@@ -1384,6 +1438,7 @@ mod tests {
             &descriptor,
             view,
             Some(&empty as &dyn DownloadedLookup),
+            crate::model::ArtistAvailability::ALL,
         )
         .await
         .expect("empty downloaded payload");

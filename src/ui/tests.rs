@@ -949,6 +949,92 @@ mod shift_routing_tests {
     }
 
     #[test]
+    fn artist_order_cycling_skips_downloaded_when_the_scope_has_no_downloads() {
+        use crate::model::ArtistAvailability;
+
+        let index = |orders: &[&str], label: &str| {
+            orders
+                .iter()
+                .position(|order| *order == label)
+                .expect("order label")
+        };
+        let albums_recent = ArtistView::new(
+            ArtistScope::Albums,
+            index(&crate::library::ARTIST_ALBUM_ORDERS, "Recent"),
+        );
+        let albums_route = |view, availability| ShiftRoute {
+            artist_availability: availability,
+            ..ShiftRoute {
+                page_kind: Some(PageKind::Artist),
+                artist_view: Some(view),
+                ..ShiftRoute::default()
+            }
+        };
+        let unavailable_albums = ArtistAvailability {
+            albums: false,
+            songs: true,
+        };
+        assert_eq!(
+            shift_target(
+                &albums_route(albums_recent, unavailable_albums),
+                ShiftAxis::Order,
+                true
+            ),
+            ShiftTarget::Artist(ArtistView::new(ArtistScope::Albums, 0)),
+            "Recent -> Year wraps past unavailable Downloaded"
+        );
+        assert_eq!(
+            shift_target(
+                &albums_route(ArtistView::new(ArtistScope::Albums, 0), unavailable_albums),
+                ShiftAxis::Order,
+                false
+            ),
+            ShiftTarget::Artist(albums_recent),
+            "Year -> Recent skips Downloaded in reverse too"
+        );
+        assert_eq!(
+            shift_target(
+                &albums_route(albums_recent, ArtistAvailability::ALL),
+                ShiftAxis::Order,
+                true
+            ),
+            ShiftTarget::Artist(ArtistView::new(ArtistScope::Albums, 3)),
+            "an available album scope keeps the full wrap"
+        );
+
+        // Availability is per sub-scope: Songs keeps Downloaded even when
+        // Albums has no downloaded rows.
+        let songs_recent = ArtistView::new(
+            ArtistScope::Songs,
+            index(&crate::library::ARTIST_SONG_ORDERS, "Recent"),
+        );
+        let songs_route = |availability| ShiftRoute {
+            artist_availability: availability,
+            ..ShiftRoute {
+                page_kind: Some(PageKind::Artist),
+                artist_view: Some(songs_recent),
+                ..ShiftRoute::default()
+            }
+        };
+        assert_eq!(
+            shift_target(&songs_route(unavailable_albums), ShiftAxis::Order, true),
+            ShiftTarget::Artist(ArtistView::new(
+                ArtistScope::Songs,
+                crate::library::ARTIST_SONG_ORDERS.len() - 1
+            ))
+        );
+        let unavailable_songs = ArtistAvailability {
+            albums: true,
+            songs: false,
+        };
+        assert_eq!(
+            shift_target(&songs_route(unavailable_songs), ShiftAxis::Order, true),
+            ShiftTarget::Artist(ArtistView::new(ArtistScope::Songs, 0)),
+            "Songs Recent -> Album wraps past unavailable Downloaded"
+        );
+    }
+
+    #[test]
     fn home_shift_walks_the_library_scope_and_order() {
         let route = ShiftRoute {
             library_scope: Scope::Artists,

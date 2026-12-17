@@ -1340,16 +1340,38 @@ impl AppRoot {
     }
 
     pub(in crate::ui) fn cycle_order(&mut self, next: bool) {
-        let len = self.view.order_len();
-        if len <= 1 {
+        let orders = crate::library::orders_for_scope(self.view.scope);
+        if orders.len() <= 1 {
             return;
         }
-        self.view.order = if next {
-            (self.view.order + 1) % len
-        } else {
-            (self.view.order + len - 1) % len
+        let next_label = crate::library::cycle_in_available(
+            orders,
+            self.view.order_label(),
+            if next { 1 } else { -1 },
+            self.library_availability.for_scope(self.view.scope),
+        );
+        let Some(next_index) = orders.iter().position(|order| *order == next_label) else {
+            return;
         };
+        if next_index == self.view.order {
+            return;
+        }
+        self.view.order = next_index;
         // An order switch starts at the top of the new order.
+        self.pending_library_focus = Some(FocusedSlot::Item(0));
+        self.reload();
+    }
+
+    /// Leaves an active `Downloaded` library order when the fresh availability
+    /// snapshot says this scope has no downloaded rows to show.
+    pub(in crate::ui) fn fallback_unavailable_library_order(&mut self) {
+        if !crate::library::is_downloaded_order(self.view.order_label())
+            || self.library_availability.for_scope(self.view.scope)
+        {
+            return;
+        }
+        let orders = crate::library::orders_for_scope(self.view.scope);
+        self.view.order = crate::library::fallback_order_index(orders);
         self.pending_library_focus = Some(FocusedSlot::Item(0));
         self.reload();
     }

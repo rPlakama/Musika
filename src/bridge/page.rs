@@ -27,6 +27,7 @@ impl Bridge {
                         rows: payload.rows,
                         artist_view: payload.artist_view,
                         sections: payload.sections,
+                        artist_availability: payload.artist_availability,
                     }
                 }
                 Err(err) => Event::Error(format!("Page load failed: {err:#}")),

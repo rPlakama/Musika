@@ -253,3 +253,265 @@ async fn downloaded_order_rows_report_downloaded_counts() {
         ["s1"]
     );
 }
+
+#[tokio::test]
+async fn library_availability_mirrors_each_filtered_scope() {
+    let library = library_pool().await;
+    let media = media_pool().await;
+    let download = download_pool().await;
+    sqlx::query("INSERT INTO artists (id, name, album_count) VALUES ('ar1', 'Alpha', 1)")
+        .execute(&library)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO albums (id, artist_id, name, artist, year, song_count, duration)
+         VALUES ('al1', 'ar1', 'First', 'Alpha', 2026, 1, 60)",
+    )
+    .execute(&library)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO songs
+             (id, title, artist, artist_id, album, album_id, track, duration)
+         VALUES ('s1', 'Song', 'Alpha', 'ar1', 'First', 'al1', 1, 60)",
+    )
+    .execute(&library)
+    .await
+    .unwrap();
+    let dbs = dbs_with_download(&library, &media, &download);
+
+    // Empty ledger: no scope has a row under its Downloaded filter.
+    let empty = crate::rows::library_availability(&dbs).await.unwrap();
+    assert_eq!(
+        empty,
+        crate::model::LibraryAvailability {
+            albums: false,
+            songs: false,
+            artists: false,
+            playlists: false,
+        }
+    );
+
+    // A queued download is not a finished download.
+    crate::download::mark_queued(&download, "s1", None)
+        .await
+        .unwrap();
+    assert_eq!(
+        crate::rows::library_availability(&dbs).await.unwrap(),
+        empty
+    );
+
+    crate::download::set_state(&download, "s1", crate::download::DONE, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        crate::rows::library_availability(&dbs).await.unwrap(),
+        crate::model::LibraryAvailability {
+            albums: true,
+            songs: true,
+            artists: true,
+            playlists: false,
+        }
+    );
+
+    // Playlists must be listed (song_count > 0) and contain a downloaded song.
+    sqlx::query(
+        "INSERT INTO playlist (id, source, name, song_count, fetched_at)
+         VALUES ('p-empty', 'm3u', 'Empty', 0, 0)",
+    )
+    .execute(&library)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO playlist_song (playlist_id, position, song_id, title)
+         VALUES ('p-empty', 0, 's1', 'Song')",
+    )
+    .execute(&library)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO playlist (id, source, name, song_count, fetched_at)
+         VALUES ('p1', 'm3u', 'Mix', 1, 0)",
+    )
+    .execute(&library)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO playlist_song (playlist_id, position, song_id, title)
+         VALUES ('p1', 0, 's-other', 'Other')",
+    )
+    .execute(&library)
+    .await
+    .unwrap();
+    assert!(
+        !crate::rows::library_availability(&dbs)
+            .await
+            .unwrap()
+            .playlists,
+        "a listed playlist with no downloaded entry is not available"
+    );
+    sqlx::query(
+        "INSERT INTO playlist_song (playlist_id, position, song_id, title)
+         VALUES ('p1', 1, 's1', 'Song')",
+    )
+    .execute(&library)
+    .await
+    .unwrap();
+    assert!(
+        crate::rows::library_availability(&dbs)
+            .await
+            .unwrap()
+            .playlists
+    );
+}
+
+#[tokio::test]
+async fn library_availability_requires_catalog_rows_for_downloads() {
+    let library = library_pool().await;
+    let media = media_pool().await;
+    let download = download_pool().await;
+    let dbs = dbs_with_download(&library, &media, &download);
+    crate::download::set_state(&download, "s1", crate::download::DONE, None)
+        .await
+        .unwrap();
+
+    // A done ledger entry for a song absent from the catalog is not a row.
+    assert_eq!(
+        crate::rows::library_availability(&dbs).await.unwrap(),
+        crate::model::LibraryAvailability {
+            albums: false,
+            songs: false,
+            artists: false,
+            playlists: false,
+        }
+    );
+
+    // The song exists, but its album/artist have no catalog rows yet.
+    sqlx::query("INSERT INTO artists (id, name, album_count) VALUES ('ar1', 'Alpha', 1)")
+        .execute(&library)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO songs (id, title, artist, artist_id, album, album_id, track, duration)
+         VALUES ('s1', 'Song', 'Alpha', 'ar1', 'First', 'al1', 1, 60)",
+    )
+    .execute(&library)
+    .await
+    .unwrap();
+    let song_only = crate::rows::library_availability(&dbs).await.unwrap();
+    assert!(song_only.songs);
+    assert!(!song_only.albums);
+    assert!(!song_only.artists, "the artist owns no album row");
+
+    // Adding the album makes both albums and artists listable.
+    sqlx::query(
+        "INSERT INTO albums (id, artist_id, name, artist, year, song_count, duration)
+         VALUES ('al1', 'ar1', 'First', 'Alpha', 2026, 1, 60)",
+    )
+    .execute(&library)
+    .await
+    .unwrap();
+    let full = crate::rows::library_availability(&dbs).await.unwrap();
+    assert!(full.albums);
+    assert!(full.songs);
+    assert!(full.artists);
+
+    // Removing the album drops albums/artists while the song remains.
+    sqlx::query("DELETE FROM albums WHERE id = 'al1'")
+        .execute(&library)
+        .await
+        .unwrap();
+    let without_album = crate::rows::library_availability(&dbs).await.unwrap();
+    assert!(without_album.songs);
+    assert!(!without_album.albums);
+    assert!(!without_album.artists);
+}
+
+#[tokio::test]
+async fn artist_availability_follows_the_artist_page_join() {
+    let library = library_pool().await;
+    let media = media_pool().await;
+    let download = download_pool().await;
+    for (id, name) in [("ar1", "Alpha"), ("ar2", "Beta")] {
+        sqlx::query("INSERT INTO artists (id, name, album_count) VALUES (?1, ?2, 1)")
+            .bind(id)
+            .bind(name)
+            .execute(&library)
+            .await
+            .unwrap();
+    }
+    for (id, artist_id, name) in [("al1", "ar1", "First"), ("al2", "ar2", "Second")] {
+        sqlx::query(
+            "INSERT INTO albums (id, artist_id, name, artist, year, song_count, duration)
+             VALUES (?1, ?2, ?3, 'Artist', 2026, 1, 60)",
+        )
+        .bind(id)
+        .bind(artist_id)
+        .bind(name)
+        .execute(&library)
+        .await
+        .unwrap();
+    }
+    for (id, album_id, title) in [("s1", "al1", "Song One"), ("s2", "al2", "Song Two")] {
+        sqlx::query(
+            "INSERT INTO songs (id, title, artist, artist_id, album, album_id, track, duration)
+             VALUES (?1, ?2, 'Artist', 'ar1', 'Album', ?3, 1, 60)",
+        )
+        .bind(id)
+        .bind(title)
+        .bind(album_id)
+        .execute(&library)
+        .await
+        .unwrap();
+    }
+    let dbs = dbs_with_download(&library, &media, &download);
+    let none = crate::model::ArtistAvailability {
+        albums: false,
+        songs: false,
+    };
+
+    assert_eq!(
+        crate::rows::artist_availability(&dbs, "ar1").await.unwrap(),
+        none
+    );
+    crate::download::mark_queued(&download, "s1", None)
+        .await
+        .unwrap();
+    assert_eq!(
+        crate::rows::artist_availability(&dbs, "ar1").await.unwrap(),
+        none,
+        "queued downloads do not populate the artist page filter"
+    );
+
+    crate::download::set_state(&download, "s1", crate::download::DONE, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        crate::rows::artist_availability(&dbs, "ar1").await.unwrap(),
+        crate::model::ArtistAvailability {
+            albums: true,
+            songs: true,
+        }
+    );
+    assert_eq!(
+        crate::rows::artist_availability(&dbs, "ar2").await.unwrap(),
+        none,
+        "another artist's downloaded song must not enable this page"
+    );
+    assert_eq!(
+        crate::rows::artist_availability(&dbs, "missing")
+            .await
+            .unwrap(),
+        none
+    );
+    crate::download::set_state(&download, "s2", crate::download::DONE, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        crate::rows::artist_availability(&dbs, "ar2").await.unwrap(),
+        crate::model::ArtistAvailability {
+            albums: true,
+            songs: true,
+        }
+    );
+}

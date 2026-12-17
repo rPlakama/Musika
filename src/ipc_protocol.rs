@@ -14,7 +14,7 @@
 // You should have received a copy of the GNU General Public License
 // along with this program; if not, see <https://www.gnu.org/licenses/>.
 
-//! Core/UI IPC protocol v9: framed messages over a Unix socket.
+//! Core/UI IPC protocol v11: framed messages over a Unix socket.
 //!
 //! The daemon (`musika`) owns playback and all state; `musika-ui` is a client.
 //! This module is the one wire contract between them:
@@ -57,7 +57,12 @@ use crate::player::{Repeat, State, Track};
 /// v10: `quick_selection_range` joins the bridge request table, so a bulk
 /// quick action over a whole virtualized library section is resolved and
 /// dispatched from the core instead of only over the UI's loaded row window.
-pub const VERSION: u32 = 10;
+///
+/// v11: library payloads (`LibraryCount`/`Library`/`Preload`) carry
+/// `library_availability` and `Event::Page` carries `artist_availability`, so
+/// order cycling can skip the `Downloaded` filter on scopes with no
+/// downloaded rows.
+pub const VERSION: u32 = 11;
 
 /// Largest accepted frame. The queue row chunks are sized well below this.
 pub const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;

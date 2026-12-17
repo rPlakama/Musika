@@ -100,11 +100,19 @@ impl AppRoot {
                 order,
                 count,
                 sections,
+                library_availability,
             } => {
                 if generation < self.generation
                     || scope != self.view.scope
                     || order != self.view.order
                 {
+                    return;
+                }
+                self.library_availability = library_availability;
+                if crate::library::is_downloaded_order(self.view.order_label())
+                    && !library_availability.for_scope(self.view.scope)
+                {
+                    self.fallback_unavailable_library_order();
                     return;
                 }
                 let old_focus = self.view.focused_slot();
@@ -186,11 +194,19 @@ impl AppRoot {
                 order,
                 rows,
                 sections,
+                library_availability,
             } => {
                 if generation < self.generation
                     || scope != self.view.scope
                     || order != self.view.order
                 {
+                    return;
+                }
+                self.library_availability = library_availability;
+                if crate::library::is_downloaded_order(self.view.order_label())
+                    && !library_availability.for_scope(self.view.scope)
+                {
+                    self.fallback_unavailable_library_order();
                     return;
                 }
                 let old_focus = self.view.focused_slot();
@@ -502,7 +518,9 @@ impl AppRoot {
                 count,
                 rows,
                 sections,
+                library_availability,
             } => {
+                self.library_availability = library_availability;
                 if self.trace {
                     crate::debug_log!(
                         "GPUI trace: preload {} order {} count {}",
@@ -530,6 +548,7 @@ impl AppRoot {
                 rows,
                 artist_view,
                 sections,
+                artist_availability,
             } => {
                 if generation < self.page_generation {
                     return;
@@ -547,6 +566,17 @@ impl AppRoot {
                     page.descriptor == descriptor && page.artist_view == resolved_view
                 }) {
                     return;
+                }
+                if descriptor.kind == PageKind::Artist {
+                    self.artist_availability = artist_availability;
+                    if let Some(view) = resolved_view {
+                        let fallback = view.without_unavailable_downloaded(artist_availability);
+                        if fallback != view {
+                            self.page_generation = generation;
+                            self.reload_artist_page(fallback);
+                            return;
+                        }
+                    }
                 }
                 let fold_labels = self.page_fold_labels(&descriptor, resolved_view);
                 let Some(page) = self.page.as_mut() else {
@@ -968,20 +998,21 @@ impl AppRoot {
         self.ensure_marks();
         // The downloaded-catalog views gain or lose rows with the ledger, so
         // they must be rebuilt (marks alone cannot add a row that the
-        // server-backed list never had).
+        // server-backed list never had). Other orders still re-request the
+        // current library so the availability snapshot tracks the new ledger.
         if self.connection_offline || self.view.order_label() == crate::library::DOWNLOADED_ORDER {
             self.reload();
+        } else {
+            self.bridge.load_library(self.view.scope, self.view.order);
         }
         // The artist page filters its rows through the same catalog in offline
-        // mode or on the `Downloaded` ordering, so a download mutation must
-        // rebuild that view with its sub-scope/order intact.
-        if self.page.as_ref().is_some_and(|page| {
-            page.descriptor.kind == PageKind::Artist
-                && (self.connection_offline
-                    || page
-                        .artist_view
-                        .is_some_and(|view| view.order_label() == crate::library::DOWNLOADED_ORDER))
-        }) {
+        // mode or on the `Downloaded` ordering, and every order carries the
+        // fresh artist availability snapshot.
+        if self
+            .page
+            .as_ref()
+            .is_some_and(|page| page.descriptor.kind == PageKind::Artist)
+        {
             self.reload_current_page();
         }
         if let Some((kind, id)) = self.page.as_ref().and_then(|page| {
@@ -1022,6 +1053,8 @@ impl AppRoot {
         self.current_cover.clear();
         self.playback_error = None;
         self.connection_offline = false;
+        self.library_availability = crate::model::LibraryAvailability::ALL;
+        self.artist_availability = crate::model::ArtistAvailability::ALL;
         self.eq_profile = None;
         // Playback settings are application-wide (the core republishes them);
         // they are not account state, so they outlive the reset.

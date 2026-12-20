@@ -803,6 +803,161 @@ pub async fn enforce_playback_cap(pool: &SqlitePool, max_bytes: u64) -> Result<u
     Ok(removed)
 }
 
+/// Validates that a user-supplied download directory exists, is a directory,
+/// and is writable, returning its canonical path. Expands a leading `~`.
+pub fn validate_download_dir(raw: &str) -> Result<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        anyhow::bail!("Download path cannot be empty.");
+    }
+    let expanded = crate::db::expand_tilde(trimmed)?;
+    let meta = match std::fs::metadata(&expanded) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            anyhow::bail!("Download path does not exist: {trimmed}");
+        }
+        Err(err) => {
+            anyhow::bail!("Cannot access download path {trimmed}: {err}");
+        }
+    };
+    if !meta.is_dir() {
+        anyhow::bail!("Download path is not a directory: {trimmed}");
+    }
+    let canonical = std::fs::canonicalize(&expanded)
+        .with_context(|| format!("Cannot resolve download path {trimmed}"))?;
+    let probe = canonical.join(format!(
+        ".musika-write-probe.{}.{}",
+        std::process::id(),
+        crate::consts::now_nanos()
+    ));
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Ok(file) => {
+            drop(file);
+            _ = std::fs::remove_file(&probe);
+        }
+        Err(err) => {
+            anyhow::bail!(
+                "Download path is not writable ({}): {err}",
+                crate::db::format_linux_path(&canonical)
+            );
+        }
+    }
+    Ok(canonical)
+}
+
+/// Moves `src` to `dst`, falling back to an atomic copy-fsync-rename-remove
+/// when `src` and `dst` live on different filesystems (`EXDEV`).
+fn move_file_atomic(src: &Path, dst: &Path) -> Result<()> {
+    match std::fs::rename(src, dst) {
+        Ok(()) => return Ok(()),
+        Err(err)
+            if err.kind() == std::io::ErrorKind::CrossesDevices
+                || err.raw_os_error() == Some(libc::EXDEV) => {}
+        Err(err) => {
+            return Err(err).with_context(|| {
+                format!(
+                    "failed to move {} to {}",
+                    src.display(),
+                    dst.display()
+                )
+            });
+        }
+    }
+    let parent = dst
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("destination has no parent: {}", dst.display()))?;
+    let tmp = parent.join(format!(
+        ".musika-transfer.{}.{}.part",
+        std::process::id(),
+        crate::consts::now_nanos()
+    ));
+    if let Err(err) = std::fs::copy(src, &tmp) {
+        _ = std::fs::remove_file(&tmp);
+        return Err(err).with_context(|| {
+            format!(
+                "failed to copy {} to {}",
+                src.display(),
+                dst.display()
+            )
+        });
+    }
+    if let Ok(file) = std::fs::File::open(&tmp) {
+        _ = file.sync_all();
+    }
+    if let Err(err) = std::fs::rename(&tmp, dst) {
+        _ = std::fs::remove_file(&tmp);
+        return Err(err).with_context(|| {
+            format!(
+                "failed to finalize {} at {}",
+                src.display(),
+                dst.display()
+            )
+        });
+    }
+    std::fs::remove_file(src).with_context(|| {
+        format!(
+            "copied {} to {} but could not remove original",
+            src.display(),
+            dst.display()
+        )
+    })?;
+    Ok(())
+}
+
+/// Transfers every existing config-tier (`permanent` / `rule`) download blob
+/// from `old_dir` to `new_dir`. Playback-tier cache blobs and unrelated files
+/// in `old_dir` are never touched. Rolls back moved blobs on partial failure.
+pub async fn relocate_downloads(
+    pool: &SqlitePool,
+    old_dir: &Path,
+    new_dir: &Path,
+) -> Result<usize> {
+    let old_canonical =
+        std::fs::canonicalize(old_dir).unwrap_or_else(|_| old_dir.to_path_buf());
+    if old_canonical == new_dir || !old_canonical.is_dir() {
+        return Ok(0);
+    }
+    let files: Vec<String> = sqlx::query_scalar(
+        "SELECT file FROM media WHERE kind IN (?1, ?2)",
+    )
+    .bind(KIND_PERMANENT)
+    .bind(KIND_RULE)
+    .fetch_all(pool)
+    .await?;
+    if files.is_empty() {
+        return Ok(0);
+    }
+    let new_dir = new_dir.to_path_buf();
+    tokio::task::spawn_blocking(move || -> Result<usize> {
+        let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+        for file in files {
+            let Some(src) = safe_blob_path(&old_canonical, &file) else {
+                continue;
+            };
+            if !src.is_file() {
+                continue;
+            }
+            let Some(dst) = safe_blob_path(&new_dir, &file) else {
+                continue;
+            };
+            if let Err(err) = move_file_atomic(&src, &dst) {
+                for (prev_src, prev_dst) in moved.into_iter().rev() {
+                    _ = move_file_atomic(&prev_dst, &prev_src);
+                }
+                return Err(err);
+            }
+            moved.push((src, dst));
+        }
+        Ok(moved.len())
+    })
+    .await
+    .context("download relocation task failed")?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -957,6 +1112,116 @@ mod tests {
             String::from_utf8_lossy(&output.stderr)
         );
         assert!(outside_canary.is_file());
+
+        _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn validate_download_dir_rejects_missing_and_non_dir() {
+        let base = std::env::temp_dir().join(format!(
+            "musika-dlpath-val-{}-{}",
+            std::process::id(),
+            crate::consts::now_nanos()
+        ));
+        std::fs::create_dir_all(&base).unwrap();
+
+        let missing = base.join("does-not-exist");
+        let err = validate_download_dir(&missing.display().to_string()).unwrap_err();
+        assert!(
+            err.to_string().contains("does not exist"),
+            "unexpected error: {err}"
+        );
+
+        let file = base.join("plain.txt");
+        std::fs::write(&file, b"hi").unwrap();
+        let err = validate_download_dir(&file.display().to_string()).unwrap_err();
+        assert!(
+            err.to_string().contains("not a directory"),
+            "unexpected error: {err}"
+        );
+
+        let valid = base.join("target");
+        std::fs::create_dir_all(&valid).unwrap();
+        let resolved = validate_download_dir(&valid.display().to_string()).unwrap();
+        assert_eq!(resolved, std::fs::canonicalize(&valid).unwrap());
+
+        _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn relocate_downloads_transfers_config_tier_blobs_only() {
+        let base = std::env::temp_dir().join(format!(
+            "musika-dlpath-move-{}-{}",
+            std::process::id(),
+            crate::consts::now_nanos()
+        ));
+        let old_dir = base.join("old");
+        let new_dir = base.join("new");
+        std::fs::create_dir_all(&old_dir).unwrap();
+        std::fs::create_dir_all(&new_dir).unwrap();
+
+        let pool = media_pool().await;
+        let part1 = old_dir.join("p1.part");
+        let part2 = old_dir.join("p2.part");
+        std::fs::write(&part1, b"flac-bytes-1").unwrap();
+        std::fs::write(&part2, b"opus-bytes-2").unwrap();
+
+        let b1 = store_in_dir(
+            &pool,
+            &old_dir,
+            "s1",
+            &part1,
+            12,
+            KIND_PERMANENT,
+            "original",
+            "fp1",
+            "flac",
+            None,
+        )
+        .await
+        .unwrap();
+        let b2 = store_in_dir(
+            &pool,
+            &old_dir,
+            "s2",
+            &part2,
+            12,
+            KIND_RULE,
+            "original",
+            "fp2",
+            "opus",
+            Some("album-1"),
+        )
+        .await
+        .unwrap();
+        // Record a playback-tier row (must not be moved even if a same-named file exists).
+        record(&pool, "s3", KIND_PLAYBACK, "play.mp3", 4, "original", "fp3", None)
+            .await
+            .unwrap();
+        let keep = old_dir.join("unrelated.txt");
+        std::fs::write(&keep, b"stay").unwrap();
+
+        let new_canon = std::fs::canonicalize(&new_dir).unwrap();
+        let moved = relocate_downloads(&pool, &old_dir, &new_canon)
+            .await
+            .unwrap();
+        assert_eq!(moved, 2);
+
+        let name1 = b1.file_name().unwrap();
+        let name2 = b2.file_name().unwrap();
+        assert!(!b1.exists());
+        assert!(!b2.exists());
+        assert_eq!(std::fs::read(new_canon.join(name1)).unwrap(), b"flac-bytes-1");
+        assert_eq!(std::fs::read(new_canon.join(name2)).unwrap(), b"opus-bytes-2");
+        assert!(keep.is_file(), "unrelated files in old_dir must stay untouched");
+
+        // Same-dir relocation is a no-op.
+        assert_eq!(
+            relocate_downloads(&pool, &new_canon, &new_canon)
+                .await
+                .unwrap(),
+            0
+        );
 
         _ = std::fs::remove_dir_all(&base);
     }

@@ -114,6 +114,13 @@ pub enum Event {
     EqChanged(Option<String>),
     /// Core answer: the persisted playback preference snapshot.
     Settings(Box<crate::playback_settings::PlaybackSettings>),
+    /// Core answer: active offline download directory (formatted Linux-style).
+    /// `moved` is `Some(count)` after an explicit `download path` change so the
+    /// UI toasts; `None` is a silent state sync (bootstrap / account switch).
+    DownloadPath {
+        path: String,
+        moved: Option<usize>,
+    },
     /// Core answer: source-file metadata for the current queue row.
     TrackInfo(TrackInfo),
     LoggedIn {

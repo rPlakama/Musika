@@ -68,6 +68,11 @@ fn claim_download(song_id: &str) -> Option<FetchGuard> {
     claim(&ONGOING_DOWNLOADS, song_id)
 }
 
+/// True when any download fetch is currently in flight in this process.
+pub(crate) fn has_ongoing_downloads() -> bool {
+    !lock_set(&ONGOING_DOWNLOADS).is_empty()
+}
+
 pub(crate) async fn rule_off(dbs: &crate::db::Dbs, rule_id: &str) {
     let songs = crate::download::rule_song_ids(&dbs.download, rule_id)
         .await

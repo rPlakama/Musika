@@ -95,6 +95,10 @@ pub enum IpcCommand {
     Download {
         request: DownloadRequest,
     },
+    /// Query the current offline download directory.
+    DownloadPathQuery,
+    /// Configure the offline download directory and transfer existing downloads.
+    DownloadPathSet(String),
     Refresh,
     Top,
     Bottom,
@@ -268,6 +272,7 @@ impl IpcCommand {
             | Self::PlaylistDelete { .. }
             | Self::Radio { .. }
             | Self::Download { .. }
+            | Self::DownloadPathSet(_)
             | Self::Refresh
             | Self::RandomAlbum
             | Self::PlaySong(_)
@@ -287,7 +292,11 @@ impl IpcCommand {
             | Self::EqSet(_) => T::CoreBridge,
 
             // Read-only telemetry.
-            Self::Status | Self::QueueQuery | Self::OutputList | Self::EqList => T::Query,
+            Self::Status
+            | Self::QueueQuery
+            | Self::OutputList
+            | Self::EqList
+            | Self::DownloadPathQuery => T::Query,
 
             // Lifecycle.
             Self::Quit | Self::Show => T::Lifecycle,
@@ -495,6 +504,7 @@ pub struct ContextRow {
 pub struct SuggestionContext {
     pub current: Option<CurrentTrack>,
     pub rows: Vec<ContextRow>,
+    pub download_path: Option<String>,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SuggestScope {
@@ -752,9 +762,9 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "download",
-        usage: "download [rm] [artist|album|track] <names...>",
-        description: "Download the current track or a searched artist/album/track",
-        form: CommandForm::Advanced(ArgHints::Label("[rm] <artist> [album] [track]")),
+        usage: "download [rm] [artist|album|track] <names...> | download path [\"/new/path\"]",
+        description: "Download tracks/albums/artists or configure the download path",
+        form: CommandForm::Advanced(ArgHints::Label("[rm] <artist> [album] [track] | path [dir]")),
     },
     CommandSpec {
         name: "refresh",
@@ -1687,6 +1697,15 @@ fn parse_download(rest: &str) -> Result<IpcCommand, CommandError> {
     if remove {
         tokens.remove(0);
     }
+    if !remove && tokens.first().map(String::as_str) == Some("path") {
+        return match tokens.as_slice() {
+            [_] => Ok(IpcCommand::DownloadPathQuery),
+            [_, path] if !path.trim().is_empty() => Ok(IpcCommand::DownloadPathSet(path.clone())),
+            _ => Err(CommandError(
+                "usage: download path [\"/new/path\"]".to_string(),
+            )),
+        };
+    }
     if tokens.is_empty() || tokens[0] == "current" {
         if tokens.len() > 1 {
             return Err(CommandError(
@@ -2075,6 +2094,8 @@ fn advanced_canonical(command: &IpcCommand) -> String {
         RadioSave { offline: true } => "radio save --offline".to_string(),
 
         Download { request } => canonical_download(request),
+        DownloadPathQuery => "download path".to_string(),
+        DownloadPathSet(path) => format!("download path {}", quote_arg(path)),
 
         OutputList => "output list".to_string(),
 
@@ -2304,6 +2325,9 @@ pub fn suggestion_request(input: &str, cursor: usize) -> Option<SuggestRequest> 
             (SuggestScope::Any, args.len())
         }
         "download" => {
+            if args.get(1).map(String::as_str) == Some("path") {
+                return None;
+            }
             let (scope, index) =
                 args.iter()
                     .enumerate()
@@ -2540,8 +2564,9 @@ fn download_suggestions(
     let _ = cursor;
     let prefix = input[start..end].trim_matches(['"', '\'']);
     let before = input[..start].trim_end();
-    let args: Vec<&str> = before.split_whitespace().skip(1).collect();
-    let args: Vec<&str> = args.into_iter().filter(|arg| *arg != "rm").collect();
+    let raw_args: Vec<&str> = before.split_whitespace().skip(1).collect();
+    let has_rm = raw_args.contains(&"rm");
+    let args: Vec<&str> = raw_args.into_iter().filter(|arg| *arg != "rm").collect();
     let mut out = Vec::new();
     let mut push = |label: String, description: &str, completion: Option<String>| {
         out.push(Suggestion {
@@ -2551,6 +2576,12 @@ fn download_suggestions(
             description: description.to_string(),
             completion,
         });
+    };
+    let current_path = || {
+        context
+            .download_path
+            .clone()
+            .unwrap_or_else(crate::db::media_dir_display)
     };
     if args.is_empty() {
         if let Some(current) = context.current.as_ref() {
@@ -2572,6 +2603,16 @@ fn download_suggestions(
                 push(value.to_string(), description, Some(value.to_string()));
             }
         }
+        if !has_rm && "path".starts_with(prefix) {
+            let desc = format!("Download path ({})", current_path());
+            push("path".to_string(), &desc, Some("path".to_string()));
+        }
+        return out;
+    }
+    if !has_rm && args.first().copied() == Some("path") {
+        let display = current_path();
+        let desc = format!("Download path ({display})");
+        push(display, &desc, None);
         return out;
     }
     let scope = args.iter().rev().find_map(|arg| match *arg {
@@ -3079,6 +3120,7 @@ mod tests {
                 title: "Road Trip".into(),
                 subtitle: "3 songs".into(),
             }],
+            download_path: None,
         };
         let request = suggestion_request("playlist add P", 16).expect("mixed scope");
         assert_eq!(request.scope, SuggestScope::Any);
@@ -3098,6 +3140,7 @@ mod tests {
                 title: "Road Trip".into(),
                 subtitle: "Playlist · 4 songs".into(),
             }],
+            download_path: None,
         };
         // Right after the cutoff with an empty name: async playlist scope,
         // empty query (all playlists), and only playlist rows locally.
@@ -3136,6 +3179,7 @@ mod tests {
                 title: "Road Trip".into(),
                 subtitle: "Playlist · 4 songs".into(),
             }],
+            download_path: None,
         };
         let input = "playlist rm current; Ro";
         let request = suggestion_request(input, input.len()).expect("playlist scope");
@@ -3156,6 +3200,7 @@ mod tests {
                 title: "Soft Songs".into(),
                 subtitle: "Playlist · 6 songs".into(),
             }],
+            download_path: None,
         };
         let input = "playlist rm ; ";
         let request = suggestion_request(input, input.len()).expect("playlist scope");
@@ -3223,6 +3268,7 @@ mod tests {
                 title: "Atom Heart Mother".into(),
                 subtitle: "Pink Floyd".into(),
             }],
+            download_path: None,
         };
         let suggestions = suggestions_with("download ", 9, &context);
         assert!(suggestions.iter().any(|s| s.completion.as_deref()
@@ -3725,5 +3771,67 @@ mod tests {
                 playlist: "Road Trip".to_string(),
             })
         );
+    }
+
+    #[test]
+    fn parses_download_path_commands() {
+        assert_eq!(parse("download path"), Ok(IpcCommand::DownloadPathQuery));
+        assert_eq!(
+            parse("download path \"/new/path\""),
+            Ok(IpcCommand::DownloadPathSet("/new/path".to_string()))
+        );
+        assert_eq!(
+            parse("download path ~/Music"),
+            Ok(IpcCommand::DownloadPathSet("~/Music".to_string()))
+        );
+        assert_eq!(
+            parse("download path \"/mnt/my music\""),
+            Ok(IpcCommand::DownloadPathSet("/mnt/my music".to_string()))
+        );
+        assert!(parse("download path /a /b").is_err());
+        assert!(parse("download path \"\"").is_err());
+        assert_eq!(
+            canonical_string(&IpcCommand::DownloadPathQuery),
+            "download path"
+        );
+        assert_eq!(
+            canonical_string(&IpcCommand::DownloadPathSet("/new/path".to_string())),
+            "download path /new/path"
+        );
+        assert_eq!(
+            canonical_string(&IpcCommand::DownloadPathSet("/mnt/my music".to_string())),
+            "download path \"/mnt/my music\""
+        );
+        assert_eq!(IpcCommand::DownloadPathQuery.target(), CommandTarget::Query);
+        assert_eq!(
+            IpcCommand::DownloadPathSet("/new/path".to_string()).target(),
+            CommandTarget::CoreBridge
+        );
+    }
+
+    #[test]
+    fn download_path_suggestion_shows_current_path() {
+        let context = SuggestionContext {
+            current: None,
+            rows: Vec::new(),
+            download_path: Some("~/.config/musika/accounts/abc/media".to_string()),
+        };
+        let suggestions = suggestions_with("download ", 9, &context);
+        let path_row = suggestions
+            .iter()
+            .find(|s| s.label == "path")
+            .expect("path subcommand suggested");
+        assert_eq!(
+            path_row.description,
+            "Download path (~/.config/musika/accounts/abc/media)"
+        );
+        assert_eq!(path_row.completion.as_deref(), Some("path"));
+
+        // Typing `download path ` shows the current path and does not trigger
+        // library search suggestions even if the path contains `album`.
+        let after = suggestions_with("download path ", 14, &context);
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].label, "~/.config/musika/accounts/abc/media");
+        assert!(suggestion_request("download path /home/album/music", 31).is_none());
     }
 }

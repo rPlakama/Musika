@@ -144,6 +144,8 @@ pub(crate) enum PlaybackInput {
     SetDownloadFormat(crate::playback_settings::DownloadFormat),
     /// Change how many offline-download fetches may run at once.
     SetDownloadConcurrency(u32),
+    /// Change the directory used for permanent/rule offline downloads (`None` = default).
+    SetDownloadPath(Option<String>),
     /// Set the Material palette contrast offset (-1..=1).
     SetColorContrast(f64),
     /// Set the Material palette chroma offset (-1..=1).
@@ -199,6 +201,9 @@ impl std::fmt::Debug for PlaybackInput {
             }
             Self::SetDownloadConcurrency(window) => {
                 write!(formatter, "SetDownloadConcurrency({window})")
+            }
+            Self::SetDownloadPath(path) => {
+                write!(formatter, "SetDownloadPath({path:?})")
             }
             Self::SetColorContrast(contrast) => {
                 write!(formatter, "SetColorContrast({contrast:?})")
@@ -1118,6 +1123,15 @@ fn run(
             Some(ServiceInput::Command(PlaybackInput::SetDownloadConcurrency(window))) => {
                 service.settings.download_concurrency =
                     crate::playback_settings::clamp_download_concurrency(window);
+                crate::playback_settings::install(&service.settings);
+                capture_settings(&mut service);
+                force = true;
+            }
+            Some(ServiceInput::Command(PlaybackInput::SetDownloadPath(path))) => {
+                service.settings.download_path = path.and_then(|value| {
+                    let trimmed = value.trim();
+                    (!trimmed.is_empty()).then(|| trimmed.to_string())
+                });
                 crate::playback_settings::install(&service.settings);
                 capture_settings(&mut service);
                 force = true;

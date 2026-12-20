@@ -1333,6 +1333,8 @@ struct AppRoot {
     eq_profile: Option<String>,
     /// Last playback settings snapshot published by the core.
     settings: crate::playback_settings::PlaybackSettings,
+    /// Active offline download directory (Linux-formatted), mirrored from the core.
+    download_path: Option<String>,
     /// Source-file facts for the current queue row.
     track_info: Option<crate::bridge::TrackInfo>,
     track_info_song: String,
@@ -1730,6 +1732,7 @@ impl AppRoot {
             artist_availability: crate::model::ArtistAvailability::ALL,
             eq_profile: None,
             settings: crate::playback_settings::PlaybackSettings::default(),
+            download_path: None,
             track_info: None,
             track_info_song: String::new(),
             settings_open: false,

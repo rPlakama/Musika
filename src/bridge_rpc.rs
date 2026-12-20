@@ -42,6 +42,7 @@ macro_rules! for_each_bridge_rpc {
             set_stream_change(change: $crate::playback_settings::StreamChange),
             set_download_format(format: $crate::playback_settings::DownloadFormat),
             set_download_concurrency(value: u32),
+            set_download_path(path: String),
             set_color_contrast(contrast: f64),
             set_color_saturation(saturation: f64),
             set_sleep_timer(minutes: Option<u64>),

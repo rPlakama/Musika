@@ -276,6 +276,10 @@ async fn run_async() {
     let mut connection: Option<Event> = None;
     let mut eq_state: Option<Event> = None;
     let mut settings_state: Option<Event> = None;
+    let mut download_path_state: Option<Event> = Some(Event::DownloadPath {
+        path: crate::db::media_dir_display(),
+        moved: None,
+    });
     let mut ui_clients: HashMap<u64, UiClient> = HashMap::new();
     let mut ui_child: Option<std::process::Child> = None;
     let mut status_dirty = false;
@@ -329,6 +333,12 @@ async fn run_async() {
                     Event::Connection { .. } => connection = Some(event.clone()),
                     Event::EqChanged(_) => eq_state = Some(event.clone()),
                     Event::Settings(_) => settings_state = Some(event.clone()),
+                    Event::DownloadPath { path, .. } => {
+                        download_path_state = Some(Event::DownloadPath {
+                            path: path.clone(),
+                            moved: None,
+                        });
+                    }
                     Event::LoginRequired { .. } => {
                         auth = Some(event.clone());
                         connection = None;
@@ -370,6 +380,13 @@ async fn run_async() {
                         // session, telling attached clients which page it is.
                         header = None;
                         reset_playback(&playback_control);
+                        reload_account_settings(
+                            &playback_control,
+                            &mut playback_settings,
+                            &mut download_path_state,
+                            &mut ui_clients,
+                        )
+                        .await;
                         page = restore_status(&playback_control, *offline).await;
                         store_page(&page);
                         forward_restored_page(&mut ui_clients, &page);
@@ -396,6 +413,13 @@ async fn run_async() {
                             // The bridge already swapped to the next account's
                             // data root; restore its local session.
                             reset_playback(&playback_control);
+                            reload_account_settings(
+                                &playback_control,
+                                &mut playback_settings,
+                                &mut download_path_state,
+                                &mut ui_clients,
+                            )
+                            .await;
                             page = restore_status(&playback_control, true).await;
                         } else {
                             // No account left: serve the login database only.
@@ -622,6 +646,7 @@ async fn run_async() {
                         let connection = connection.clone();
                         let eq_state = eq_state.clone();
                         let settings_state = settings_state.clone();
+                        let download_path_state = download_path_state.clone();
                         let page = page.clone();
                         let bootstrapped_tx = bootstrapped_tx.clone();
                         tokio::spawn(async move {
@@ -633,6 +658,7 @@ async fn run_async() {
                                 connection.as_ref(),
                                 eq_state.as_ref(),
                                 settings_state.as_ref(),
+                                download_path_state.as_ref(),
                                 &page,
                                 features,
                             )
@@ -853,6 +879,27 @@ fn reset_playback(playback: &PlaybackControl) {
     });
 }
 
+async fn reload_account_settings(
+    playback: &PlaybackControl,
+    playback_settings: &mut crate::playback_settings::PlaybackSettings,
+    download_path_state: &mut Option<Event>,
+    ui_clients: &mut HashMap<u64, UiClient>,
+) {
+    if let Some(dbs) = crate::app::dbs() {
+        let loaded = crate::playback_settings::load(&dbs.status).await;
+        crate::playback_settings::install(&loaded);
+        *playback_settings = loaded.clone();
+        let _ = playback.send(PlaybackInput::SetSettings(Box::new(loaded)));
+    }
+    let path_event = Event::DownloadPath {
+        path: crate::db::media_dir_display(),
+        moved: None,
+    };
+    *download_path_state = Some(path_event.clone());
+    let dead = broadcast_event(ui_clients, &path_event);
+    drop_clients(ui_clients, dead);
+}
+
 /// Flushes the live session status before an account switch swaps the pools.
 /// The bridge calls this off-loop; the page mirror supplies the outgoing
 /// account's page hint. (D-07)
@@ -1029,6 +1076,16 @@ fn query_json(snapshot: &Snapshot, command: &IpcCommand) -> String {
             "profiles": crate::eq::list_profiles(),
         })
         .to_string(),
+        IpcCommand::DownloadPathQuery => {
+            let resolved = crate::db::media_dir()
+                .map(|path| path.display().to_string())
+                .unwrap_or_default();
+            serde_json::json!({
+                "path": crate::db::media_dir_display(),
+                "resolved": resolved,
+            })
+            .to_string()
+        }
         _ => "{}".to_string(),
     }
 }
@@ -1152,6 +1209,9 @@ fn dispatch_core_bridge(services: &Services, command: &IpcCommand) {
                 album_id: track.album_id.clone(),
             });
             bridge.download_request(request.clone(), wire);
+        }
+        IpcCommand::DownloadPathSet(path) => {
+            bridge.set_download_path(path.clone());
         }
         IpcCommand::Shuffle {
             target: ShuffleTarget::Album(Some(query)),
@@ -1497,6 +1557,7 @@ async fn bootstrap_client(
     connection: Option<&Event>,
     eq: Option<&Event>,
     settings: Option<&Event>,
+    download_path: Option<&Event>,
     page: &LastPage,
     features: u32,
 ) -> bool {
@@ -1515,9 +1576,9 @@ async fn bootstrap_client(
             }
         }
     }
-    // Header/auth/connection/eq/settings/page are single events every UI
-    // client needs regardless of its stream feature bits.
-    for event in [header, auth, connection, eq, settings]
+    // Header/auth/connection/eq/settings/download_path/page are single events
+    // every UI client needs regardless of its stream feature bits.
+    for event in [header, auth, connection, eq, settings, download_path]
         .into_iter()
         .flatten()
     {

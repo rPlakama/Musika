@@ -222,6 +222,10 @@ impl AppRoot {
             IpcCommand::Shuffle { target } => self.execute_shuffle(target),
             IpcCommand::Radio { seed } => self.execute_radio(seed),
             IpcCommand::Download { request } => self.execute_download(request),
+            IpcCommand::DownloadPathQuery => self.query_ipc("download path", cx),
+            IpcCommand::DownloadPathSet(path) => {
+                self.bridge.set_download_path(path);
+            }
             IpcCommand::Refresh => self.on_refresh(&Refresh, window, cx),
             IpcCommand::Top => self.on_top(&Top, window, cx),
             IpcCommand::Bottom => self.on_bottom(&Bottom, window, cx),

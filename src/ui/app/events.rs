@@ -23,6 +23,17 @@ impl AppRoot {
                     }
                 }
             }
+            Event::DownloadPath { path, moved } => {
+                self.download_path = Some(path.clone());
+                if let Some(moved) = moved {
+                    let message = match moved {
+                        0 => format!("Download path: {path}"),
+                        1 => format!("Download path: {path} (moved 1 file)"),
+                        n => format!("Download path: {path} (moved {n} files)"),
+                    };
+                    self.push_toast(message, None);
+                }
+            }
             Event::TrackInfo(info) => {
                 let current = self
                     .player

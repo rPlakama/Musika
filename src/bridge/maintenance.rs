@@ -482,6 +482,101 @@ impl Bridge {
         self.send_playback(crate::daemon::playback::PlaybackInput::SetDownloadConcurrency(value));
     }
 
+    /// Configure the offline download directory: validate that it exists and is
+    /// writable, transfer any existing config-tier downloads into it, persist
+    /// the setting, and broadcast the new Linux-formatted display path.
+    pub fn set_download_path(&self, raw_path: String) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        static RELOCATE_INFLIGHT: AtomicBool = AtomicBool::new(false);
+        struct RelocateGuard;
+        impl Drop for RelocateGuard {
+            fn drop(&mut self) {
+                RELOCATE_INFLIGHT.store(false, Ordering::Release);
+            }
+        }
+
+        if RELOCATE_INFLIGHT.swap(true, Ordering::AcqRel) {
+            self.error("A download path change is already in progress.");
+            return;
+        }
+        let tx = self.tx.clone();
+        let playback_tx = self.playback.get().cloned();
+        crate::app::runtime().spawn(async move {
+            let _guard = RelocateGuard;
+            let Some(dbs) = crate::app::dbs() else {
+                _ = tx.send(Event::Error("Databases are not initialised.".to_string()));
+                return;
+            };
+            if crate::media_actions::has_ongoing_downloads() {
+                _ = tx.send(Event::Error(
+                    "Wait for active downloads to finish before changing the download path."
+                        .to_string(),
+                ));
+                return;
+            }
+            let raw_for_validate = raw_path.clone();
+            let new_dir = match tokio::task::spawn_blocking(move || {
+                crate::media::validate_download_dir(&raw_for_validate)
+            })
+            .await
+            {
+                Ok(Ok(dir)) => dir,
+                Ok(Err(err)) => {
+                    _ = tx.send(Event::Error(format!("{err:#}")));
+                    return;
+                }
+                Err(err) => {
+                    _ = tx.send(Event::Error(format!("Download path validation failed: {err}")));
+                    return;
+                }
+            };
+            let old_dir = match crate::db::media_dir() {
+                Ok(dir) => dir,
+                Err(err) => {
+                    _ = tx.send(Event::Error(format!(
+                        "Could not resolve current download path: {err:#}"
+                    )));
+                    return;
+                }
+            };
+            let moved = match crate::media::relocate_downloads(&dbs.media, &old_dir, &new_dir).await
+            {
+                Ok(moved) => moved,
+                Err(err) => {
+                    _ = tx.send(Event::Error(format!(
+                        "Could not transfer downloads: {err:#}"
+                    )));
+                    return;
+                }
+            };
+            let default_dir = crate::db::default_media_dir()
+                .ok()
+                .map(|dir| std::fs::canonicalize(&dir).unwrap_or(dir));
+            let stored = if default_dir.as_deref() == Some(new_dir.as_path()) {
+                None
+            } else {
+                Some(new_dir.to_string_lossy().into_owned())
+            };
+            let mut next_settings = crate::playback_settings::current();
+            next_settings.download_path = stored.clone();
+            crate::playback_settings::install(&next_settings);
+            if let Err(err) = crate::playback_settings::save(&dbs.status, &next_settings).await {
+                eprintln!("download path: failed to persist setting: {err:#}");
+            }
+            if let Some(playback) = playback_tx {
+                let _ = playback.send(
+                    crate::daemon::playback::PlaybackInput::SetDownloadPath(stored),
+                );
+            }
+            let display = crate::db::format_linux_path(&new_dir);
+            _ = tx.send(Event::DownloadPath {
+                path: display,
+                moved: Some(moved),
+            });
+        });
+    }
+
     pub fn set_color_contrast(&self, contrast: f64) {
         self.send_playback(crate::daemon::playback::PlaybackInput::SetColorContrast(
             contrast,

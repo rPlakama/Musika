@@ -419,7 +419,11 @@ impl AppRoot {
                 });
             }
         }
-        SuggestionContext { current, rows }
+        SuggestionContext {
+            current,
+            rows,
+            download_path: self.download_path.clone(),
+        }
     }
 
     fn request_command_suggestions(&mut self) {

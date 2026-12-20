@@ -274,11 +274,14 @@ download "Pink Floyd"
 download "Pink Floyd" album "Atom Heart Mother"
 download "Pink Floyd" album "Atom Heart Mother" "Fat Old Sun"
 download rm "Pink Floyd"
+download path
+download path "/new/path"
 ```
 
 Rules:
 
 - No arguments (or `current`) downloads/removes the currently playing track.
+- `download path` queries the current offline download directory; `download path "/new/path"` validates that the directory exists and is writable, transfers any existing downloaded files to it, and leaves account state in `~/.config/musika`.
 - `rm` removes local download marks/media; it never deletes anything on the
   server.
 - Scope keywords `artist`, `album`, `track` force a direct search at that level.

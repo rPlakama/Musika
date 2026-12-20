@@ -763,10 +763,57 @@ pub fn covers_dir() -> Result<PathBuf> {
     dir_from_env("MUSIKA_COVERS_DIR", || Ok(data_root()?.join("covers")))
 }
 
-/// Directory holding permanent/rule media blobs (CACHE-1): config root, never
-/// auto-removed below the permanent/rule tiers.
+/// Default directory for permanent/rule media blobs inside the active account's
+/// `data_root()` (`~/.config/musika/accounts/<id>/media`).
+pub fn default_media_dir() -> Result<PathBuf> {
+    Ok(data_root()?.join("media"))
+}
+
+/// Directory holding permanent/rule media blobs (CACHE-1): config root (or the
+/// user-configured `download_path`), never auto-removed below the permanent/rule
+/// tiers.
 pub fn media_dir() -> Result<PathBuf> {
-    dir_from_env("MUSIKA_MEDIA_DIR", || Ok(data_root()?.join("media")))
+    dir_from_env("MUSIKA_MEDIA_DIR", || {
+        if let Some(path) = crate::playback_settings::current().download_path {
+            let trimmed = path.trim();
+            if !trimmed.is_empty() {
+                return Ok(PathBuf::from(trimmed));
+            }
+        }
+        default_media_dir()
+    })
+}
+
+/// Expand a leading `~` or `~/...` against `$HOME` (Linux shell convention).
+pub fn expand_tilde(raw: &str) -> Result<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed == "~" {
+        return home_dir();
+    }
+    if let Some(rest) = trimmed.strip_prefix("~/") {
+        return Ok(home_dir()?.join(rest));
+    }
+    Ok(PathBuf::from(trimmed))
+}
+
+/// Format a path Linux-style, contracting a `$HOME` prefix to `~`.
+pub fn format_linux_path(path: &Path) -> String {
+    if let Ok(home) = home_dir() {
+        if path == home {
+            return "~".to_string();
+        }
+        if let Ok(rel) = path.strip_prefix(&home) {
+            return format!("~/{}", rel.display());
+        }
+    }
+    path.display().to_string()
+}
+
+/// Current download directory formatted Linux-style (e.g. `~/.config/musika/...`).
+pub fn media_dir_display() -> String {
+    media_dir()
+        .map(|path| format_linux_path(&path))
+        .unwrap_or_else(|_| "~/.config/musika/media".to_string())
 }
 
 /// Directory holding playback/rolling media blobs (CACHE-1): XDG cache,

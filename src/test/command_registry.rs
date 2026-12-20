@@ -50,6 +50,11 @@ const SAMPLES: &[(&str, &str)] = &[
     ("download album \"Kid A\"", "download album \"Kid A\""),
     ("download track x", "download track x"),
     ("download A B C", "download A album B track C"),
+    ("download path", "download path"),
+    (
+        "download path \"/tmp/my music\"",
+        "download path \"/tmp/my music\"",
+    ),
     ("refresh", "refresh"),
     ("top", "top"),
     ("bottom", "bottom"),

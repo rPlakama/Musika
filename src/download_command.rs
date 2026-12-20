@@ -16,6 +16,7 @@ const RESOLVE_LIMIT: usize = 50;
 /// The concrete library ids a request resolved to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ResolvedIds {
+    All(Vec<String>),
     Track(String),
     Album {
         album_id: String,
@@ -30,8 +31,10 @@ pub(crate) enum ResolvedIds {
 impl ResolvedIds {
     fn song_ids(&self) -> &[String] {
         match self {
+            Self::All(song_ids) | Self::Album { song_ids, .. } | Self::Artist { song_ids, .. } => {
+                song_ids
+            }
             Self::Track(id) => std::slice::from_ref(id),
-            Self::Album { song_ids, .. } | Self::Artist { song_ids, .. } => song_ids,
         }
     }
 }
@@ -72,6 +75,24 @@ pub(crate) async fn resolve_ids(
                 bail!("No current track is playing.");
             }
             Ok(ResolvedIds::Track(current.id.clone()))
+        }
+        DownloadMode::All => {
+            if request.remove {
+                let song_ids: Vec<String> = sqlx::query_scalar(
+                    "SELECT song_id FROM media WHERE kind IN (?1, ?2)",
+                )
+                .bind(crate::media::KIND_PERMANENT)
+                .bind(crate::media::KIND_RULE)
+                .fetch_all(&dbs.media)
+                .await?;
+                Ok(ResolvedIds::All(song_ids))
+            } else {
+                let song_ids: Vec<String> =
+                    sqlx::query_scalar("SELECT id FROM songs ORDER BY id")
+                        .fetch_all(&dbs.library)
+                        .await?;
+                Ok(ResolvedIds::All(song_ids))
+            }
         }
         DownloadMode::Direct { scope, query } => resolve_direct(dbs, *scope, query).await,
         DownloadMode::Path {
@@ -344,6 +365,19 @@ async fn download(dbs: &Dbs, resolved: ResolvedIds) -> Result<()> {
 /// library entries are never deleted.
 async fn remove(dbs: &Dbs, resolved: ResolvedIds) -> Result<()> {
     match resolved {
+        ResolvedIds::All(song_ids) => {
+            let rules: Vec<String> = sqlx::query_scalar("SELECT id FROM media_rule")
+                .fetch_all(&dbs.media)
+                .await?;
+            for rule_id in rules {
+                crate::media_actions::rule_off(dbs, &rule_id).await;
+            }
+            sqlx::query("DELETE FROM download")
+                .execute(&dbs.download)
+                .await?;
+            crate::media::remove_songs_media(&dbs.media, &song_ids).await?;
+            Ok(())
+        }
         ResolvedIds::Track(id) => remove_songs(dbs, std::slice::from_ref(&id)).await,
         ResolvedIds::Album { album_id, song_ids } => {
             crate::media_actions::album_container_off(dbs, &album_id).await;

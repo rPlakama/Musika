@@ -804,7 +804,9 @@ pub async fn enforce_playback_cap(pool: &SqlitePool, max_bytes: u64) -> Result<u
 }
 
 /// Validates that a user-supplied download directory exists, is a directory,
-/// and is writable, returning its canonical path. Expands a leading `~`.
+/// and is writable, creating a `musika` subdirectory inside it unless the
+/// target already ends in `musika` or is the account's default `media` dir.
+/// Expands a leading `~`.
 pub fn validate_download_dir(raw: &str) -> Result<PathBuf> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -825,7 +827,33 @@ pub fn validate_download_dir(raw: &str) -> Result<PathBuf> {
     }
     let canonical = std::fs::canonicalize(&expanded)
         .with_context(|| format!("Cannot resolve download path {trimmed}"))?;
-    let probe = canonical.join(format!(
+    let default_dir = crate::db::default_media_dir()
+        .ok()
+        .map(|dir| std::fs::canonicalize(&dir).unwrap_or(dir));
+    let target = if default_dir.as_deref() == Some(canonical.as_path())
+        || canonical.file_name() == Some(std::ffi::OsStr::new("musika"))
+    {
+        canonical
+    } else {
+        let sub = canonical.join("musika");
+        if let Ok(sub_meta) = std::fs::metadata(&sub) {
+            if !sub_meta.is_dir() {
+                anyhow::bail!(
+                    "Download target is not a directory: {}",
+                    crate::db::format_linux_path(&sub)
+                );
+            }
+        } else {
+            std::fs::create_dir(&sub).with_context(|| {
+                format!(
+                    "Cannot create musika directory in {}",
+                    crate::db::format_linux_path(&canonical)
+                )
+            })?;
+        }
+        std::fs::canonicalize(&sub).unwrap_or(sub)
+    };
+    let probe = target.join(format!(
         ".musika-write-probe.{}.{}",
         std::process::id(),
         crate::consts::now_nanos()
@@ -842,11 +870,11 @@ pub fn validate_download_dir(raw: &str) -> Result<PathBuf> {
         Err(err) => {
             anyhow::bail!(
                 "Download path is not writable ({}): {err}",
-                crate::db::format_linux_path(&canonical)
+                crate::db::format_linux_path(&target)
             );
         }
     }
-    Ok(canonical)
+    Ok(target)
 }
 
 /// Moves `src` to `dst`, falling back to an atomic copy-fsync-rename-remove
@@ -1140,10 +1168,27 @@ mod tests {
             "unexpected error: {err}"
         );
 
-        let valid = base.join("target");
+        let valid = base.join("secondary");
         std::fs::create_dir_all(&valid).unwrap();
         let resolved = validate_download_dir(&valid.display().to_string()).unwrap();
-        assert_eq!(resolved, std::fs::canonicalize(&valid).unwrap());
+        let expected = std::fs::canonicalize(&valid).unwrap().join("musika");
+        assert_eq!(resolved, expected);
+        assert!(expected.is_dir(), "musika subdirectory must be created");
+
+        // Passing a directory already named `musika` does not double-nest.
+        let again = validate_download_dir(&expected.display().to_string()).unwrap();
+        assert_eq!(again, expected);
+        assert!(!expected.join("musika").exists());
+
+        // If `<target>/musika` exists as a plain file, reject it cleanly.
+        let conflict_parent = base.join("conflict");
+        std::fs::create_dir_all(&conflict_parent).unwrap();
+        std::fs::write(conflict_parent.join("musika"), b"not a dir").unwrap();
+        let err = validate_download_dir(&conflict_parent.display().to_string()).unwrap_err();
+        assert!(
+            err.to_string().contains("not a directory"),
+            "unexpected error: {err}"
+        );
 
         _ = std::fs::remove_dir_all(&base);
     }

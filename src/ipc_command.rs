@@ -452,6 +452,7 @@ impl DownloadScope {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DownloadMode {
     Current,
+    All,
     Direct {
         scope: DownloadScope,
         query: String,
@@ -653,22 +654,18 @@ pub const COMMANDS: &[CommandSpec] = &[
     },
     CommandSpec {
         name: "wipe",
-        usage: "wipe <album|lyrics|covers>",
-        description: "Clear downloaded albums or a cache",
+        usage: "wipe <album|lyrics|covers|*|all>",
+        description: "Clear downloaded albums, a cache, or open the destructive wipe chooser",
         form: CommandForm::Word {
             values: &[
                 ("album", IpcCommand::Wipe(WipeScope::Album)),
                 ("lyrics", IpcCommand::Wipe(WipeScope::Lyrics)),
                 ("covers", IpcCommand::Wipe(WipeScope::Covers)),
+                ("*", IpcCommand::WipeDatabases),
+                ("all", IpcCommand::WipeDatabases),
             ],
             unknown: "wipe scope",
         },
-    },
-    CommandSpec {
-        name: "wipe_databases",
-        usage: "wipe_databases",
-        description: "Open the destructive wipe chooser",
-        form: CommandForm::Bare(IpcCommand::WipeDatabases),
     },
     CommandSpec {
         name: "output",
@@ -1706,6 +1703,19 @@ fn parse_download(rest: &str) -> Result<IpcCommand, CommandError> {
             )),
         };
     }
+    if tokens.first().is_some_and(|token| token == "*" || token == "all") {
+        if tokens.len() > 1 {
+            return Err(CommandError(
+                "usage: download [rm] [*|all|current|artist|album|track] <names...>".to_string(),
+            ));
+        }
+        return Ok(IpcCommand::Download {
+            request: DownloadRequest {
+                remove,
+                mode: DownloadMode::All,
+            },
+        });
+    }
     if tokens.is_empty() || tokens[0] == "current" {
         if tokens.len() > 1 {
             return Err(CommandError(
@@ -1939,6 +1949,7 @@ fn canonical_download(request: &DownloadRequest) -> String {
     }
     match &request.mode {
         DownloadMode::Current => out.push_str(" current"),
+        DownloadMode::All => out.push_str(" *"),
         DownloadMode::Direct { scope, query } => {
             out.push(' ');
             out.push_str(match scope {
@@ -2592,13 +2603,23 @@ fn download_suggestions(
                 Some(path),
             );
         }
+        let all_desc = if has_rm {
+            "Remove all downloads"
+        } else {
+            "Download all library tracks"
+        };
         for (value, description) in [
+            ("*", all_desc),
+            ("all", all_desc),
             ("current", "Use the currently playing track"),
             ("rm", "Remove a download instead"),
             ("artist", "Search and download an artist"),
             ("album", "Search and download an album"),
             ("track", "Search and download a track"),
         ] {
+            if value == "rm" && has_rm {
+                continue;
+            }
             if value.starts_with(prefix) {
                 push(value.to_string(), description, Some(value.to_string()));
             }
@@ -3476,8 +3497,13 @@ mod tests {
             vec!["all", "repair"]
         );
         let scopes = suggestions("wipe a", 6);
-        assert_eq!(scopes.len(), 1);
-        assert_eq!(scopes[0].completion.as_deref(), Some("album"));
+        assert_eq!(
+            scopes
+                .iter()
+                .filter_map(|s| s.completion.as_deref())
+                .collect::<Vec<_>>(),
+            vec!["album", "all"]
+        );
     }
 
     #[test]
@@ -3489,7 +3515,7 @@ mod tests {
             "wipe album",
             "wipe lyrics",
             "wipe covers",
-            "wipe_databases",
+            "wipe *",
             "logout",
             "add_account",
             "remove_account",
@@ -3833,5 +3859,34 @@ mod tests {
         assert_eq!(after.len(), 1);
         assert_eq!(after[0].label, "~/.config/musika/accounts/abc/media");
         assert!(suggestion_request("download path /home/album/music", 31).is_none());
+    }
+
+    #[test]
+    fn parses_glob_and_all_variants() {
+        assert_eq!(parse("wipe *"), Ok(IpcCommand::WipeDatabases));
+        assert_eq!(parse("wipe all"), Ok(IpcCommand::WipeDatabases));
+        assert_eq!(canonical_string(&IpcCommand::WipeDatabases), "wipe *");
+        assert!(parse("wipe_databases").is_err());
+
+        let rm_all = IpcCommand::Download {
+            request: DownloadRequest {
+                remove: true,
+                mode: DownloadMode::All,
+            },
+        };
+        assert_eq!(parse("download rm *"), Ok(rm_all.clone()));
+        assert_eq!(parse("download rm all"), Ok(rm_all.clone()));
+        assert_eq!(canonical_string(&rm_all), "download rm *");
+
+        let dl_all = IpcCommand::Download {
+            request: DownloadRequest {
+                remove: false,
+                mode: DownloadMode::All,
+            },
+        };
+        assert_eq!(parse("download *"), Ok(dl_all.clone()));
+        assert_eq!(parse("download all"), Ok(dl_all.clone()));
+        assert_eq!(canonical_string(&dl_all), "download *");
+        assert!(parse("download rm * extra").is_err());
     }
 }

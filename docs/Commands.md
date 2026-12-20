@@ -111,8 +111,7 @@ mpris_position:5000000
 | `sleep` | `sleep <minutes\|off>` | Fade out over five seconds and pause after N minutes; `sleep off` cancels. |
 | `eq` | `eq <next\|off\|list\|profile-name>` | Cycle, disable, inspect (`eq list` JSON with live translated MPV `af`), or load a named Equalizer APO profile. |
 | `scrobble` | `scrobble <on\|off>` | Enable or disable now-playing/completed-play submissions; queued offline plays flush on the next successful ping. |
-| `wipe` | `wipe <album|lyrics|covers>` | Clear downloaded album files, cached lyrics, or cached covers. |
-| `wipe_databases` | `wipe_databases` | Open the destructive database wipe chooser; this is not an immediate wipe. |
+| `wipe` | `wipe <album\|lyrics\|covers\|*\|all>` | Clear downloaded album files, cached lyrics, cached covers, or open the destructive database wipe chooser (`wipe *` / `wipe all`; not an immediate wipe). |
 | `logout` | `logout` | End the live session and show the login screen. The account and its data stay stored. |
 | `add_account` | `add_account` | Open the login screen in add-account mode. Escape cancels without touching the current account. |
 | `remove_account` | `remove_account [--keep-data]` | Remove the current account. The account-local data directory is removed unless `--keep-data` is supplied (legacy config-root data is preserved). If another account exists it becomes active; otherwise the login screen is shown. |
@@ -274,6 +273,7 @@ download "Pink Floyd"
 download "Pink Floyd" album "Atom Heart Mother"
 download "Pink Floyd" album "Atom Heart Mother" "Fat Old Sun"
 download rm "Pink Floyd"
+download rm *
 download path
 download path "/new/path"
 ```
@@ -281,7 +281,7 @@ download path "/new/path"
 Rules:
 
 - No arguments (or `current`) downloads/removes the currently playing track.
-- `download path` queries the current offline download directory; `download path "/new/path"` validates that the directory exists and is writable, transfers any existing downloaded files to it, and leaves account state in `~/.config/musika`.
+- `download path` queries the current offline download directory; `download path "/new/path"` validates that the directory exists and is writable, creates a `musika` subdirectory inside it (`/new/path/musika`) unless it already ends in `musika`, transfers any existing downloaded files into it, and leaves account state in `~/.config/musika`.
 - `rm` removes local download marks/media; it never deletes anything on the
   server.
 - Scope keywords `artist`, `album`, `track` force a direct search at that level.

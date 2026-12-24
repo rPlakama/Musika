@@ -444,7 +444,7 @@ impl Render for AppRoot {
             let duration = self
                 .player
                 .current()
-                .map(|track| track.duration as f64)
+                .map(|track| track.duration)
                 .unwrap_or(0.0);
             let next_lyric_ms = if self.fullscreen || self.lyrics_overlay {
                 self.lyrics.as_ref().filter(|l| l.synced).and_then(|l| {
@@ -844,9 +844,7 @@ fn root_key_context(
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        fold_follow_due, next_playing_wake_delay, resize_recenter_now, root_key_context,
-    };
+    use super::{fold_follow_due, next_playing_wake_delay, resize_recenter_now, root_key_context};
 
     #[test]
     fn settings_and_description_modals_own_the_key_context() {

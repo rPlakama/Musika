@@ -25,7 +25,7 @@ pub enum Scope {
 
 impl Scope {
     #[cfg_attr(
-        not(feature = "gpuui"),
+        all(not(test), not(feature = "gpuui")),
         expect(dead_code, reason = "consumed by the GPUI front end")
     )]
     pub const ALL: [Scope; 4] = [
@@ -241,6 +241,10 @@ impl LibraryAvailability {
     };
 
     /// Whether the scope has at least one filtered downloaded row.
+    #[cfg_attr(
+        all(not(test), not(feature = "gpuui")),
+        expect(dead_code, reason = "consumed by the GPUI front end")
+    )]
     pub fn for_scope(self, scope: Scope) -> bool {
         match scope {
             Scope::Albums => self.albums,

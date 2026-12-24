@@ -23,6 +23,15 @@ use gpui::{
 )]
 mod fps;
 
+// `src/ui/debug.rs` reads the shared Shapes token through its library path;
+// the standalone example compiles that file at the crate root, so mirror the
+// one module path it uses instead of duplicating the radius value.
+mod ui {
+    pub mod visuals {
+        pub use musika::ui::Shapes;
+    }
+}
+
 const ROW_H: f32 = 56.0;
 const MAX_ROWS: usize = 100_000;
 

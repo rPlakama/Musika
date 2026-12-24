@@ -303,6 +303,7 @@ impl BoundedImageCache {
         }
     }
 
+    #[cfg(test)]
     fn warm_keys(&mut self) -> &HashSet<u64> {
         self.refresh_warm_keys();
         &self.warm_cache
@@ -765,9 +766,8 @@ fn cappable_path(resource: &Resource) -> Option<Arc<std::path::Path>> {
 
 fn decode_max_edge() -> u32 {
     static MAX_EDGE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
-    *MAX_EDGE.get_or_init(|| {
-        decode_edge_from(std::env::var("MUSIKA_COVER_MAX_EDGE").ok().as_deref())
-    })
+    *MAX_EDGE
+        .get_or_init(|| decode_edge_from(std::env::var("MUSIKA_COVER_MAX_EDGE").ok().as_deref()))
 }
 
 /// Parses the decode-cap override, defaulting and clamping so a typo can

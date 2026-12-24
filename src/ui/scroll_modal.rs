@@ -125,6 +125,10 @@ impl ScrollModal {
     /// list re-measures, so the recorded count goes stale and targeting falls
     /// back to `self.row_h` plus a computed max offset instead of dividing the
     /// pre-fold content height by the post-fold count.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "only the GPUI unit tests exercise this helper")
+    )]
     pub fn note_measured(&mut self, count: usize) {
         self.last_measured_count = Some(count);
     }
@@ -285,6 +289,10 @@ impl ScrollModal {
 
     /// Drops the captured baseline so a layout-mode change can recapture the
     /// row height against the new viewport instead of keeping the old floor.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "only the GPUI unit tests exercise this helper")
+    )]
     pub fn reset_metrics(&mut self) {
         self.row_ref = None;
         self.row_h = self.profile.nominal_row_h;
@@ -427,13 +435,7 @@ impl ListScrollModal {
         (center - viewport * 0.5).clamp(0.0, max_y)
     }
 
-    pub fn start(
-        &mut self,
-        sections: &SectionIndex,
-        cursor: usize,
-        animated: bool,
-        now: f64,
-    ) {
+    pub fn start(&mut self, sections: &SectionIndex, cursor: usize, animated: bool, now: f64) {
         let count = sections.display_len();
         self.sync_count(count);
         let target = self.target_y(sections, cursor);
@@ -548,6 +550,10 @@ impl ListScrollModal {
 /// Row range visible at `offset` for a fixed-height list. A zero viewport
 /// means layout is not ready yet: return the whole model (legacy UI's first-open
 /// fallback) so the first `/` is not starved to zero candidates.
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "only the GPUI unit tests exercise this helper")
+)]
 pub fn visible_index_range(offset: f32, viewport: f32, row_h: f32, count: usize) -> Range<usize> {
     if count == 0 || row_h <= 0.0 {
         return 0..0;

@@ -96,6 +96,10 @@ fn is_all_artist_availability(value: &crate::model::ArtistAvailability) -> bool 
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "events are serialized frames consumed one at a time; boxing the page payload would move the cost to an allocation per frame and churn every construction site"
+)]
 pub enum Event {
     LoginRequired {
         offline_available: bool,
@@ -736,6 +740,10 @@ mod serde_tests {
     /// Library payloads carry the per-scope availability snapshot; a payload
     /// serialized before it existed decodes with every scope available.
     #[test]
+    #[expect(
+        clippy::wildcard_enum_match_arm,
+        reason = "the test intentionally rejects every other event variant with one panic arm"
+    )]
     fn library_payloads_carry_availability_and_legacy_decode_defaults_all() {
         let availability = crate::model::LibraryAvailability {
             albums: true,

@@ -61,18 +61,17 @@ use self::widgets::empty_space_ellipsis;
 use self::widgets::marquee::{MarqueeText, line_width};
 use self::widgets::media::{
     CoverRole, CoverSource, RowMarks, collage_art_from_sources, cover_source_with_remote,
-    format_time, full_cover_source_with_remote, highlighted_text, icon, icon_rotated,
-    error_banner, loading_placeholder, loading_skeleton, page_key, progress_bar, repeat_label,
-    row_mark_icons, row_surface,
-    spinning_icon, transport_controls, transport_controls_width, volume_meter,
+    error_banner, format_time, full_cover_source_with_remote, highlighted_text, icon, icon_rotated,
+    loading_placeholder, loading_skeleton, page_key, progress_bar, repeat_label, row_mark_icons,
+    row_surface, spinning_icon, transport_controls, transport_controls_width, volume_meter,
 };
 use self::widgets::retained_icon::RetainedIcon;
 use self::widgets::retained_text::RetainedText;
 
 use gpui::{
     Animation, AnimationExt, App, Application, AssetSource, Bounds, Context, FocusHandle,
-    HighlightStyle, KeyBinding, Render, StyledText, Window, WindowBounds,
-    WindowOptions, actions, div, list, prelude::*, px, relative, rgb, size, svg, uniform_list,
+    HighlightStyle, KeyBinding, Render, StyledText, Window, WindowBounds, WindowOptions, actions,
+    div, list, prelude::*, px, relative, rgb, size, svg, uniform_list,
 };
 
 use crate::bridge::{Event, SyncMode};
@@ -84,6 +83,7 @@ use state::{
     FocusedSlot, PageDescriptor, PageKind, PageState, Row, RowKind, RowWindow, Scope, Travel,
     ViewState,
 };
+pub use visuals::Shapes;
 use visuals::Visuals;
 use widgets::{
     SectionHeaderPaint, SectionSurface, empty_space_ellipsis_overlay, header_height,

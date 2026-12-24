@@ -192,6 +192,13 @@ impl SectionIndex {
     }
 
     /// Number of sections in the projection.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "only the section projection tests read this count"
+        )
+    )]
     pub fn section_count(&self) -> usize {
         self.entries.len()
     }

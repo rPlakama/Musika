@@ -15,6 +15,10 @@ open work; this file is the release history.
   in-house DSP summary (`preamp_db`, `filters`, `graphic_bands`) instead of
   the translated MPV `af`, and the Nix package/CI/packaging no longer require
   an `mpv` runtime.
+- **In-house engine verification:** 1068 default lib tests (18 ignored), 627
+  headless tests (17 ignored) and 8 io_uring tests pass; `cargo fmt --check`
+  and clippy are clean in both feature sets, and the Nix release build
+  succeeds (`musika 0.8.9`).
 - **Section header Alt board:** the board's quadrants are now `North` Select
   Section, `South` Add to Queue (the whole section), `West` Download (the whole
   section) and `East` Expand/Collapse (the focused section). Add to Queue

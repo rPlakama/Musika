@@ -586,6 +586,9 @@ impl PlaybackCore {
                 self.last_error = Some(message);
                 outcome.changed = true;
             }
+            // The playback service clears its sink-failure streak; queue and
+            // playhead state do not change.
+            EngineEvent::SinkRecovered => {}
             // Device metadata only: the playback service persists the
             // follow-default fallback; the transport keeps its state.
             EngineEvent::OutputFallback { .. } => {}

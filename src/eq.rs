@@ -14,7 +14,7 @@
 // You should have received a copy of the GNU General Public License
 // along with this program; if not, see <https://www.gnu.org/licenses/>.
 
-//! Backend-agnostic Equalizer APO profile parser and loader.
+//! Equalizer APO profile parser, loader and in-engine DSP runtime.
 //!
 //! Profiles live in `$XDG_CONFIG_HOME/musika/eqs/*.{txt,eq}` and support the
 //! Equalizer APO / AutoEq / Peace text subset:
@@ -24,9 +24,13 @@
 //! - `GraphicEQ: <freq> <gain>; ...` (up to 128 piecewise-linear bands)
 //! - `Device:`, `Channel:`, and `Stage:` scoping directives (accepted and ignored).
 //!
-//! Translation to MPV's `lavfi` audio filter syntax lives in
-//! [`crate::player::mpv::eq`], invoked from the daemon/IPC layer.
+//! Profiles are compiled into a per-channel biquad chain by [`EqRuntime`] at
+//! the engine's current sample rate. `GraphicEQ:` points become peaking bands
+//! whose bandwidth follows the spacing of neighbouring control points,
+//! preserving the historical in-house DSP approximation without an FFmpeg
+//! filter graph.
 
+use std::f64::consts::PI;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
@@ -127,6 +131,10 @@ impl EqProfile {
             filters,
             graphic_bands,
         })
+    }
+
+    pub fn gain(&self) -> f32 {
+        10f64.powf(self.preamp_db / 20.0) as f32
     }
 }
 
@@ -378,6 +386,204 @@ fn is_profile_path(path: &Path) -> bool {
         })
 }
 
+/// Normalized biquad coefficients.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct Biquad {
+    pub(crate) b0: f64,
+    pub(crate) b1: f64,
+    pub(crate) b2: f64,
+    pub(crate) a1: f64,
+    pub(crate) a2: f64,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct BiquadState {
+    x1: f64,
+    x2: f64,
+    y1: f64,
+    y2: f64,
+}
+
+impl BiquadState {
+    pub(crate) fn process(&mut self, biquad: &Biquad, x: f64) -> f64 {
+        let y = biquad.b0 * x + biquad.b1 * self.x1 + biquad.b2 * self.x2
+            - biquad.a1 * self.y1
+            - biquad.a2 * self.y2;
+        let y = if y.abs() < 1e-18 { 0.0 } else { y };
+        self.x2 = self.x1;
+        self.x1 = x;
+        self.y2 = self.y1;
+        self.y1 = y;
+        y
+    }
+}
+
+/// A profile compiled for one sample rate and channel count.
+///
+/// Parametric `Filter:` lines and `GraphicEQ:` points are both compiled into
+/// the same biquad chain. Graphic points become peaking bands with a bandwidth
+/// derived from the log-frequency spacing of their neighbours (one-octave
+/// fallback for a single point), the historical in-house approximation; the
+/// parser keeps the full control-point list and this runtime never touches
+/// MPV/FFmpeg filters.
+#[derive(Debug, Clone)]
+pub struct EqRuntime {
+    preamp: f32,
+    biquads: Vec<Biquad>,
+    states: Vec<Vec<BiquadState>>,
+    channels: usize,
+}
+
+impl EqRuntime {
+    pub fn new(profile: std::sync::Arc<EqProfile>, sample_rate: u32, channels: usize) -> Self {
+        let preamp = profile.gain();
+        let mut biquads: Vec<Biquad> = profile
+            .filters
+            .iter()
+            .map(|filter| biquad_for(filter, f64::from(sample_rate.max(1))))
+            .collect();
+        biquads.extend(
+            graphic_band_filters(&profile.graphic_bands)
+                .iter()
+                .map(|filter| biquad_for(filter, f64::from(sample_rate.max(1)))),
+        );
+        let states = vec![vec![BiquadState::default(); channels]; biquads.len()];
+        Self {
+            preamp,
+            biquads,
+            states,
+            channels,
+        }
+    }
+
+    /// Applies the chain to interleaved F32 PCM.
+    pub fn process(&mut self, pcm: &mut [f32], frames: usize) {
+        if self.biquads.is_empty() && (self.preamp - 1.0).abs() < 1e-6 {
+            return;
+        }
+        let channels = self.channels.max(1);
+        let frames = frames.min(pcm.len() / channels);
+        let preamp = f64::from(self.preamp);
+        for frame in 0..frames {
+            for channel in 0..channels {
+                let index = frame * channels + channel;
+                let mut sample = f64::from(pcm[index]) * preamp;
+                for (biquad, states) in self.biquads.iter().zip(self.states.iter_mut()) {
+                    sample = states[channel].process(biquad, sample);
+                }
+                pcm[index] = sample as f32;
+            }
+        }
+    }
+}
+
+/// Turns `GraphicEQ` control points into peaking bands. The bandwidth of each
+/// band follows the closer neighbouring point on the sorted log-frequency
+/// axis, so dense AutoEq graphs stay narrow and sparse graphs stay broad.
+fn graphic_band_filters(bands: &[GraphicBand]) -> Vec<EqFilter> {
+    bands
+        .iter()
+        .enumerate()
+        .map(|(index, band)| {
+            let mut spacing = f64::INFINITY;
+            if let Some(previous) = index.checked_sub(1).and_then(|i| bands.get(i)) {
+                spacing = spacing.min((band.freq / previous.freq).log2().abs());
+            }
+            if let Some(next) = bands.get(index + 1) {
+                spacing = spacing.min((next.freq / band.freq).log2().abs());
+            }
+            let bandwidth = if spacing.is_finite() {
+                spacing.clamp(0.05, 4.0)
+            } else {
+                1.0
+            };
+            let two_bw = 2f64.powf(bandwidth);
+            let q = (two_bw.sqrt() / (two_bw - 1.0)).clamp(MIN_Q, MAX_Q);
+            EqFilter {
+                kind: FilterKind::Peak,
+                freq: band.freq,
+                gain_db: band.gain_db,
+                q,
+            }
+        })
+        .collect()
+}
+
+pub(crate) fn biquad_for(filter: &EqFilter, sample_rate: f64) -> Biquad {
+    let freq = filter.freq.clamp(1.0, sample_rate * 0.49);
+    let omega = 2.0 * PI * freq / sample_rate;
+    let sin = omega.sin();
+    let cos = omega.cos();
+    let q = filter.q.max(MIN_Q);
+    let alpha = sin / (2.0 * q);
+    let a = 10f64.powf(filter.gain_db / 40.0);
+    let (mut b0, mut b1, mut b2, a0, mut a1, mut a2) = match filter.kind {
+        FilterKind::Peak => (
+            1.0 + alpha * a,
+            -2.0 * cos,
+            1.0 - alpha * a,
+            1.0 + alpha / a,
+            -2.0 * cos,
+            1.0 - alpha / a,
+        ),
+        FilterKind::LowShelf => {
+            let beta = 2.0 * a.sqrt() * alpha;
+            (
+                a * ((a + 1.0) - (a - 1.0) * cos + beta),
+                2.0 * a * ((a - 1.0) - (a + 1.0) * cos),
+                a * ((a + 1.0) - (a - 1.0) * cos - beta),
+                (a + 1.0) + (a - 1.0) * cos + beta,
+                -2.0 * ((a - 1.0) + (a + 1.0) * cos),
+                (a + 1.0) + (a - 1.0) * cos - beta,
+            )
+        }
+        FilterKind::HighShelf => {
+            let beta = 2.0 * a.sqrt() * alpha;
+            (
+                a * ((a + 1.0) + (a - 1.0) * cos + beta),
+                -2.0 * a * ((a - 1.0) + (a + 1.0) * cos),
+                a * ((a + 1.0) + (a - 1.0) * cos - beta),
+                (a + 1.0) - (a - 1.0) * cos + beta,
+                2.0 * ((a - 1.0) - (a + 1.0) * cos),
+                (a + 1.0) - (a - 1.0) * cos - beta,
+            )
+        }
+        FilterKind::LowPass => (
+            (1.0 - cos) / 2.0,
+            1.0 - cos,
+            (1.0 - cos) / 2.0,
+            1.0 + alpha,
+            -2.0 * cos,
+            1.0 - alpha,
+        ),
+        FilterKind::HighPass => (
+            (1.0 + cos) / 2.0,
+            -(1.0 + cos),
+            (1.0 + cos) / 2.0,
+            1.0 + alpha,
+            -2.0 * cos,
+            1.0 - alpha,
+        ),
+        FilterKind::BandPass => (alpha, 0.0, -alpha, 1.0 + alpha, -2.0 * cos, 1.0 - alpha),
+        FilterKind::Notch => (1.0, -2.0 * cos, 1.0, 1.0 + alpha, -2.0 * cos, 1.0 - alpha),
+    };
+    if a0.abs() < f64::EPSILON {
+        return Biquad {
+            b0: 1.0,
+            b1: 0.0,
+            b2: 0.0,
+            a1: 0.0,
+            a2: 0.0,
+        };
+    }
+    b0 /= a0;
+    b1 /= a0;
+    b2 /= a0;
+    a1 /= a0;
+    a2 /= a0;
+    Biquad { b0, b1, b2, a1, a2 }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -417,6 +623,100 @@ mod tests {
                 "profile_path({bad:?}) must return Err"
             );
         }
+    }
+
+    #[test]
+    fn low_shelf_and_high_shelf_match_rbj_cookbook_dc_and_nyquist_gain() {
+        let fs = 48_000.0;
+        let f0 = fs / 6.0;
+        let gain_db = 12.0;
+        let q = std::f64::consts::FRAC_1_SQRT_2;
+        let omega = 2.0 * PI * f0 / fs;
+        let sin = omega.sin();
+        let cos = omega.cos();
+        let alpha = sin / (2.0 * q);
+        let a = 10f64.powf(gain_db / 40.0);
+        let beta = 2.0 * a.sqrt() * alpha;
+        let linear_gain = 10f64.powf(gain_db / 20.0);
+
+        let ls = biquad_for(
+            &EqFilter {
+                kind: FilterKind::LowShelf,
+                freq: f0,
+                gain_db,
+                q,
+            },
+            fs,
+        );
+        let ls_a0 = (a + 1.0) + (a - 1.0) * cos + beta;
+        let expected_ls = Biquad {
+            b0: (a * ((a + 1.0) - (a - 1.0) * cos + beta)) / ls_a0,
+            b1: (2.0 * a * ((a - 1.0) - (a + 1.0) * cos)) / ls_a0,
+            b2: (a * ((a + 1.0) - (a - 1.0) * cos - beta)) / ls_a0,
+            a1: (-2.0 * ((a - 1.0) + (a + 1.0) * cos)) / ls_a0,
+            a2: ((a + 1.0) + (a - 1.0) * cos - beta) / ls_a0,
+        };
+        assert!((ls.b0 - expected_ls.b0).abs() < 1e-12);
+        assert!((ls.b1 - expected_ls.b1).abs() < 1e-12);
+        assert!((ls.b2 - expected_ls.b2).abs() < 1e-12);
+        assert!((ls.a1 - expected_ls.a1).abs() < 1e-12);
+        assert!((ls.a2 - expected_ls.a2).abs() < 1e-12);
+        let ls_dc = (ls.b0 + ls.b1 + ls.b2) / (1.0 + ls.a1 + ls.a2);
+        let ls_nyquist = (ls.b0 - ls.b1 + ls.b2) / (1.0 - ls.a1 + ls.a2);
+        assert!((ls_dc - linear_gain).abs() < 1e-12);
+        assert!((ls_nyquist - 1.0).abs() < 1e-12);
+
+        let hs = biquad_for(
+            &EqFilter {
+                kind: FilterKind::HighShelf,
+                freq: f0,
+                gain_db,
+                q,
+            },
+            fs,
+        );
+        let hs_a0 = (a + 1.0) - (a - 1.0) * cos + beta;
+        let expected_hs = Biquad {
+            b0: (a * ((a + 1.0) + (a - 1.0) * cos + beta)) / hs_a0,
+            b1: (-2.0 * a * ((a - 1.0) + (a + 1.0) * cos)) / hs_a0,
+            b2: (a * ((a + 1.0) + (a - 1.0) * cos - beta)) / hs_a0,
+            a1: (2.0 * ((a - 1.0) - (a + 1.0) * cos)) / hs_a0,
+            a2: ((a + 1.0) - (a - 1.0) * cos - beta) / hs_a0,
+        };
+        assert!((hs.b0 - expected_hs.b0).abs() < 1e-12);
+        assert!((hs.b1 - expected_hs.b1).abs() < 1e-12);
+        assert!((hs.b2 - expected_hs.b2).abs() < 1e-12);
+        assert!((hs.a1 - expected_hs.a1).abs() < 1e-12);
+        assert!((hs.a2 - expected_hs.a2).abs() < 1e-12);
+        let hs_dc = (hs.b0 + hs.b1 + hs.b2) / (1.0 + hs.a1 + hs.a2);
+        let hs_nyquist = (hs.b0 - hs.b1 + hs.b2) / (1.0 - hs.a1 + hs.a2);
+        assert!((hs_dc - 1.0).abs() < 1e-12);
+        assert!((hs_nyquist - linear_gain).abs() < 1e-12);
+    }
+
+    #[test]
+    fn graphic_bands_use_local_log_spacing_for_bandwidth() {
+        let dense = graphic_band_filters(&[
+            GraphicBand {
+                freq: 100.0,
+                gain_db: 3.0,
+            },
+            GraphicBand {
+                freq: 105.0,
+                gain_db: 3.0,
+            },
+            GraphicBand {
+                freq: 110.0,
+                gain_db: 3.0,
+            },
+        ]);
+        assert_eq!(dense.len(), 3);
+        assert!(dense[1].q > 10.0);
+        let single = graphic_band_filters(&[GraphicBand {
+            freq: 1000.0,
+            gain_db: 2.0,
+        }]);
+        assert!((single[0].q - std::f64::consts::SQRT_2).abs() < 1e-9);
     }
 
     #[test]

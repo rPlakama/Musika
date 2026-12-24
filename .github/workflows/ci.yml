@@ -34,9 +34,9 @@ jobs:
           workspaces: ". -> target"
           key: clippy-${{ hashFiles('Cargo.lock') }}
 
-      # The flake dev shell is the single source of truth for the audio-only
-      # mpv runtime and GPUI (wayland/vulkan/fontconfig) toolchain, so CI
-      # builds and tests exactly the same dependency set as `nix develop`.
+      # The flake dev shell is the single source of truth for the linked audio
+      # libraries and GPUI (wayland/vulkan/fontconfig) toolchain, so CI builds
+      # and tests exactly the same dependency set as `nix develop`.
       - name: Clippy (warnings are errors)
         env:
           XDG_CACHE_HOME: ${{ github.workspace }}/.nix-cache
@@ -62,11 +62,3 @@ jobs:
         env:
           XDG_CACHE_HOME: ${{ github.workspace }}/.nix-cache
         run: nix develop --command cargo test --lib --features io-uring io_uring_read
-
-      # The packaged MPV runtime is not plain mpv: it has a curated FFmpeg
-      # component set and a client-only PipeWire. This checks the Navidrome
-      # playback surface (codecs, HTTP, EQ, ReplayGain, seek) before a tag.
-      - name: Lean MPV runtime checks
-        env:
-          XDG_CACHE_HOME: ${{ github.workspace }}/.nix-cache
-        run: nix develop --command scripts/check-mpv-lean.sh

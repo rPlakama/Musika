@@ -1,5 +1,6 @@
-use crate::eq::{EqProfile, FilterKind, profile_path};
-use crate::player::mpv::eq::{translate_apo_text, translate_profile};
+use std::sync::Arc;
+
+use crate::eq::{EqProfile, EqRuntime, FilterKind, profile_path};
 
 #[test]
 fn parses_parameric_filters_preamp_and_graphic_bands() {
@@ -51,10 +52,11 @@ fn parses_autoeq_numbered_filters_bw_oct_lsq_hsq_and_127_band_graphic_eq() {
     assert_eq!(profile.filters[2].kind, FilterKind::HighShelf);
     assert_eq!(profile.graphic_bands.len(), 127);
 
-    let translated = translate_apo_text("HD 650", &text).unwrap();
-    assert!(translated.mpv_af.contains("lowshelf=f=105.000"));
-    assert!(translated.mpv_af.contains("highshelf=f=10000.000"));
-    assert!(translated.mpv_af.contains("firequalizer=gain_entry='"));
+    let mut runtime = EqRuntime::new(Arc::new(profile), 48_000, 2);
+    let mut pcm = vec![0.25f32; 512 * 2];
+    runtime.process(&mut pcm, 512);
+    assert!(pcm.iter().all(|sample| sample.is_finite()));
+    assert!(pcm.iter().any(|sample| (*sample - 0.25).abs() > 1e-5));
 }
 
 #[test]
@@ -79,7 +81,7 @@ fn profile_path_rejects_traversal() {
 }
 
 #[test]
-fn compiles_preamp_parametric_and_graphic_eq_to_mpv_lavfi() {
+fn compiles_preamp_parametric_and_graphic_bands_into_dsp_chain() {
     let boost = EqProfile::parse(
         "Boost",
         "Preamp: -3.5 dB\n\
@@ -87,15 +89,27 @@ fn compiles_preamp_parametric_and_graphic_eq_to_mpv_lavfi() {
          GraphicEQ: 60 2.5; 4000 -1.5\n",
     )
     .unwrap();
-    let af = translate_profile(&boost);
-    assert_eq!(
-        af,
-        "lavfi=[volume=-3.500dB,equalizer=f=1000.000:width_type=q:w=1.0000:g=6.000,firequalizer=gain_entry='entry(60.000,2.500);entry(4000.000,-1.500)']"
-    );
+    assert_eq!(boost.filters.len(), 1);
+    assert_eq!(boost.graphic_bands.len(), 2);
+    let mut runtime = EqRuntime::new(Arc::new(boost), 48_000, 2);
+    let mut pcm = vec![0.25f32; 512 * 2];
+    runtime.process(&mut pcm, 512);
+    assert!(pcm.iter().all(|sample| sample.is_finite()));
+    assert!(pcm.iter().any(|sample| (*sample - 0.25).abs() > 1e-5));
 
     let preamp_only = EqProfile::parse("Quiet", "Preamp: -6.02 dB").unwrap();
-    assert_eq!(translate_profile(&preamp_only), "lavfi=[volume=-6.020dB]");
+    let gain = f64::from(preamp_only.gain());
+    assert!((gain - 10f64.powf(-6.02 / 20.0)).abs() < 1e-6);
+    let mut runtime = EqRuntime::new(Arc::new(preamp_only), 48_000, 2);
+    let mut pcm = [0.5f32; 4];
+    runtime.process(&mut pcm, 2);
+    let expected = (0.5 * gain) as f32;
+    assert!(pcm.iter().all(|sample| (*sample - expected).abs() < 1e-5));
 
     let empty = EqProfile::parse("Empty", "# comment only\n").unwrap();
-    assert_eq!(translate_profile(&empty), "");
+    let mut runtime = EqRuntime::new(Arc::new(empty), 48_000, 2);
+    let mut pcm = [0.25f32, -0.25, 0.5, -0.5];
+    let before = pcm;
+    runtime.process(&mut pcm, 2);
+    assert_eq!(pcm, before);
 }

@@ -156,14 +156,14 @@ pub(crate) enum PlaybackInput {
     SetScrobble(bool),
     /// Cycle `eqs/*.{txt,eq}` -> OFF -> first.
     CycleEq,
-    /// Load and translate a named Equalizer APO profile (`None` = OFF).
+    /// Load and apply a named Equalizer APO profile (`None` = OFF).
     SetEq(Option<String>),
     /// Change exclusive / bit-perfect output.
     SetOutputMode {
         exclusive: Option<bool>,
         bit_perfect: Option<bool>,
     },
-    /// Select the backend/ALSA device (rebuilds MPV live if running).
+    /// Select the backend/ALSA device (rebuilds the engine live if running).
     SetOutputBackend {
         backend: Option<crate::playback_settings::OutputBackend>,
         device: Option<String>,
@@ -281,7 +281,9 @@ pub(crate) struct Snapshot {
     pub retry_attempt: u32,
     pub sleep_remaining_secs: u64,
     pub eq_profile: Option<String>,
-    pub eq_mpv_af: String,
+    pub eq_preamp_db: f64,
+    pub eq_filters: usize,
+    pub eq_graphic_bands: usize,
     pub metrics: crate::player::PlaybackMetrics,
 }
 
@@ -432,8 +434,8 @@ struct ServiceState {
     /// Consecutive sink rebuilds since the last healthy stream. Bounded so a
     /// missing output target cannot spin forever.
     sink_failures: u32,
-    /// Translated MPV `af` string for the active Equalizer APO profile.
-    active_eq_af: String,
+    /// Active Equalizer APO profile passed to the engine's DSP runtime.
+    active_eq: Option<Arc<crate::eq::EqProfile>>,
     metrics: crate::player::PlaybackMetrics,
 }
 
@@ -455,7 +457,7 @@ pub(crate) fn selected_output_missing(
     }
     (!devices
         .iter()
-        .any(|device| crate::player::mpv::protocol::device_id_matches(target, &device.id)))
+        .any(|device| crate::player::device_id_matches(target, &device.id)))
     .then(|| target.to_string())
 }
 
@@ -481,7 +483,7 @@ impl ServiceState {
         }
     }
 
-    /// Drops a selected PipeWire node that disappeared from MPV's device list
+    /// Drops a selected PipeWire node that disappeared from the device list
     /// and returns to the default sink. A failed probe is not evidence that the
     /// node is gone, so the selection is kept in that case.
     fn fallback_from_missing_output(&mut self) -> bool {
@@ -646,60 +648,57 @@ impl ServiceState {
         });
     }
 
-    /// Loads `settings.eq_profile` from disk, translates it from Equalizer APO
-    /// to MPV `lavfi` syntax, and installs it into the engine. A missing or
+    /// Loads `settings.eq_profile` from disk and installs its parsed DSP chain
+    /// into the engine. A missing or
     /// invalid persisted file clears the selection instead of keeping a stale
     /// profile.
     fn apply_eq_from_settings(&mut self) {
         let name = self.settings.eq_profile.clone();
-        let translated = match name.as_deref() {
-            Some(name) => match crate::player::mpv::eq::load_and_translate(name) {
-                Ok(translated) => Some(translated),
+        let profile = match name.as_deref() {
+            Some(name) => match crate::eq::load_profile(name) {
+                Ok(profile) => Some(Arc::new(profile)),
                 Err(error) => {
-                    crate::debug_log!("eq: cannot load/translate profile '{name}': {error:#}");
+                    crate::debug_log!("eq: cannot load profile '{name}': {error:#}");
                     None
                 }
             },
             None => None,
         };
-        let active_name = translated.as_ref().map(|eq| eq.name.clone());
-        let mpv_af = translated
-            .as_ref()
-            .map(|eq| eq.mpv_af.clone())
-            .unwrap_or_default();
+        let active_name = profile.as_ref().map(|eq| eq.name.clone());
         self.settings.eq_profile = active_name.clone();
-        self.active_eq_af = mpv_af.clone();
+        self.active_eq = profile.clone();
         if let Some(engine) = self.engine.as_ref() {
-            engine.send(AudioCommand::SetEq((!mpv_af.is_empty()).then_some(mpv_af)));
+            engine.send(AudioCommand::SetEq(profile));
         }
         _ = self.outputs.send(PlaybackOutput::EqChanged(active_name));
     }
 
     /// Explicitly selects an Equalizer APO profile by name (or disables EQ when
-    /// `None`), translating it to MPV `lavfi` syntax in the daemon IPC layer.
+    /// `None`), loading it once in the daemon and handing the parsed profile to
+    /// the engine's DSP runtime.
     /// Reports an error without clearing the current EQ if the requested file
     /// is missing or invalid.
     fn set_eq_profile(&mut self, name: Option<String>) -> bool {
         let Some(name) = name else {
             self.settings.eq_profile = None;
-            self.active_eq_af.clear();
+            self.active_eq = None;
             if let Some(engine) = self.engine.as_ref() {
                 engine.send(AudioCommand::SetEq(None));
             }
             _ = self.outputs.send(PlaybackOutput::EqChanged(None));
             return true;
         };
-        match crate::player::mpv::eq::load_and_translate(&name) {
-            Ok(translated) => {
-                self.settings.eq_profile = Some(translated.name.clone());
-                self.active_eq_af = translated.mpv_af.clone();
+        match crate::eq::load_profile(&name) {
+            Ok(profile) => {
+                let profile = Arc::new(profile);
+                self.settings.eq_profile = Some(profile.name.clone());
+                self.active_eq = Some(Arc::clone(&profile));
                 if let Some(engine) = self.engine.as_ref() {
-                    let af = (!translated.mpv_af.is_empty()).then_some(translated.mpv_af);
-                    engine.send(AudioCommand::SetEq(af));
+                    engine.send(AudioCommand::SetEq(Some(profile)));
                 }
                 _ = self
                     .outputs
-                    .send(PlaybackOutput::EqChanged(Some(translated.name)));
+                    .send(PlaybackOutput::EqChanged(self.settings.eq_profile.clone()));
                 true
             }
             Err(error) => {
@@ -788,6 +787,31 @@ impl ServiceState {
         }
     }
 
+    /// Drops and rebuilds the engine, then replays the current row at the same
+    /// playhead. Used when a live transport setting needs a fresh decoder/sink.
+    fn restart_engine_at_position(&mut self) -> Option<Outcome> {
+        self.engine.as_ref()?;
+        let position = self.core.position_at(crate::linux::monotonic_ns());
+        self.drop_engine();
+        self.last_engine_attempt = None;
+        if !self.ensure_engine() {
+            return None;
+        }
+        self.sync_audio();
+        Some(self.core.apply(CoreCommand::Recover { position }))
+    }
+
+    /// EQ and ReplayGain are applied when PCM enters the ring, so a live
+    /// change while a row is active must discard the buffered tail and reopen
+    /// at the current playhead instead of letting up to a ring's worth of old
+    /// DSP audio play first. Stopped playback has no buffered audio to flush.
+    fn restart_for_dsp_change(&mut self) -> Option<Outcome> {
+        if self.core.state() == crate::player::State::Stopped {
+            return None;
+        }
+        self.restart_engine_at_position()
+    }
+
     fn send_audio(&self, outcome: &Outcome) {
         if let Some(engine) = self.engine.as_ref() {
             for command in outcome.audio.iter().cloned() {
@@ -833,7 +857,7 @@ fn run(
         cached_stream_key: None,
         clock_anchor: None,
         sink_failures: 0,
-        active_eq_af: String::new(),
+        active_eq: None,
         metrics: crate::player::PlaybackMetrics::default(),
     };
     let mut published = PlaybackState {
@@ -987,10 +1011,16 @@ fn run(
                             service.reset_track_session();
                         }
                         let setting_change = is_setting_command(&command);
+                        let previous_normalization = service.core.normalization();
                         let outcome = service.core.apply(command);
                         apply_outcome(&service, &outcome, &mut force, &mut queue_reset);
                         if setting_change {
                             capture_settings(&mut service);
+                        }
+                        if previous_normalization != service.core.normalization()
+                            && let Some(outcome) = service.restart_for_dsp_change()
+                        {
+                            apply_outcome(&service, &outcome, &mut force, &mut queue_reset);
                         }
                         ack = Some((Some(conn), req, true, ErrorCode::Internal));
                     }
@@ -1019,10 +1049,16 @@ fn run(
                         service.reset_track_session();
                     }
                     let setting_change = is_setting_command(&op);
+                    let previous_normalization = service.core.normalization();
                     let outcome = service.core.apply(op);
                     apply_outcome(&service, &outcome, &mut force, &mut queue_reset);
                     if setting_change {
                         capture_settings(&mut service);
+                    }
+                    if previous_normalization != service.core.normalization()
+                        && let Some(outcome) = service.restart_for_dsp_change()
+                    {
+                        apply_outcome(&service, &outcome, &mut force, &mut queue_reset);
                     }
                 } else {
                     _ = service.outputs.send(PlaybackOutput::Error(
@@ -1063,6 +1099,15 @@ fn run(
                 queue_reset = true;
             }
             Some(ServiceInput::Command(PlaybackInput::SetSettings(settings))) => {
+                let previous_transport = (
+                    service.settings.output_backend,
+                    service.settings.alsa_device.clone(),
+                    service.settings.fixed_pipeline_rate,
+                    service.settings.fixed_pipeline_hz,
+                    service.settings.bit_perfect,
+                );
+                let previous_eq = service.settings.eq_profile.clone();
+                let previous_normalization = service.core.normalization();
                 service.settings = *settings;
                 crate::playback_settings::install(&service.settings);
                 let repeat = match service.settings.repeat {
@@ -1085,8 +1130,29 @@ fn run(
                     outcome.queue_reset |= extra.queue_reset;
                 }
                 apply_outcome(&service, &outcome, &mut force, &mut queue_reset);
-                service.apply_output_target();
-                service.apply_eq_from_settings();
+                let transport_changed = previous_transport
+                    != (
+                        service.settings.output_backend,
+                        service.settings.alsa_device.clone(),
+                        service.settings.fixed_pipeline_rate,
+                        service.settings.fixed_pipeline_hz,
+                        service.settings.bit_perfect,
+                    );
+                let dsp_changed = previous_eq != service.settings.eq_profile
+                    || previous_normalization != service.core.normalization();
+                let restarted = if (transport_changed
+                    || (dsp_changed && service.core.state() != crate::player::State::Stopped))
+                    && let Some(outcome) = service.restart_engine_at_position()
+                {
+                    apply_outcome(&service, &outcome, &mut force, &mut queue_reset);
+                    true
+                } else {
+                    false
+                };
+                if !restarted {
+                    service.apply_output_target();
+                    service.apply_eq_from_settings();
+                }
                 _ = service
                     .outputs
                     .send(PlaybackOutput::SettingsChanged(Box::new(
@@ -1104,12 +1170,23 @@ fn run(
                 force = true;
             }
             Some(ServiceInput::Command(PlaybackInput::ApplyStreamChange(change))) => {
-                let fixed_changed =
-                    matches!(change, crate::playback_settings::StreamChange::FixedRate(_));
+                let before_fixed = (
+                    service.settings.fixed_pipeline_rate,
+                    service.settings.fixed_pipeline_hz,
+                );
                 change.apply(&mut service.settings);
                 crate::playback_settings::install(&service.settings);
-                if fixed_changed {
-                    service.apply_output_target();
+                let fixed_changed = before_fixed
+                    != (
+                        service.settings.fixed_pipeline_rate,
+                        service.settings.fixed_pipeline_hz,
+                    );
+                if fixed_changed && let Some(outcome) = service.restart_engine_at_position() {
+                    // A live fixed-rate change must reopen the active decoder
+                    // at the new rate; rebuilding the engine reuses the same
+                    // path as an output backend switch and resumes at the
+                    // current playhead.
+                    apply_outcome(&service, &outcome, &mut force, &mut queue_reset);
                 }
                 capture_settings(&mut service);
                 force = true;
@@ -1182,15 +1259,8 @@ fn run(
                     changed = true;
                 }
                 capture_settings(&mut service);
-                if changed && service.engine.is_some() {
-                    let position = service.core.position_at(crate::linux::monotonic_ns());
-                    service.drop_engine();
-                    service.last_engine_attempt = None;
-                    if service.ensure_engine() {
-                        service.sync_audio();
-                        let outcome = service.core.apply(CoreCommand::Recover { position });
-                        apply_outcome(&service, &outcome, &mut force, &mut queue_reset);
-                    }
+                if changed && let Some(outcome) = service.restart_engine_at_position() {
+                    apply_outcome(&service, &outcome, &mut force, &mut queue_reset);
                 }
                 force = true;
             }
@@ -1198,24 +1268,41 @@ fn run(
                 exclusive,
                 bit_perfect,
             })) => {
+                let before_bit_perfect = service.settings.bit_perfect;
                 if let Some(exclusive) = exclusive {
                     service.settings.exclusive = exclusive;
                 }
                 if let Some(bit_perfect) = bit_perfect {
                     service.settings.bit_perfect = bit_perfect;
                 }
-                service.apply_output_target();
+                let bit_perfect_changed = before_bit_perfect != service.settings.bit_perfect;
+                if bit_perfect_changed && let Some(outcome) = service.restart_engine_at_position() {
+                    // Bit-perfect bypasses fixed-rate resampling too, so an
+                    // active decoder must reopen at its native rate.
+                    apply_outcome(&service, &outcome, &mut force, &mut queue_reset);
+                } else {
+                    service.apply_output_target();
+                }
                 capture_settings(&mut service);
                 force = true;
             }
             Some(ServiceInput::Command(PlaybackInput::CycleEq)) => {
+                let previous_eq = service.settings.eq_profile.clone();
                 service.cycle_eq();
                 capture_settings(&mut service);
+                if previous_eq != service.settings.eq_profile
+                    && let Some(outcome) = service.restart_for_dsp_change()
+                {
+                    apply_outcome(&service, &outcome, &mut force, &mut queue_reset);
+                }
                 force = true;
             }
             Some(ServiceInput::Command(PlaybackInput::SetEq(profile))) => {
                 if service.set_eq_profile(profile) {
                     capture_settings(&mut service);
+                    if let Some(outcome) = service.restart_for_dsp_change() {
+                        apply_outcome(&service, &outcome, &mut force, &mut queue_reset);
+                    }
                     force = true;
                 }
             }
@@ -1259,7 +1346,13 @@ fn run(
                     // the persisted selection needs to catch up. A newer user
                     // choice wins over a stale fallback notification.
                     let selected = !service.settings.follow_default
-                        && service.settings.output_device.as_deref() == Some(target.as_str());
+                        && service
+                            .settings
+                            .output_device
+                            .as_deref()
+                            .is_some_and(|selected| {
+                                crate::player::device_id_matches(selected, &target)
+                            });
                     if selected {
                         service.settings.output_device = None;
                         service.settings.follow_default = true;
@@ -1318,6 +1411,9 @@ fn run(
                         }
                     }
                     force = true;
+                }
+                EngineEvent::SinkRecovered => {
+                    service.sink_failures = 0;
                 }
                 event @ (EngineEvent::FirstPcm
                 | EngineEvent::Loaded { .. }
@@ -1701,7 +1797,21 @@ fn store_snapshot(
             })
             .unwrap_or(0),
         eq_profile: service.settings.eq_profile.clone(),
-        eq_mpv_af: service.active_eq_af.clone(),
+        eq_preamp_db: service
+            .active_eq
+            .as_ref()
+            .map(|profile| profile.preamp_db)
+            .unwrap_or(0.0),
+        eq_filters: service
+            .active_eq
+            .as_ref()
+            .map(|profile| profile.filters.len())
+            .unwrap_or(0),
+        eq_graphic_bands: service
+            .active_eq
+            .as_ref()
+            .map(|profile| profile.graphic_bands.len())
+            .unwrap_or(0),
         metrics: service.metrics,
     });
     *snapshot
@@ -1828,7 +1938,7 @@ mod tests {
             cached_stream_key: None,
             clock_anchor: None,
             sink_failures: 0,
-            active_eq_af: String::new(),
+            active_eq: None,
             metrics: crate::player::PlaybackMetrics::default(),
         };
         let mut published = PlaybackState {

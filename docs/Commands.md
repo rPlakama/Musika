@@ -64,7 +64,7 @@ printf 'eq list\n' | nc -U ~/.config/musika/ipc.sock
 | --- | --- |
 | `status` | `state` (`playing`/`paused`/`stopped`), `index`, `queue_rev`, `duration`, `position`, `volume`, `muted`, `loading`, `normalization` (0 off / 1 track / 2 album), `eq` (active profile name or `null`), `rss_kib` (core RSS in KiB on Linux or `null`), `engine_available`, `current` (`{id,title,artist,album}` or `null`), `last_error` |
 | `queue` | `rev`, `index`, `len`, `ids` (queue ids in order) |
-| `eq list` | `active` (profile name or `null`), `mpv_af` (active translated MPV `lavfi=[...]` filter, or `""`), `profiles` (available profile names) |
+| `eq list` | `active` (profile name or `null`), `preamp_db`, `filters` (parametric filter count), `graphic_bands` (GraphicEQ point count), `profiles` (available profile names) |
 
 Every other `ipc.sock` command stays fire-and-forget and writes no reply, which
 keeps the plain `printf ... | nc -U` snippets working unchanged. The core keeps
@@ -105,11 +105,11 @@ mpris_position:5000000
 | --- | --- | --- |
 | `sync` | `sync [all|repair]` | Incremental sync by default; `all` performs the deep pass; `repair` rebuilds the search/library indexes. A successful interactive login queues one full `all` pass; the first successful server ping after the app opens (or after an offline login/account switch) starts one incremental sync automatically. If the server goes away during a sync, the pass pauses and replays the same mode when connectivity returns. |
 | `refresh` | `refresh` | Start an incremental sync. |
-| `output` | `output <list\|default\|device-name\|exclusive <on\|off>\|bitperfect <on\|off>\|backend <pipewire\|alsa>\|alsa <device>>` | List MPV audio devices, follow the default (`auto`), target a named device, request exclusive access, bypass DSP, or switch between MPV's PipeWire and ALSA backends live; choices are persisted. |
+| `output` | `output <list\|default\|device-name\|exclusive <on\|off>\|bitperfect <on\|off>\|backend <pipewire\|alsa>\|alsa <device>>` | List PipeWire audio devices, follow the default (`auto`), target a named device, request exclusive access, bypass DSP, or switch between the PipeWire and direct ALSA backends live; choices are persisted. |
 | `colors` | `colors contrast <value>` or `colors saturation <value>` | Set the generated palette contrast offset (default `0.4`) or HCT chroma/saturation offset (default `0.0`). Both take `-1.0..=1.0`; `-1` removes contrast/chroma and `+1` is the maximum. In `Ctrl-,`, select **Palette contrast** or **Palette saturation** and use `h`/`l` for 0.1 steps; Enter cycles the signed range. |
 | `stream` | `stream <quality\|format\|cache\|size\|fixed> <value>` | Cap the stream bitrate, request a format, toggle the playback cache, set its size, or force one pipeline rate (`stream fixed 48000` / `off`) for gap-free rate changes. |
 | `sleep` | `sleep <minutes\|off>` | Fade out over five seconds and pause after N minutes; `sleep off` cancels. |
-| `eq` | `eq <next\|off\|list\|profile-name>` | Cycle, disable, inspect (`eq list` JSON with live translated MPV `af`), or load a named Equalizer APO profile. |
+| `eq` | `eq <next\|off\|list\|profile-name>` | Cycle, disable, inspect (`eq list` JSON with the live in-house DSP summary), or load a named Equalizer APO profile. |
 | `scrobble` | `scrobble <on\|off>` | Enable or disable now-playing/completed-play submissions; queued offline plays flush on the next successful ping. |
 | `wipe` | `wipe <album\|lyrics\|covers\|*\|all>` | Clear downloaded album files, cached lyrics, cached covers, or open the destructive database wipe chooser (`wipe *` / `wipe all`; not an immediate wipe). |
 | `logout` | `logout` | End the live session and show the login screen. The account and its data stay stored. |

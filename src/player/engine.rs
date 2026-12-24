@@ -14,12 +14,14 @@
 // You should have received a copy of the GNU General Public License
 // along with this program; if not, see <https://www.gnu.org/licenses/>.
 
-//! Event-driven playback engine thread over [`MpvTransport`].
+//! Event-driven playback engine thread over [`Native`].
 //!
-//! One std thread owns the persistent `mpv` child process, its Unix IPC socket,
-//! and a `std::sync::mpsc` command channel. It sleeps in `poll(2)` on the
-//! command `eventfd` and the `mpv` IPC descriptor, waking immediately on either
-//! a new [`AudioCommand`] or an asynchronous JSON event from `mpv`.
+//! One std thread owns the native transport (sink + decode/preload workers)
+//! and a `std::sync::mpsc` command channel. It never polls the position: it
+//! sleeps on an `eventfd` that the sink's RT callback writes on a gapless
+//! boundary, the sink loop thread writes on a stream state change and the
+//! decode worker writes on a decoder lifecycle event. The timeouts (10 ms
+//! while playing/loading, 1 s idle) are a safety net, not the transport clock.
 //!
 //! The engine is deliberately dumb: it applies [`AudioCommand`]s to the
 //! transport and reports [`EngineEvent`]s. Queue policy lives in
@@ -32,12 +34,14 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use super::Normalization;
-use super::mpv::MpvTransport;
+use super::pipewire::{Native, SinkState};
 
-/// Safety-net wake cadence while playing/loading; real events wake `poll(2)`
-/// immediately through the `mpv` IPC socket or the command `eventfd`.
-const ACTIVE_WAIT: Duration = Duration::from_millis(250);
-/// Safety-net wake cadence while paused/stopped.
+/// Wake cadence while audible or loading: fast enough that a boundary or a
+/// drained ring is handled within one audio period.
+const ACTIVE_WAIT: Duration = Duration::from_millis(10);
+/// Safety-net wake cadence while paused/stopped. Real work is event-driven:
+/// the command eventfd and the shared transport eventfd wake the poll, so this
+/// timeout only bounds a missed wake; it is not the transport clock.
 const IDLE_WAIT: Duration = Duration::from_secs(1);
 
 /// Transport commands the playback core emits for the engine.
@@ -58,10 +62,10 @@ pub(crate) enum AudioCommand {
     SetMuted(bool),
     /// ReplayGain loudness normalization mode.
     SetNormalization(Normalization),
-    /// Retarget the output stream (`None` = follow default / `auto`).
+    /// Retarget the output stream to a PipeWire sink (`None` = default).
     SetOutputTarget(Option<String>),
-    /// Install/replace the translated MPV `af` filter chain (`None` = bypass).
-    SetEq(Option<String>),
+    /// Install/replace the EQ profile (`None` = bypass).
+    SetEq(Option<Arc<crate::eq::EqProfile>>),
     SetExclusive(bool),
     SetBitPerfect(bool),
     /// Force a fixed output sample rate (`None` = native rate).
@@ -72,9 +76,9 @@ pub(crate) enum AudioCommand {
 /// Transport/decoder events the engine reports to the playback core.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum EngineEvent {
-    /// First audio of the current load reached output (`playback-restart`).
+    /// First PCM of the current load was written to the ring.
     FirstPcm,
-    /// A file opened: duration/stream size/seekability are known.
+    /// A decoder opened: duration/stream size/seekability are known.
     Loaded {
         duration: f64,
         stream_size: u64,
@@ -87,26 +91,24 @@ pub(crate) enum EngineEvent {
         /// Start position in the next track (0.0 for gapless).
         position: f64,
     },
-    /// Current track reached EOF with no queued next item: advance the queue.
+    /// Decoder EOF and the sink drained the ring: advance the queue.
     Ended,
     /// Track/decoder failure: retry or advance depending on the kind.
     Failed { error: crate::player::PlaybackError },
-    /// MPV process or IPC failure: recover the engine, do NOT advance.
+    /// PipeWire/ALSA stream failure: recover the engine, do NOT advance.
     SinkFailed { message: String },
-    /// The selected output device disappeared from MPV's device list. The
-    /// transport already reverted to `auto`; the service must persist
+    /// The sink recovered in place; the service clears its failure streak.
+    SinkRecovered,
+    /// The selected output node disappeared from the PipeWire registry. The
+    /// sink is already using the graph default; the service must persist
     /// follow-default instead of retrying the dead target.
     OutputFallback { target: String },
-    /// Loading/seek finished; emit once per load/seek.
+    /// The loading heuristic fired; emit once per load.
     LoadingCleared,
-    /// MPV entered (`true`) or exited (`false`) `paused-for-cache` buffering.
+    /// The ring entered (`true`) or exited (`false`) pre-/re-buffering hold.
     Buffering(bool),
     /// The decoder had to restart at `position` (non-seekable stream), so the
     /// core must re-anchor the playhead instead of trusting the seek target.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "consumed by PlaybackCore non-seekable seek tests")
-    )]
     PositionReset { position: f64 },
 }
 
@@ -118,7 +120,7 @@ pub(crate) struct EngineClock {
     pub underruns: u64,
     pub sample_rate: u32,
     pub loading: bool,
-    /// Hardware-clock epoch: changes on seek/load/boundary/stop, so consumers
+    /// Hardware-clock epoch: changes on seek/load/flush/rebuild, so consumers
     /// discard `played_frames` deltas that span a timeline reset.
     pub epoch: u64,
 }
@@ -133,7 +135,7 @@ struct ClockState {
     epoch: AtomicU64,
 }
 
-/// Handle to the engine thread. Dropping it shuts the engine and `mpv` down.
+/// Handle to the engine thread. Dropping it shuts the engine down.
 pub(crate) struct Engine {
     commands: Option<Sender<AudioCommand>>,
     clock: Arc<ClockState>,
@@ -142,29 +144,32 @@ pub(crate) struct Engine {
 }
 
 /// Callback the transport uses to report events to the playback service.
+///
+/// A callback (instead of a forwarding thread) sends `EngineEvent`s straight
+/// into the service channel: the sender is thread-safe and per-producer order
+/// is preserved.
 pub(crate) type EventSink = Arc<dyn Fn(EngineEvent) -> bool + Send + Sync>;
 
 impl Engine {
-    /// `Err` when `mpv` cannot be spawned or connected; never panics.
+    /// `Err` when there is no usable audio transport; never panics.
     pub(crate) fn new(events: EventSink) -> Result<Self, String> {
         // Reuse the transport created by the startup warm-up
         // (`entry::init_backend` calls `player::warm_native`). Waiting for an
-        // in-flight warm-up guarantees a single `mpv` child at startup.
-        let transport = match take_warm_transport() {
-            Some(Ok(transport)) => transport,
-            Some(Err(error)) => {
-                return Err(format!("cannot start the audio engine: {error}"));
+        // in-flight warm-up avoids racing it; if persisted settings changed
+        // the backend/device, drop the warm transport before opening a fresh
+        // one so only one transport is active afterwards.
+        let native = match take_warm_transport() {
+            Some(Ok(native)) if native.matches_current_settings() => native,
+            Some(Ok(stale)) => {
+                drop(stale);
+                Native::new().map_err(|error| format!("cannot start the audio engine: {error}"))?
             }
-            None => MpvTransport::new()
-                .map_err(|error| format!("cannot start the audio engine: {error}"))?,
+            // The warm-up ran before persisted settings were restored, or it
+            // failed then; retry with the current backend/device selection.
+            Some(Err(_)) | None => {
+                Native::new().map_err(|error| format!("cannot start the audio engine: {error}"))?
+            }
         };
-        Self::from_transport(transport, events)
-    }
-
-    pub(crate) fn from_transport(
-        transport: MpvTransport,
-        events: EventSink,
-    ) -> Result<Self, String> {
         let (command_tx, command_rx) = mpsc::channel::<AudioCommand>();
         let clock = Arc::new(ClockState::default());
         // SAFETY: `eventfd` has no Rust-side preconditions: it creates a new
@@ -176,7 +181,7 @@ impl Engine {
         let thread_clock = Arc::clone(&clock);
         let join = match thread::Builder::new()
             .name("musika-engine".to_string())
-            .spawn(move || engine_thread(transport, command_rx, events, thread_clock, thread_wake))
+            .spawn(move || engine_thread(native, command_rx, events, thread_clock, thread_wake))
         {
             Ok(join) => join,
             Err(error) => {
@@ -201,7 +206,8 @@ impl Engine {
         self.signal();
     }
 
-    /// Last pumped transport counters.
+    /// Last pumped transport counters. While paused these are frozen at the
+    /// last pump (nothing advances), so they are stable to sample.
     pub(crate) fn clock(&self) -> EngineClock {
         EngineClock {
             played_frames: self.clock.played_frames.load(Ordering::Relaxed),
@@ -213,7 +219,7 @@ impl Engine {
         }
     }
 
-    /// Stops the thread and terminates the child `mpv` cleanly.
+    /// Stops the thread and releases the audio stream (joins every thread).
     pub(crate) fn shutdown(self) {
         drop(self);
     }
@@ -223,15 +229,20 @@ impl Engine {
     }
 }
 
-/// Takes the startup warm-up transport, waiting while it is still starting.
-fn take_warm_transport() -> Option<Result<MpvTransport, String>> {
+/// Takes the startup warm-up transport, waiting while it is still connecting.
+///
+/// `None` means no warm-up was started (a direct `Native::new` is then the only
+/// transport). `Some(Err(..))` means the warm-up failed; the engine retries
+/// with the now-restored settings.
+fn take_warm_transport() -> Option<Result<Native, String>> {
     if let Some(result) = crate::player::take_warm_native() {
         return Some(result);
     }
     if !crate::player::warm_native_pending() {
         return None;
     }
-    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    // The warm-up thread is bounded by the sink's connect timeout.
+    let deadline = std::time::Instant::now() + Duration::from_secs(12);
     while std::time::Instant::now() < deadline {
         if let Some(result) = crate::player::take_warm_native() {
             return Some(result);
@@ -246,6 +257,8 @@ fn take_warm_transport() -> Option<Result<MpvTransport, String>> {
 
 impl Drop for Engine {
     fn drop(&mut self) {
+        // Closing the command channel makes the thread break out of its loop;
+        // the wakeup cuts the current `poll` short so shutdown is bounded.
         drop(self.commands.take());
         self.signal();
         if let Some(join) = self.join.take() {
@@ -256,39 +269,32 @@ impl Drop for Engine {
 }
 
 fn engine_thread(
-    mut transport: MpvTransport,
+    native: Native,
     commands: Receiver<AudioCommand>,
     events: EventSink,
     clock: Arc<ClockState>,
     wake_fd: libc::c_int,
 ) {
-    let mut emit = |event: EngineEvent| -> bool { events(event) };
-
-    // Drain any initial startup property events immediately (e.g., audio-device-list).
-    if !transport.pump(&mut emit) {
-        return;
-    }
-    store_clock(&clock, &transport);
-
+    let shared_fd = native.wake_fd();
+    let mut paused = true;
+    let mut sink_failed = false;
+    let mut was_buffering = false;
     loop {
-        let timeout = if transport.is_active() {
+        let timeout = if !paused || native.loading() {
             ACTIVE_WAIT
         } else {
             IDLE_WAIT
         };
-        wait(wake_fd, transport.ipc_fd(), timeout);
+        wait(wake_fd, shared_fd, timeout);
+        // Both descriptors are level-triggered eventfds; drain them so the next
+        // `poll` blocks instead of spinning.
         drain_fd(wake_fd);
+        native.drain_wake();
 
         let mut disconnected = false;
-        let mut alive = true;
         loop {
             match commands.try_recv() {
-                Ok(command) => {
-                    if !transport.apply_command(command, &mut emit) {
-                        alive = false;
-                        break;
-                    }
-                }
+                Ok(command) => apply_command(&native, command, &mut paused),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     disconnected = true;
@@ -296,38 +302,178 @@ fn engine_thread(
                 }
             }
         }
-        if disconnected || !alive {
+        if disconnected {
             break;
         }
 
-        if !transport.pump(&mut emit) {
+        if !pump(
+            &native,
+            events.as_ref(),
+            &paused,
+            &mut sink_failed,
+            &mut was_buffering,
+        ) {
             break;
         }
-        store_clock(&clock, &transport);
+
+        clock
+            .played_frames
+            .store(native.played_frames(), Ordering::Relaxed);
+        clock
+            .buffered_frames
+            .store(native.buffered_frames(), Ordering::Relaxed);
+        clock.underruns.store(native.underruns(), Ordering::Relaxed);
+        clock.sample_rate.store(native.rate(), Ordering::Relaxed);
+        clock.loading.store(native.loading(), Ordering::Relaxed);
+        clock.epoch.store(native.clock_epoch(), Ordering::Relaxed);
     }
 }
 
-fn store_clock(clock: &ClockState, transport: &MpvTransport) {
-    clock
-        .played_frames
-        .store(transport.played_frames(), Ordering::Relaxed);
-    clock
-        .buffered_frames
-        .store(transport.buffered_frames(), Ordering::Relaxed);
-    clock
-        .underruns
-        .store(transport.underruns(), Ordering::Relaxed);
-    clock
-        .sample_rate
-        .store(transport.sample_rate(), Ordering::Relaxed);
-    clock.loading.store(transport.loading(), Ordering::Relaxed);
-    clock
-        .epoch
-        .store(transport.clock_epoch(), Ordering::Relaxed);
+/// Applies one transport command. `paused` mirrors the transport so the wait
+/// cadence and the loading heuristic stay honest.
+fn apply_command(native: &Native, command: AudioCommand, paused: &mut bool) {
+    match command {
+        AudioCommand::Load {
+            url,
+            next_url,
+            paused: load_paused,
+            generation,
+        } => {
+            native.load_with_next_generation(&url, next_url, load_paused, generation);
+            *paused = load_paused;
+        }
+        AudioCommand::SetNextUrl(next_url) => native.set_next_url(next_url),
+        AudioCommand::Pause => {
+            native.set_paused(true);
+            *paused = true;
+        }
+        AudioCommand::Resume => {
+            native.set_paused(false);
+            *paused = false;
+        }
+        AudioCommand::Seek(seconds) => native.seek_to(seconds),
+        AudioCommand::SetVolume(volume) => {
+            // Volume/mute are ring atomics plus a loop-thread stream control,
+            // so they apply while paused too.
+            native.set_volume(volume);
+        }
+        AudioCommand::SetMuted(muted) => native.set_muted(muted),
+        AudioCommand::SetNormalization(mode) => native.set_normalization(mode),
+        AudioCommand::SetOutputTarget(target) => {
+            if let Err(error) = native.set_output_target(crate::player::pipewire_target(target)) {
+                crate::debug_log!("pipewire: cannot change output device: {error}");
+            }
+        }
+        AudioCommand::SetEq(profile) => native.set_eq(profile),
+        AudioCommand::SetExclusive(exclusive) => {
+            if let Err(error) = native.set_exclusive(exclusive) {
+                crate::debug_log!("pipewire: cannot change exclusive mode: {error}");
+            }
+        }
+        AudioCommand::SetBitPerfect(enabled) => native.set_bit_perfect(enabled),
+        AudioCommand::SetSampleRate(rate) => native.set_sample_rate(rate),
+        AudioCommand::Stop => {
+            native.stop();
+            *paused = true;
+        }
+    }
 }
 
-/// Blocks until a command eventfd, the MPV IPC socket, or the timeout fires.
-fn wait(command_fd: libc::c_int, ipc_fd: libc::c_int, timeout: Duration) {
+/// Drains the native transport into events. Returns `false` when the event
+/// receiver closed (the engine must end).
+fn pump(
+    native: &Native,
+    events: &(dyn Fn(EngineEvent) -> bool + Send + Sync),
+    paused: &bool,
+    sink_failed: &mut bool,
+    was_buffering: &mut bool,
+) -> bool {
+    let emit = |event: EngineEvent| -> bool { events(event) };
+
+    if let Some((duration, stream_size, position)) = native.take_boundary_event()
+        && !emit(EngineEvent::Boundary {
+            duration,
+            stream_size,
+            position,
+        })
+    {
+        return false;
+    }
+    if let Some((duration, stream_size, seekable)) = native.take_loaded()
+        && !emit(EngineEvent::Loaded {
+            duration,
+            stream_size,
+            seekable,
+        })
+    {
+        return false;
+    }
+    if let Some(position) = native.take_position_reset()
+        && !emit(EngineEvent::PositionReset { position })
+    {
+        return false;
+    }
+    if native.take_first_pcm() && !emit(EngineEvent::FirstPcm) {
+        return false;
+    }
+    if let Some(error) = native.take_failed()
+        && !emit(EngineEvent::Failed { error })
+    {
+        return false;
+    }
+    if !*paused && native.take_ended() && !emit(EngineEvent::Ended) {
+        return false;
+    }
+    if let Some(target) = native.take_output_fallback()
+        && !emit(EngineEvent::OutputFallback { target })
+    {
+        return false;
+    }
+    let mut reported_error = false;
+    if let Some(message) = native.take_sink_error() {
+        reported_error = true;
+        *sink_failed = true;
+        if !emit(EngineEvent::SinkFailed { message }) {
+            return false;
+        }
+    }
+    if let Some(status) = native.take_sink_transition() {
+        if status.state == SinkState::Error {
+            if !reported_error && !*sink_failed {
+                *sink_failed = true;
+                let message = status
+                    .error
+                    .unwrap_or_else(|| "Audio output stopped".to_string());
+                if !emit(EngineEvent::SinkFailed { message }) {
+                    return false;
+                }
+            }
+        } else if *sink_failed && !reported_error {
+            // A rebuilt or auto-reconnected stream is live again. The service
+            // replays the current row (`CoreCommand::Recover`).
+            *sink_failed = false;
+            if !emit(EngineEvent::SinkRecovered) {
+                return false;
+            }
+        }
+    }
+    let is_buffering = !*paused && native.buffering();
+    if is_buffering != *was_buffering {
+        *was_buffering = is_buffering;
+        if !emit(EngineEvent::Buffering(is_buffering)) {
+            return false;
+        }
+    }
+    // The loading heuristic lives in `Native`; the engine emits the transition
+    // once per load.
+    if native.loading_clear(!*paused) && !emit(EngineEvent::LoadingCleared) {
+        return false;
+    }
+    true
+}
+
+/// Blocks until a command fd, a shared wake fd or the timeout fires.
+fn wait(command_fd: libc::c_int, shared_fd: libc::c_int, timeout: Duration) {
     let mut fds = [
         libc::pollfd {
             fd: command_fd,
@@ -335,7 +481,7 @@ fn wait(command_fd: libc::c_int, ipc_fd: libc::c_int, timeout: Duration) {
             revents: 0,
         },
         libc::pollfd {
-            fd: ipc_fd,
+            fd: shared_fd,
             events: libc::POLLIN,
             revents: 0,
         },
@@ -353,8 +499,11 @@ fn signal_fd(fd: libc::c_int) {
         return;
     }
     let one = 1u64;
-    // SAFETY: `fd` is the eventfd owned by `Engine` and closed only in `Drop`.
-    // `one` is a live `u64` and the descriptor is non-blocking.
+    // SAFETY: `fd` is the eventfd owned by `Engine` and it is closed only when
+    // the engine is dropped, so it cannot be closed while a signal is in
+    // flight from the engine thread or its command senders. `one` is a live
+    // `u64` and the requested length matches it; the descriptor was created
+    // with `EFD_NONBLOCK`, so the write cannot block.
     unsafe {
         _ = libc::write(
             fd,
@@ -369,8 +518,10 @@ fn drain_fd(fd: libc::c_int) {
         return;
     }
     let mut value = 0u64;
-    // SAFETY: `fd` is the engine's owned non-blocking eventfd and `value` is a
-    // live 8-byte buffer.
+    // SAFETY: `fd` is the engine's owned eventfd (still open; only `Drop`
+    // closes it) and `value` is a live `u64` used as the 8-byte output buffer
+    // eventfd expects. The descriptor is non-blocking, and an empty counter is
+    // reported as an error that is intentionally ignored.
     unsafe {
         _ = libc::read(
             fd,
@@ -384,8 +535,9 @@ fn close_fd(fd: libc::c_int) {
     if fd < 0 {
         return;
     }
-    // SAFETY: `fd` is a valid open descriptor owned by `Engine` and closed
-    // exactly once here.
+    // SAFETY: `fd` is a valid open descriptor owned by the engine; the caller
+    // closes it exactly once (the `Engine::new` spawn-error path or
+    // `Engine::drop`, never both), and no other code uses it afterwards.
     unsafe {
         _ = libc::close(fd);
     }

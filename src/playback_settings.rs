@@ -232,7 +232,7 @@ pub struct PlaybackSettings {
     pub output_device: Option<String>,
     pub follow_default: bool,
     pub exclusive: bool,
-    /// `pipewire` (default) or `alsa` (selected via MPV `--ao`).
+    /// `pipewire` (default) or direct `alsa` output.
     pub output_backend: OutputBackend,
     /// ALSA PCM device (`default`, `hw:0,0`, ...); ignored by PipeWire.
     pub alsa_device: String,
@@ -250,7 +250,7 @@ pub struct PlaybackSettings {
     pub stream_cache: bool,
     pub stream_cache_mib: u64,
     /// Resample every track to `fixed_pipeline_hz` instead of following native
-    /// rates. Opt-in: forces MPV `--audio-samplerate`.
+    /// rates. Opt-in: forces the decoder's output rate.
     pub fixed_pipeline_rate: bool,
     pub fixed_pipeline_hz: u32,
     /// Submit now-playing/completed plays to the server.
@@ -399,13 +399,10 @@ impl PlaybackSettings {
         self.color_saturation = self.color_saturation.clamp(-1.0, 1.0);
         self.stream_cache_mib = Self::clamp_cache_mib(self.stream_cache_mib);
         self.download_concurrency = clamp_download_concurrency(self.download_concurrency);
-        self.download_path = self
-            .download_path
-            .take()
-            .and_then(|path| {
-                let trimmed = path.trim();
-                (!trimmed.is_empty()).then(|| trimmed.to_string())
-            });
+        self.download_path = self.download_path.take().and_then(|path| {
+            let trimmed = path.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        });
         self
     }
 }

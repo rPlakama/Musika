@@ -1048,8 +1048,8 @@ fn query_json(snapshot: &Snapshot, command: &IpcCommand) -> String {
         }
         IpcCommand::OutputList => {
             // The text-socket dispatcher invokes this from a synchronous
-            // callback. Run output discovery on the blocking pool in case the
-            // cold fallback invokes `mpv --audio-device=help` (D-18).
+            // callback. Run PipeWire output discovery on the blocking pool so
+            // a slow or connecting audio server never stalls the dispatcher.
             let discover = crate::player::list_output_devices;
             let result = match tokio::runtime::Handle::try_current() {
                 Ok(handle)
@@ -1072,7 +1072,9 @@ fn query_json(snapshot: &Snapshot, command: &IpcCommand) -> String {
         }
         IpcCommand::EqList => serde_json::json!({
             "active": snapshot.eq_profile,
-            "mpv_af": snapshot.eq_mpv_af,
+            "preamp_db": snapshot.eq_preamp_db,
+            "filters": snapshot.eq_filters,
+            "graphic_bands": snapshot.eq_graphic_bands,
             "profiles": crate::eq::list_profiles(),
         })
         .to_string(),
@@ -1890,10 +1892,12 @@ mod tests {
     }
 
     #[test]
-    fn query_json_exposes_active_eq_and_translated_mpv_af() {
+    fn query_json_exposes_active_eq_and_inhouse_dsp_summary() {
         let snapshot = Snapshot {
             eq_profile: Some("HD 650".to_string()),
-            eq_mpv_af: "lavfi=[volume=-4.000dB]".to_string(),
+            eq_preamp_db: -4.5,
+            eq_filters: 3,
+            eq_graphic_bands: 127,
             ..Default::default()
         };
 
@@ -1906,10 +1910,9 @@ mod tests {
         let eq_list: serde_json::Value =
             serde_json::from_str(&query_json(&snapshot, &IpcCommand::EqList)).unwrap();
         assert_eq!(eq_list["active"], serde_json::json!("HD 650"));
-        assert_eq!(
-            eq_list["mpv_af"],
-            serde_json::json!("lavfi=[volume=-4.000dB]")
-        );
+        assert_eq!(eq_list["preamp_db"], serde_json::json!(-4.5));
+        assert_eq!(eq_list["filters"], serde_json::json!(3));
+        assert_eq!(eq_list["graphic_bands"], serde_json::json!(127));
         assert!(eq_list["profiles"].is_array());
     }
 

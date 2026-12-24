@@ -208,9 +208,9 @@ pub enum IpcCommand {
     EqNext,
     /// Disable the active EQ profile.
     EqOff,
-    /// Load, translate (APO → MPV), and apply a named EQ profile.
+    /// Load and apply a named Equalizer APO profile.
     EqSet(String),
-    /// Read-only: list available APO profiles plus the active profile & translated MPV `af`.
+    /// Read-only: list available APO profiles plus the active profile and DSP summary.
     EqList,
 }
 
@@ -697,7 +697,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     CommandSpec {
         name: "eq",
         usage: "eq <next|off|list|profile-name>",
-        description: "Cycle, disable, list, or apply an Equalizer APO profile (translated to MPV)",
+        description: "Cycle, disable, list, or apply an Equalizer APO profile",
         form: CommandForm::Advanced(ArgHints::Values(&["next", "off", "list"])),
     },
     CommandSpec {
@@ -761,7 +761,9 @@ pub const COMMANDS: &[CommandSpec] = &[
         name: "download",
         usage: "download [rm] [artist|album|track] <names...> | download path [\"/new/path\"]",
         description: "Download tracks/albums/artists or configure the download path",
-        form: CommandForm::Advanced(ArgHints::Label("[rm] <artist> [album] [track] | path [dir]")),
+        form: CommandForm::Advanced(ArgHints::Label(
+            "[rm] <artist> [album] [track] | path [dir]",
+        )),
     },
     CommandSpec {
         name: "refresh",
@@ -1703,7 +1705,10 @@ fn parse_download(rest: &str) -> Result<IpcCommand, CommandError> {
             )),
         };
     }
-    if tokens.first().is_some_and(|token| token == "*" || token == "all") {
+    if tokens
+        .first()
+        .is_some_and(|token| token == "*" || token == "all")
+    {
         if tokens.len() > 1 {
             return Err(CommandError(
                 "usage: download [rm] [*|all|current|artist|album|track] <names...>".to_string(),

@@ -5,6 +5,16 @@ open work; this file is the release history.
 
 ## Unreleased
 
+- **In-house playback engine:** replaced the external headless `mpv` subprocess
+  and its JSON IPC transport with the in-process Rust engine
+  (`src/player/pipewire/**`: FFmpeg decode/preload workers, lock-free F32 PCM
+  ring, gapless boundary markers, ReplayGain and Equalizer APO biquad DSP,
+  PipeWire and optional direct ALSA sinks). Queue policy, retry/offline
+  recovery and output fallback stay in the existing service; the engine is
+  driven by a command/wake `eventfd` poll thread. `:eq list` now reports the
+  in-house DSP summary (`preamp_db`, `filters`, `graphic_bands`) instead of
+  the translated MPV `af`, and the Nix package/CI/packaging no longer require
+  an `mpv` runtime.
 - **Section header Alt board:** the board's quadrants are now `North` Select
   Section, `South` Add to Queue (the whole section), `West` Download (the whole
   section) and `East` Expand/Collapse (the focused section). Add to Queue

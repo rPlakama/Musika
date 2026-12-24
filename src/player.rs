@@ -14,12 +14,12 @@
 // You should have received a copy of the GNU General Public License
 // along with this program; if not, see <https://www.gnu.org/licenses/>.
 
-//! Playback model and MPV transport building blocks.
+//! Playback model and in-house audio engine building blocks.
 //!
 //! [`Track`], [`Repeat`], [`State`] and [`OutputDevice`] are the queue and
 //! transport vocabulary shared by the core, the engine and the IPC protocol.
 //! [`core`] owns the pure queue policy, [`engine`] owns the event-driven audio
-//! thread, and [`mpv`] owns the persistent headless `mpv` child process.
+//! thread, and [`pipewire`] owns the in-process decoder/ring/sink transport.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
@@ -27,27 +27,48 @@ use std::sync::{LazyLock, Mutex};
 pub(crate) mod core;
 pub(crate) mod engine;
 pub(crate) mod error;
-pub(crate) mod mpv;
+pub(crate) mod pipewire;
 
 pub(crate) use error::{ErrorStage, PlaybackError};
 
 /// One audio output device that the transport may target.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct OutputDevice {
-    /// Device identifier accepted by MPV (`pipewire/<node>`, `alsa/<dev>`, ...).
+    /// PipeWire `node.name` accepted as the stream target.
     pub id: String,
     /// Human-readable description for the picker/toast.
     pub label: String,
 }
 
-/// Enumerates available audio output devices through the MPV transport.
+/// Enumerates available PipeWire audio outputs.
 pub(crate) fn list_output_devices() -> Result<Vec<OutputDevice>, String> {
-    mpv::list_output_devices()
+    pipewire::list_output_devices()
+}
+
+/// Matches a persisted/selected PipeWire target against an enumerated node,
+/// tolerating the `pipewire/` prefix written by earlier MPV-era settings.
+pub(crate) fn device_id_matches(selected: &str, candidate: &str) -> bool {
+    if selected == candidate {
+        return true;
+    }
+    let selected = selected.strip_prefix("pipewire/").unwrap_or(selected);
+    let candidate = candidate.strip_prefix("pipewire/").unwrap_or(candidate);
+    selected == candidate
+}
+
+/// Normalizes a persisted PipeWire target to the bare `node.name` that the
+/// in-house sink accepts as `target.object`.
+pub(crate) fn pipewire_target(target: Option<String>) -> Option<String> {
+    target.and_then(|value| {
+        let value = value.trim();
+        let value = value.strip_prefix("pipewire/").unwrap_or(value);
+        (!value.is_empty() && !value.eq_ignore_ascii_case("auto")).then(|| value.to_string())
+    })
 }
 
 /// The transport is created once at startup, off the daemon's async runtime;
-/// the playback engine takes it from here instead of spawning a second `mpv`.
-static WARM_NATIVE: LazyLock<Mutex<Option<Result<mpv::MpvTransport, String>>>> =
+/// the playback engine takes it from here instead of opening a second stream.
+static WARM_NATIVE: LazyLock<Mutex<Option<Result<pipewire::Native, String>>>> =
     LazyLock::new(|| Mutex::new(None));
 static WARM_STARTED: AtomicBool = AtomicBool::new(false);
 /// Set once the warm-up thread stored its result in `WARM_NATIVE`.
@@ -58,7 +79,7 @@ pub(crate) fn warm_native() {
         return;
     }
     std::thread::spawn(|| {
-        let transport = mpv::MpvTransport::new();
+        let transport = pipewire::Native::new();
         *WARM_NATIVE
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(transport);
@@ -69,13 +90,13 @@ pub(crate) fn warm_native() {
 /// True while the startup warm-up thread is still starting the transport.
 ///
 /// The event-driven engine consumes the warm transport instead of spawning a
-/// second `mpv` child; this predicate lets it wait for an in-flight warm-up
-/// rather than racing it.
+/// second sink; this predicate lets it wait for an in-flight warm-up rather
+/// than racing it.
 pub(crate) fn warm_native_pending() -> bool {
     WARM_STARTED.load(Ordering::SeqCst) && !WARM_DONE.load(Ordering::SeqCst)
 }
 
-pub(crate) fn take_warm_native() -> Option<Result<mpv::MpvTransport, String>> {
+pub(crate) fn take_warm_native() -> Option<Result<pipewire::Native, String>> {
     WARM_NATIVE
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -121,11 +142,11 @@ pub struct PlaybackMetrics {
     pub retries: u64,
     /// Automatic resumes after a successful server health probe.
     pub reconnects: u64,
-    /// Engine rebuilds after an MPV/output failure.
+    /// Engine rebuilds after an output failure.
     pub sink_rebuilds: u64,
-    /// Estimated buffered audio frames reported by MPV's demuxer cache.
+    /// Estimated buffered audio frames reported by the engine.
     pub buffered_frames: u64,
-    /// Mid-playback rebuffering stalls (`paused-for-cache`).
+    /// Mid-playback rebuffering stalls.
     pub underruns: u64,
 }
 
@@ -194,10 +215,6 @@ impl Normalization {
         }
     }
 
-    #[cfg_attr(
-        not(feature = "gpuui"),
-        expect(dead_code, reason = "consumed by the GPUI front end")
-    )]
     pub fn enabled(self) -> bool {
         self != Self::Off
     }

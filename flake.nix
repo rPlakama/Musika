@@ -34,11 +34,11 @@
       ];
       fontDataDirs = pkgs.lib.makeSearchPath "share" fonts;
 
-      # Audio-only FFmpeg for the Navidrome client. Musika only decodes music
-      # bytes served by /rest/stream (or a downloaded file), so encoders,
-      # muxers, video/subtitle codecs, devices, playback programs and every
-      # external codec library are unreachable. Keep the component allow-list
-      # below in sync with docs/MPV.md.
+      # Audio-only FFmpeg linked into the in-house playback engine. Musika only
+      # decodes music bytes served by /rest/stream (or a downloaded file), so
+      # encoders, muxers, video/subtitle codecs, devices, playback programs and
+      # every external codec library are unreachable. Keep the component
+      # allow-list below in sync with docs/Playback.md.
       ffmpegAudio =
         (pkgs.ffmpeg-headless.override {
           withGnutls = false;
@@ -187,17 +187,15 @@
               # Audio decoders only; all PCM variants stay for WAV/AIFF/CAF.
               "--enable-decoder=aac,aac_fixed,aac_latm,ac3,ac3_fixed,alac,ape,dca,dsd_lsbf,dsd_lsbf_planar,dsd_msbf,dsd_msbf_planar,eac3,flac,mlp,mp1,mp1float,mp2,mp2float,mp3,mp3float,mpc7,mpc8,opus,pcm_alaw,pcm_bluray,pcm_dvd,pcm_f16le,pcm_f24le,pcm_f32be,pcm_f32le,pcm_f64be,pcm_f64le,pcm_lxf,pcm_mulaw,pcm_s16be,pcm_s16be_planar,pcm_s16le,pcm_s16le_planar,pcm_s24be,pcm_s24daud,pcm_s24le,pcm_s24le_planar,pcm_s32be,pcm_s32le,pcm_s32le_planar,pcm_s64be,pcm_s64le,pcm_s8,pcm_s8_planar,pcm_sga,pcm_u16be,pcm_u16le,pcm_u24be,pcm_u24le,pcm_u32be,pcm_u32le,pcm_u8,pcm_vidc,speex,truehd,tta,vorbis,wavpack,wmalossless,wmapro,wmav1,wmav2,wmavoice"
               "--enable-parser=aac,aac_latm,ac3,dca,flac,mpegaudio,opus,vorbis"
-              # ReplayGain (volume), Equalizer APO (the rest) and conversion.
-              "--enable-filter=volume,equalizer,lowshelf,highshelf,lowpass,highpass,bandpass,bandreject,firequalizer,aresample,aformat,anull,atrim,abuffer,abuffersink"
               "--enable-bsf=aac_adtstoasc,extract_extradata,null"
             ];
           });
 
-      # PipeWire client library for MPV's `--ao=pipewire`. The system PipeWire
-      # daemon is the server; Musika only needs libpipewire plus the SPA
-      # conversion plugins, so the server-side integrations (GStreamer,
-      # libcamera, BlueZ, PulseAudio, JACK, V4L2, Avahi, RAOP, ROC, WebRTC,
-      # systemd/logind/udev, ALSA/FFmpeg SPA modules) are not built.
+      # PipeWire client library linked into the in-house playback engine. The
+      # system PipeWire daemon is the server; Musika only needs libpipewire plus
+      # the SPA conversion plugins, so the server-side integrations
+      # (GStreamer, libcamera, BlueZ, PulseAudio, JACK, V4L2, Avahi, RAOP, ROC,
+      # WebRTC, systemd/logind/udev, ALSA/FFmpeg SPA modules) are not built.
       pipewireAudio =
         (pkgs.pipewire.override {
           enableSystemd = false;
@@ -284,66 +282,6 @@
             ];
           });
 
-      # Audio-only MPV: keeps the PipeWire + ALSA outputs, lavfi EQ,
-      # ReplayGain and gapless playback. Video/GUI/scripting/disc/archive
-      # paths are off, and the shipped scripts/font (umpv, identify, subfont)
-      # are not installed: they only pulled Python and FreeFont into the
-      # runtime closure.
-      mpvAudio =
-        (pkgs.mpv-unwrapped.override {
-          ffmpeg = ffmpegAudio;
-          pipewire = pipewireAudio;
-          pipewireSupport = true;
-          alsaSupport = true;
-          pulseSupport = false;
-          jackaudioSupport = false;
-          openalSupport = false;
-          waylandSupport = false;
-          x11Support = false;
-          drmSupport = false;
-          vulkanSupport = false;
-          vaapiSupport = false;
-          vdpauSupport = false;
-          sdl2Support = false;
-          sixelSupport = false;
-          cacaSupport = false;
-          cmsSupport = false;
-          archiveSupport = false;
-          bluraySupport = false;
-          cddaSupport = false;
-          dvbinSupport = false;
-          dvdnavSupport = false;
-          javascriptSupport = false;
-          rubberbandSupport = false;
-          vapoursynthSupport = false;
-          zimgSupport = false;
-        }).overrideAttrs
-          (old: {
-            outputs = [
-              "out"
-              "dev"
-            ];
-            mesonFlags = (old.mesonFlags or [ ]) ++ [
-              "-Dlua=disabled"
-              "-Dlibmpv=false"
-              "-Dcplayer=true"
-              "-Duchardet=disabled"
-              "-Dzlib=disabled"
-              "-Diconv=disabled"
-              "-Djpeg=disabled"
-              "-Dlcms2=disabled"
-              "-Dx11-clipboard=disabled"
-              "-Dlibavdevice=disabled"
-              "-Dcplugins=enabled"
-              "-Dmanpage-build=disabled"
-              "-Dbuild-date=false"
-            ];
-            postInstall = ''
-              mkdir -p $out/share/mpv
-            '';
-          });
-
-
       musika = pkgs.rustPlatform.buildRustPackage {
         pname = "musika";
         version = (pkgs.lib.importTOML ./Cargo.toml).package.version;
@@ -408,11 +346,20 @@
           pkgs.makeWrapper
           pkgs.librsvg # rsvg-convert for the hicolor PNG sizes
           pkgs.desktop-file-utils # desktop-file-validate
+          # pipewire-sys/ffmpeg-sys-next generate bindings with bindgen.
+          pkgs.llvmPackages.clang
+          pkgs.llvmPackages.libclang
         ];
+
+        LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
 
         buildInputs = [
           pkgs.openssl
           pkgs.sqlite
+          # In-house playback engine: linked PipeWire/ALSA/FFmpeg libraries.
+          pipewireAudio
+          ffmpegAudio
+          pkgs.alsa-lib
           pkgs.libglvnd
           # GPUI display/font/Vulkan dependencies.
           pkgs.wayland
@@ -435,19 +382,16 @@
           sh scripts/check-icons.sh
         '';
 
-        # Wrap by hand: add the app font, the audio-only mpv runtime binary,
-        # the certificate bundle and (for the GPUI child only) the
-        # Wayland/Vulkan runtime libraries.
+        # Wrap by hand: add the app font, the certificate bundle and (for the
+        # GPUI child only) the Wayland/Vulkan runtime libraries.
         #
-        # The headless `musika` core spawns `mpvAudio` over Unix-socket JSON
-        # IPC and never loads a GUI library itself; it only spawns the wrapped
-        # `musika-ui` sibling. Keeping the GPU/Wayland path on that UI wrapper
-        # alone avoids leaking a display stack into headless daemons.
+        # The headless `musika` core links its PipeWire/ALSA/FFmpeg libraries
+        # directly and never loads a GUI library itself; it only spawns the
+        # wrapped `musika-ui` sibling. Keeping the GPU/Wayland path on that UI
+        # wrapper alone avoids leaking a display stack into headless daemons.
         postInstall = ''
           wrapProgram $out/bin/musika \
-            --prefix PATH : ${pkgs.lib.makeBinPath [ mpvAudio ]} \
             --prefix XDG_DATA_DIRS : ${fontDataDirs} \
-            --set-default MUSIKA_MPV_BIN ${mpvAudio}/bin/mpv \
             --set-default SSL_CERT_FILE ${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt \
             --set-default MUSIKA_ASSET_DIR $out/share/musika
 
@@ -503,7 +447,6 @@
       packages.${system} = {
         default = musika;
         musika = musika;
-        mpvAudio = mpvAudio;
       };
 
       apps.${system}.default = {
@@ -531,9 +474,13 @@
             sqls
             rustfmt
             libglvnd
-            mpvAudio
-            # Fixture encoder for scripts/check-mpv-lean.sh: the shipped
-            # ffmpegAudio has no encoders/programs, the dev shell does.
+            # In-house playback engine bindings and linked runtime libraries.
+            llvmPackages.clang
+            llvmPackages.libclang
+            pipewire
+            alsa-lib
+            # Fixture encoder for playback tests: the shipped ffmpegAudio has
+            # no encoders/programs, the dev shell does.
             ffmpeg-headless
             openssl
             sqlx-cli
@@ -566,13 +513,17 @@
             fontconfig
             freetype
             libglvnd
+            pipewire
+            alsa-lib
+            ffmpeg-headless
             vulkan-loader
           ]
         );
 
+        LIBCLANG_PATH = "${pkgs.llvmPackages.libclang.lib}/lib";
+
         shellHook = ''
           export XDG_DATA_DIRS="${fontDataDirs}''${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}"
-          export MUSIKA_MPV_BIN="${mpvAudio}/bin/mpv"
           export RUSTC_WRAPPER="${kachePkg}/bin/kache"
         '';
       };

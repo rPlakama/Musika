@@ -14,7 +14,7 @@ Musika is a Keyboard driven Navidrome/Subsonic Client made with AI assistance. W
 
 3 - Search -- `/` searches the surface in front of you (literal, smartcase, viewport-scoped) with in-place match blocks and `[i/N]` counts; Enter jumps, Esc abandons. The global overlay uses a hybrid search (ARC-SEARCH): the in-process Nucleo fuzzy index answers first, and SQLite FTS5 fills any column that comes back short. `MUSIKA_SEARCH_ENGINE=nucleo` or `fts` pins one engine. The fuzzy catalog is held to a memory budget (`MUSIKA_SEARCH_INDEX_BUDGET_MIB`, 64 MiB by default); a library past it is searched by FTS instead, and `0` restores the old unlimited catalog.
 
-4 - Playback -- a lightweight, crash-isolated MPV audio engine drives playback through a single persistent headless `mpv` subprocess over a private Unix-domain JSON IPC socket (`--no-video --no-config --gapless-audio=yes`): queue order, persistent shuffle, history-aware previous, repeat, sleep timer, seek/volume, MPRIS, automatic crash/stream-error recovery, native gapless playback, ReplayGain loudness normalization, Equalizer APO-style EQ profiles compiled to MPV `lavfi` filters, and synced lyrics (OpenSubsonic) that ride the shared scroll body. Playback runs in the headless core as an event-driven thread (`poll(2)` on the command eventfd + MPV IPC socket), so the window only paints the state the core publishes. A transient stream failure reopens the same row at the same position with bounded backoff; only a genuinely unreachable server stops playback with **“Unable to play track, server unavailable”**, and the next successful health probe resumes it once. 404, auth and decoder failures stay online and keep their own error. Output devices are selectable (`output`), follow the default (`auto`), and support both PipeWire (`output backend pipewire`) and direct ALSA (`output backend alsa` / `output alsa hw:0,0`) with optional `audio-exclusive` and DSP bypass (`output bitperfect on`). Streams can be bitrate/format-capped with a background playback cache; completed plays scrobble to the server, with offline retries. The Nix package ships a lean audio-only runtime (curated audio-only FFmpeg, a client-only PipeWire and a trimmed MPV; see [docs/MPV.md](docs/MPV.md)).
+4 - Playback -- an in-house, in-process Rust audio engine drives playback inside the headless `musika` core: queue order, persistent shuffle, history-aware previous, repeat, sleep timer, seek/volume, MPRIS, automatic stream-error recovery, native gapless playback, ReplayGain loudness normalization, Equalizer APO-style EQ profiles compiled into an in-engine biquad chain, and synced lyrics (OpenSubsonic) that ride the shared scroll body. Playback runs as an event-driven thread (`poll(2)` on the command eventfd and the transport wake eventfd), so the window only paints the state the core publishes. A transient stream failure reopens the same row at the same position with bounded backoff; only a genuinely unreachable server stops playback with **“Unable to play track, server unavailable”**, and the next successful health probe resumes it once. 404, auth and decoder failures stay online and keep their own error. Output devices are selectable (`output`), follow the default (`auto`), and support both PipeWire (`output backend pipewire`) and direct ALSA (`output backend alsa` / `output alsa hw:0,0`) with optional `audio-exclusive` and DSP bypass (`output bitperfect on`). Streams can be bitrate/format-capped with a background playback cache; completed plays scrobble to the server, with offline retries. The Nix package links a curated audio-only FFmpeg, a client-only PipeWire and ALSA (see [docs/Playback.md](docs/Playback.md)).
 
 5 - Covers, lyrics and palettes are each cached in their own DB and purged on sync — nothing derived is fetched twice. Album art, artist portraits and playlist artwork are cached locally; artist portraits and playlist-specific covers are warmed by a detached background pass after sync. Playlist pages use a fixed collage of album originals (the provider mosaic is only a fallback), so artwork is sharp and does not flicker as the cache warms.
 
@@ -25,7 +25,7 @@ Musika is a Keyboard driven Navidrome/Subsonic Client made with AI assistance. W
 Musika is a headless core plus a disposable GPU window:
 
 ```
-musika        core daemon: databases, native audio, library/network/sync,
+musika        core daemon: databases, in-house audio engine, library/network/sync,
               MPRIS, tray and the external IPC socket
   └─ musika-ui   GPUI child: renders state and sends IPC requests
 ```
@@ -68,8 +68,8 @@ inputs.musika.packages.${pkgs.system}.default
   examples, aliases and the Unix socket usage.
 - [Navidrome 0.65 tasks](docs/Navidrome-0.65-Tasks.md) — API-key sign-in,
   full login sync and the download-format setting/upgrade work.
-- [MPV runtime](docs/MPV.md) — the MPV/FFmpeg/PipeWire implementation map and
-  the Navidrome-only lean-out matrix/size report.
+- [Playback](docs/Playback.md) — the in-house decoder/ring/sink engine,
+  output backends, DSP/EQ, recovery and verification commands.
 
 # Building
 
@@ -78,7 +78,9 @@ nix run .       # build + launch
 nix develop     # dev shell (Rust + GPUI toolchain)
 ```
 
-The core runs a stripped audio-only `mpv` runtime dependency (`mpvAudio` in `flake.nix`) over Unix JSON IPC; no PipeWire, ALSA, or FFmpeg Rust FFI bindings are linked into `musika`.
+The core links the stripped audio-only FFmpeg (`ffmpegAudio`) and client-only
+PipeWire (`pipewireAudio`) libraries plus ALSA through Rust bindings in
+`Cargo.toml`; no external player process is spawned.
 
 To benchmark startup, build a release binary and trace the phases:
 

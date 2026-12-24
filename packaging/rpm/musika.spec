@@ -8,9 +8,10 @@ License:        GPL-2.0-or-later
 URL:            https://github.com/rPlakama/musika
 ExclusiveArch:  x86_64
 
-Requires:       mpv
 Requires:       vulkan-loader
-Recommends:     pipewire
+Requires:       pipewire-libs
+Requires:       alsa-lib
+Requires:       ffmpeg-free-libs
 
 %description
 Musika is a keyboard-driven Subsonic/Navidrome client built in Rust with a

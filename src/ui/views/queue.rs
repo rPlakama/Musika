@@ -86,49 +86,48 @@ impl AppRoot {
                                     .child(position),
                             ),
                     )
-                    .child(
-                        if count == 0 {
-                            div()
-                                .flex_1()
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .justify_center()
-                                .gap_1()
-                                .px_5()
-                                .child(
-                                    div()
-                                        .text_size(px(fonts.body_medium))
-                                        .font_weight(gpui::FontWeight::MEDIUM)
-                                        .text_color(rgb(palette::on_surface()))
-                                        .child("Queue is empty"),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(fonts.label_medium))
-                                        .text_color(rgb(palette::on_surface_variant()))
-                                        .child("Press Enter on any track to play"),
-                                )
-                                .into_any_element()
-                        } else {
-                            div()
-                                .relative()
-                                .flex_1()
-                                .w_full()
-                                .min_h_0()
-                                .px_2()
-                                .on_scroll_wheel(cx.listener(|this, _, _, _| {
-                                    this.queue_scroll_modal.on_wheel();
-                                    // A wheel gesture cancels the animated follow, including a
-                                    // fold follow still waiting for its post-prepaint frame.
-                                    this.pending_fold_follow = None;
-                                }))
-                                .child({
-                                    let line_query: gpui::SharedString =
-                                        self.line_search.query().to_string().into();
-                                    list(
-                                        scroll,
-                                        cx.processor(move |this, display_index: usize, _window, cx| {
+                    .child(if count == 0 {
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .gap_1()
+                            .px_5()
+                            .child(
+                                div()
+                                    .text_size(px(fonts.body_medium))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(rgb(palette::on_surface()))
+                                    .child("Queue is empty"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(fonts.label_medium))
+                                    .text_color(rgb(palette::on_surface_variant()))
+                                    .child("Press Enter on any track to play"),
+                            )
+                            .into_any_element()
+                    } else {
+                        div()
+                            .relative()
+                            .flex_1()
+                            .w_full()
+                            .min_h_0()
+                            .px_2()
+                            .on_scroll_wheel(cx.listener(|this, _, _, _| {
+                                this.queue_scroll_modal.on_wheel();
+                                // A wheel gesture cancels the animated follow, including a
+                                // fold follow still waiting for its post-prepaint frame.
+                                this.pending_fold_follow = None;
+                            }))
+                            .child({
+                                let line_query: gpui::SharedString =
+                                    self.line_search.query().to_string().into();
+                                list(
+                                    scroll,
+                                    cx.processor(move |this, display_index: usize, _window, cx| {
                                         let queue = this.player.queue();
                                         let row_h = this.queue_scroll_modal.row_h;
                                         let row_geometry = row_box(SectionSurface::Queue, row_h);
@@ -195,18 +194,11 @@ impl AppRoot {
                                                             cx.notify();
                                                         },
                                                     ))
-                                                    .on_click(cx.listener(
-                                                        move |this, _, _, cx| {
-                                                            this.select_queue_display(
-                                                                display_index,
-                                                            );
-                                                            this.toggle_queue_fold(
-                                                                section_idx,
-                                                                false,
-                                                            );
-                                                            cx.notify();
-                                                        },
-                                                    ))
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.select_queue_display(display_index);
+                                                        this.toggle_queue_fold(section_idx, false);
+                                                        cx.notify();
+                                                    }))
                                                     .into_any_element();
                                             }
                                             DisplaySlot::Item(index) => index,
@@ -366,11 +358,10 @@ impl AppRoot {
                                 .pb(px(8.0))
                                 .h_full()
                                 .w_full()
-                                })
-                                .children(ellipsis)
-                                .into_any_element()
-                        },
-                    )
+                            })
+                            .children(ellipsis)
+                            .into_any_element()
+                    })
                     .child(
                         div()
                             .px_5()

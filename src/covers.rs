@@ -276,10 +276,8 @@ async fn refresh_inner(
     let client = Arc::clone(client);
     let known_fetch = Arc::clone(&known);
     let forced_fetch = Arc::clone(&forced);
-    let mut fanout = crate::fanout::BoundedFanout::new(
-        &ids,
-        crate::consts::FETCH_CONCURRENCY,
-        move |id| {
+    let mut fanout =
+        crate::fanout::BoundedFanout::new(&ids, crate::consts::FETCH_CONCURRENCY, move |id| {
             let client = Arc::clone(&client);
             let known = Arc::clone(&known_fetch);
             let forced = Arc::clone(&forced_fetch);
@@ -300,8 +298,7 @@ async fn refresh_inner(
                     .get_cover_art(&id, None, etag.as_deref(), last_modified.as_deref())
                     .await
             }
-        },
-    );
+        });
     while let Some((id, result)) = fanout.next().await {
         apply_fetched(
             pool,

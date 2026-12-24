@@ -886,13 +886,8 @@ fn move_file_atomic(src: &Path, dst: &Path) -> Result<()> {
             if err.kind() == std::io::ErrorKind::CrossesDevices
                 || err.raw_os_error() == Some(libc::EXDEV) => {}
         Err(err) => {
-            return Err(err).with_context(|| {
-                format!(
-                    "failed to move {} to {}",
-                    src.display(),
-                    dst.display()
-                )
-            });
+            return Err(err)
+                .with_context(|| format!("failed to move {} to {}", src.display(), dst.display()));
         }
     }
     let parent = dst
@@ -905,26 +900,16 @@ fn move_file_atomic(src: &Path, dst: &Path) -> Result<()> {
     ));
     if let Err(err) = std::fs::copy(src, &tmp) {
         _ = std::fs::remove_file(&tmp);
-        return Err(err).with_context(|| {
-            format!(
-                "failed to copy {} to {}",
-                src.display(),
-                dst.display()
-            )
-        });
+        return Err(err)
+            .with_context(|| format!("failed to copy {} to {}", src.display(), dst.display()));
     }
     if let Ok(file) = std::fs::File::open(&tmp) {
         _ = file.sync_all();
     }
     if let Err(err) = std::fs::rename(&tmp, dst) {
         _ = std::fs::remove_file(&tmp);
-        return Err(err).with_context(|| {
-            format!(
-                "failed to finalize {} at {}",
-                src.display(),
-                dst.display()
-            )
-        });
+        return Err(err)
+            .with_context(|| format!("failed to finalize {} at {}", src.display(), dst.display()));
     }
     std::fs::remove_file(src).with_context(|| {
         format!(
@@ -944,18 +929,15 @@ pub async fn relocate_downloads(
     old_dir: &Path,
     new_dir: &Path,
 ) -> Result<usize> {
-    let old_canonical =
-        std::fs::canonicalize(old_dir).unwrap_or_else(|_| old_dir.to_path_buf());
+    let old_canonical = std::fs::canonicalize(old_dir).unwrap_or_else(|_| old_dir.to_path_buf());
     if old_canonical == new_dir || !old_canonical.is_dir() {
         return Ok(0);
     }
-    let files: Vec<String> = sqlx::query_scalar(
-        "SELECT file FROM media WHERE kind IN (?1, ?2)",
-    )
-    .bind(KIND_PERMANENT)
-    .bind(KIND_RULE)
-    .fetch_all(pool)
-    .await?;
+    let files: Vec<String> = sqlx::query_scalar("SELECT file FROM media WHERE kind IN (?1, ?2)")
+        .bind(KIND_PERMANENT)
+        .bind(KIND_RULE)
+        .fetch_all(pool)
+        .await?;
     if files.is_empty() {
         return Ok(0);
     }
@@ -1240,9 +1222,18 @@ mod tests {
         .await
         .unwrap();
         // Record a playback-tier row (must not be moved even if a same-named file exists).
-        record(&pool, "s3", KIND_PLAYBACK, "play.mp3", 4, "original", "fp3", None)
-            .await
-            .unwrap();
+        record(
+            &pool,
+            "s3",
+            KIND_PLAYBACK,
+            "play.mp3",
+            4,
+            "original",
+            "fp3",
+            None,
+        )
+        .await
+        .unwrap();
         let keep = old_dir.join("unrelated.txt");
         std::fs::write(&keep, b"stay").unwrap();
 
@@ -1256,9 +1247,18 @@ mod tests {
         let name2 = b2.file_name().unwrap();
         assert!(!b1.exists());
         assert!(!b2.exists());
-        assert_eq!(std::fs::read(new_canon.join(name1)).unwrap(), b"flac-bytes-1");
-        assert_eq!(std::fs::read(new_canon.join(name2)).unwrap(), b"opus-bytes-2");
-        assert!(keep.is_file(), "unrelated files in old_dir must stay untouched");
+        assert_eq!(
+            std::fs::read(new_canon.join(name1)).unwrap(),
+            b"flac-bytes-1"
+        );
+        assert_eq!(
+            std::fs::read(new_canon.join(name2)).unwrap(),
+            b"opus-bytes-2"
+        );
+        assert!(
+            keep.is_file(),
+            "unrelated files in old_dir must stay untouched"
+        );
 
         // Same-dir relocation is a no-op.
         assert_eq!(

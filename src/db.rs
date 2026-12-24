@@ -278,9 +278,11 @@ async fn meta_flag(pool: &SqlitePool) -> Result<bool> {
 }
 
 async fn media_meta_flag(pool: &SqlitePool) -> Result<bool> {
-    Ok(crate::cache::meta_get(pool, "media_meta", "legacy_absorbed")
-        .await?
-        .is_some())
+    Ok(
+        crate::cache::meta_get(pool, "media_meta", "legacy_absorbed")
+            .await?
+            .is_some(),
+    )
 }
 
 pub(crate) async fn import_file(

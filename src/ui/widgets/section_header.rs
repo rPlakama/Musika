@@ -220,14 +220,9 @@ pub(crate) fn section_header_row(paint: SectionHeaderPaint<'_>) -> Stateful<Div>
                 )
             },
         )
-        .child(
-            div()
-                .flex_1()
-                .h(px(1.0))
-                .when(!paint.selected, |line| {
-                    line.bg(rgb(hairline_color)).opacity(0.45)
-                }),
-        )
+        .child(div().flex_1().h(px(1.0)).when(!paint.selected, |line| {
+            line.bg(rgb(hairline_color)).opacity(0.45)
+        }))
         .child(
             div()
                 .text_size(px(paint.fonts.section_count))

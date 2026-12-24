@@ -356,7 +356,10 @@ impl SearchIndex {
             scored.truncate(limit);
         }
         scored.sort_unstable_by(cmp);
-        scored.into_iter().map(|(_, _, song)| Arc::clone(song)).collect()
+        scored
+            .into_iter()
+            .map(|(_, _, song)| Arc::clone(song))
+            .collect()
     }
 
     /// The pre-sorted empty-query surface: no scan, no database read.

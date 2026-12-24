@@ -994,11 +994,7 @@ impl AppRoot {
                     .top_0()
                     .left_0()
                     .right_0()
-                    .child(progress_bar(
-                        progress,
-                        self.seek_preview(),
-                        m.progress_h,
-                    )),
+                    .child(progress_bar(progress, self.seek_preview(), m.progress_h)),
             )
             .child(
                 div()

@@ -71,13 +71,11 @@ impl AppRoot {
                     .py_1()
                     .rounded_full()
                     .bg(rgb(palette::surface_container_high()))
-                    .child(
-                        div().flex_none().child(icon(
-                            "outline-shuffle.svg",
-                            14.0,
-                            palette::on_surface_variant(),
-                        )),
-                    )
+                    .child(div().flex_none().child(icon(
+                        "outline-shuffle.svg",
+                        14.0,
+                        palette::on_surface_variant(),
+                    )))
                     .child(
                         div()
                             .min_w_0()
@@ -328,21 +326,23 @@ impl AppRoot {
                                         .px_2()
                                         .bg(row_bg_color(selected, hover_fill))
                                         .cursor_pointer()
-                                        .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                                            target_row_hover_fill(
-                                                &mut this.library_hover_fill,
-                                                &this.clock,
-                                                index,
-                                                selected,
-                                                *hovered,
-                                            );
-                                            this.set_row_hovered(
-                                                LineSurface::Library,
-                                                index,
-                                                *hovered,
-                                            );
-                                            cx.notify();
-                                        }))
+                                        .on_hover(cx.listener(
+                                            move |this, hovered: &bool, _, cx| {
+                                                target_row_hover_fill(
+                                                    &mut this.library_hover_fill,
+                                                    &this.clock,
+                                                    index,
+                                                    selected,
+                                                    *hovered,
+                                                );
+                                                this.set_row_hovered(
+                                                    LineSurface::Library,
+                                                    index,
+                                                    *hovered,
+                                                );
+                                                cx.notify();
+                                            },
+                                        ))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.select_library_display(display_index);
                                             cx.notify();

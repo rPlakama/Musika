@@ -246,12 +246,7 @@ where
 
 /// Upserts one `(key, value)` row into a metadata table (`table` is a
 /// compile-time constant).
-pub async fn meta_set<'e, E>(
-    executor: E,
-    table: &'static str,
-    key: &str,
-    value: &str,
-) -> Result<()>
+pub async fn meta_set<'e, E>(executor: E, table: &'static str, key: &str, value: &str) -> Result<()>
 where
     E: sqlx::Executor<'e, Database = sqlx::Sqlite>,
 {

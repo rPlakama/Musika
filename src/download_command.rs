@@ -78,19 +78,17 @@ pub(crate) async fn resolve_ids(
         }
         DownloadMode::All => {
             if request.remove {
-                let song_ids: Vec<String> = sqlx::query_scalar(
-                    "SELECT song_id FROM media WHERE kind IN (?1, ?2)",
-                )
-                .bind(crate::media::KIND_PERMANENT)
-                .bind(crate::media::KIND_RULE)
-                .fetch_all(&dbs.media)
-                .await?;
+                let song_ids: Vec<String> =
+                    sqlx::query_scalar("SELECT song_id FROM media WHERE kind IN (?1, ?2)")
+                        .bind(crate::media::KIND_PERMANENT)
+                        .bind(crate::media::KIND_RULE)
+                        .fetch_all(&dbs.media)
+                        .await?;
                 Ok(ResolvedIds::All(song_ids))
             } else {
-                let song_ids: Vec<String> =
-                    sqlx::query_scalar("SELECT id FROM songs ORDER BY id")
-                        .fetch_all(&dbs.library)
-                        .await?;
+                let song_ids: Vec<String> = sqlx::query_scalar("SELECT id FROM songs ORDER BY id")
+                    .fetch_all(&dbs.library)
+                    .await?;
                 Ok(ResolvedIds::All(song_ids))
             }
         }

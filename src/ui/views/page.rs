@@ -257,162 +257,162 @@ impl AppRoot {
                         let Some(display_slot) = page.display_slot(display_index) else {
                             return div().into_any_element();
                         };
-                    let index = match display_slot {
-                        DisplaySlot::Header {
-                            section_idx,
-                            section,
-                            ..
-                        } => {
-                            let selected = display_index == page.list.cursor;
-                            let hovered =
-                                this.hovered_section == Some((SectionSurface::Page, display_index));
-                            let hover_fill = row_hover_fill(
-                                &this.page_hover_fill,
-                                &this.clock,
-                                display_index,
-                                selected,
-                                hovered,
-                            );
-                            let header = section_header_row(SectionHeaderPaint {
+                        let index = match display_slot {
+                            DisplaySlot::Header {
                                 section_idx,
                                 section,
-                                fold_progress: this
-                                    .page_fold_motion
-                                    .fold_progress(&section.label, &this.clock),
-                                // A fold retracts the headers painted below
-                                // it exactly like the data rows.
-                                settle: this.page_fold_motion.settle_state(
-                                    display_index,
-                                    row_h,
+                                ..
+                            } => {
+                                let selected = display_index == page.list.cursor;
+                                let hovered = this.hovered_section
+                                    == Some((SectionSurface::Page, display_index));
+                                let hover_fill = row_hover_fill(
+                                    &this.page_hover_fill,
                                     &this.clock,
-                                ),
-                                foldable: true,
-                                selected,
-                                hovered,
-                                hover_fill,
-                                surface: SectionSurface::Page,
-                                fonts,
-                            });
-                            return header
+                                    display_index,
+                                    selected,
+                                    hovered,
+                                );
+                                let header = section_header_row(SectionHeaderPaint {
+                                    section_idx,
+                                    section,
+                                    fold_progress: this
+                                        .page_fold_motion
+                                        .fold_progress(&section.label, &this.clock),
+                                    // A fold retracts the headers painted below
+                                    // it exactly like the data rows.
+                                    settle: this.page_fold_motion.settle_state(
+                                        display_index,
+                                        row_h,
+                                        &this.clock,
+                                    ),
+                                    foldable: true,
+                                    selected,
+                                    hovered,
+                                    hover_fill,
+                                    surface: SectionSurface::Page,
+                                    fonts,
+                                });
+                                return header
+                                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                                        target_row_hover_fill(
+                                            &mut this.page_hover_fill,
+                                            &this.clock,
+                                            display_index,
+                                            selected,
+                                            *hovered,
+                                        );
+                                        if *hovered {
+                                            this.hovered_section =
+                                                Some((SectionSurface::Page, display_index));
+                                        } else if this.hovered_section
+                                            == Some((SectionSurface::Page, display_index))
+                                        {
+                                            this.hovered_section = None;
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.status_focus = None;
+                                        this.select_page_display(display_index);
+                                        this.toggle_page_fold(section_idx, false);
+                                        cx.notify();
+                                    }))
+                                    .into_any_element();
+                            }
+                            DisplaySlot::Item(index) => index,
+                        };
+                        let Some(row) = page.rows.get(index) else {
+                            return div().into_any_element();
+                        };
+                        let selected = display_index == page.list.cursor
+                            || page
+                                .list
+                                .selection
+                                .contains(page.list.cursor, display_index);
+                        let cover = page.cover(index);
+                        let hovered = this.hovered_page == Some(index);
+                        let hover_fill = row_hover_fill(
+                            &this.page_hover_fill,
+                            &this.clock,
+                            index,
+                            selected,
+                            hovered,
+                        );
+                        let (scale, text_scale) = this.row_emphasis(
+                            LineSurface::Page,
+                            this.page_generation as usize,
+                            index,
+                            selected,
+                        );
+                        let cover_scale = this.visuals.row_cover_scale(scale);
+                        let emphasis = this.visuals.row_text_emphasis(text_scale);
+                        let box_ = row_box(SectionSurface::Page, row_h);
+                        // Fold reveal/settle is painted inside the fixed row box;
+                        // the outer height/margin must keep matching the
+                        // `uniform_list` stride.
+                        let transform = row_fold_transform(
+                            &this.page_fold_motion,
+                            &page.sections,
+                            index,
+                            display_index,
+                            row_h,
+                            &this.clock,
+                        );
+                        fold_row(
+                            row_surface(box_.height)
+                                .id(gpui::ElementId::named_usize(
+                                    if selected {
+                                        "page-row-selected"
+                                    } else {
+                                        "page-row"
+                                    },
+                                    index,
+                                ))
+                                .h(px(box_.height))
+                                .mt(px(box_.margin_top))
+                                .px_3()
+                                .cursor_pointer()
+                                .bg(row_bg_color(selected, hover_fill))
                                 .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                                     target_row_hover_fill(
                                         &mut this.page_hover_fill,
                                         &this.clock,
-                                        display_index,
+                                        index,
                                         selected,
                                         *hovered,
                                     );
                                     if *hovered {
-                                        this.hovered_section =
-                                            Some((SectionSurface::Page, display_index));
-                                    } else if this.hovered_section
-                                        == Some((SectionSurface::Page, display_index))
-                                    {
-                                        this.hovered_section = None;
+                                        this.hovered_page = Some(index);
+                                    } else if this.hovered_page == Some(index) {
+                                        this.hovered_page = None;
                                     }
                                     cx.notify();
                                 }))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.status_focus = None;
                                     this.select_page_display(display_index);
-                                    this.toggle_page_fold(section_idx, false);
+                                    this.follow_page(true);
+                                    this.activate_page_cursor();
                                     cx.notify();
-                                }))
-                                .into_any_element();
-                        }
-                        DisplaySlot::Item(index) => index,
-                    };
-                    let Some(row) = page.rows.get(index) else {
-                        return div().into_any_element();
-                    };
-                    let selected = display_index == page.list.cursor
-                        || page
-                            .list
-                            .selection
-                            .contains(page.list.cursor, display_index);
-                    let cover = page.cover(index);
-                    let hovered = this.hovered_page == Some(index);
-                    let hover_fill = row_hover_fill(
-                        &this.page_hover_fill,
-                        &this.clock,
-                        index,
-                        selected,
-                        hovered,
-                    );
-                    let (scale, text_scale) = this.row_emphasis(
-                        LineSurface::Page,
-                        this.page_generation as usize,
-                        index,
-                        selected,
-                    );
-                    let cover_scale = this.visuals.row_cover_scale(scale);
-                    let emphasis = this.visuals.row_text_emphasis(text_scale);
-                    let box_ = row_box(SectionSurface::Page, row_h);
-                    // Fold reveal/settle is painted inside the fixed row box;
-                    // the outer height/margin must keep matching the
-                    // `uniform_list` stride.
-                    let transform = row_fold_transform(
-                        &this.page_fold_motion,
-                        &page.sections,
-                        index,
-                        display_index,
-                        row_h,
-                        &this.clock,
-                    );
-                    fold_row(
-                        row_surface(box_.height)
-                            .id(gpui::ElementId::named_usize(
-                                if selected {
-                                    "page-row-selected"
-                                } else {
-                                    "page-row"
-                                },
-                                index,
-                            ))
-                            .h(px(box_.height))
-                            .mt(px(box_.margin_top))
-                            .px_3()
-                            .cursor_pointer()
-                            .bg(row_bg_color(selected, hover_fill))
-                            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
-                                target_row_hover_fill(
-                                    &mut this.page_hover_fill,
-                                    &this.clock,
+                                })),
+                            transform,
+                            this.row_content(
+                                row,
+                                cover,
+                                &line_query,
+                                RowPaint {
+                                    flags: row_flags,
+                                    surface: LineSurface::Page,
                                     index,
                                     selected,
-                                    *hovered,
-                                );
-                                if *hovered {
-                                    this.hovered_page = Some(index);
-                                } else if this.hovered_page == Some(index) {
-                                    this.hovered_page = None;
-                                }
-                                cx.notify();
-                            }))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.status_focus = None;
-                                this.select_page_display(display_index);
-                                this.follow_page(true);
-                                this.activate_page_cursor();
-                                cx.notify();
-                            })),
-                        transform,
-                        this.row_content(
-                            row,
-                            cover,
-                            &line_query,
-                            RowPaint {
-                                flags: row_flags,
-                                surface: LineSurface::Page,
-                                index,
-                                selected,
-                                height: box_.height,
-                                cover_scale,
-                                emphasis,
-                            },
-                        ),
-                    )
-                    .into_any_element()
+                                    height: box_.height,
+                                    cover_scale,
+                                    emphasis,
+                                },
+                            ),
+                        )
+                        .into_any_element()
                     }),
                 )
                 .pt(px(list_pad))

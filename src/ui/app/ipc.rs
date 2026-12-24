@@ -260,7 +260,8 @@ impl AppRoot {
                             -self.library_scroll.row_h
                         };
                     self.library_scroll.on_wheel();
-                    self.library_scroll.set_offset_now(&self.view.sections, next);
+                    self.library_scroll
+                        .set_offset_now(&self.view.sections, next);
                 }
             }
             IpcCommand::PageUp => self.on_page_up(&PageUp, window, cx),

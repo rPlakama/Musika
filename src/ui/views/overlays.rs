@@ -134,10 +134,8 @@ impl AppRoot {
             let category = action.category();
             if category != previous_category {
                 if let Some(category) = category {
-                    panel = panel.child(settings_category_heading(
-                        category,
-                        fonts.settings_category,
-                    ));
+                    panel =
+                        panel.child(settings_category_heading(category, fonts.settings_category));
                 }
                 previous_category = category;
             }
@@ -150,9 +148,7 @@ impl AppRoot {
                     .py_2()
                     .cursor_pointer()
                     .justify_between()
-                    .when(selected, |row| {
-                        row.bg(rgb(palette::secondary_container()))
-                    })
+                    .when(selected, |row| row.bg(rgb(palette::secondary_container())))
                     .when(!selected, |row| {
                         row.hover(|style| style.bg(rgb(palette::surface_container_highest())))
                     })
@@ -541,9 +537,7 @@ impl AppRoot {
                     .right_0()
                     .bottom(px(-(1.0 - progress) * bar_h))
                     .h(px(bar_h))
-                    .when(list_h <= 0.0, |this| {
-                        this.rounded_t(px(shapes.extra_large))
-                    })
+                    .when(list_h <= 0.0, |this| this.rounded_t(px(shapes.extra_large)))
                     .bg(rgb(palette::surface_container_high()))
                     .px(px(self.win_w * 0.04))
                     .flex()
@@ -814,48 +808,51 @@ impl AppRoot {
                                             (LoginAuth::ApiKey, "API key"),
                                         ]
                                         .into_iter()
-                                        .map(|(mode, label)| {
-                                            let active = auth == mode;
-                                            div()
-                                                .id((
-                                                    "login-auth",
-                                                    if mode == LoginAuth::ApiKey {
-                                                        1usize
-                                                    } else {
-                                                        0usize
-                                                    },
-                                                ))
-                                                .flex_1()
-                                                .h(px(36.0))
-                                                .flex()
-                                                .items_center()
-                                                .justify_center()
-                                                .rounded_full()
-                                                .when(active, |this| {
-                                                    this.bg(rgb(palette::secondary_container()))
-                                                        .text_color(rgb(
-                                                            palette::on_secondary_container(),
-                                                        ))
-                                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                                })
-                                                .when(!active, |this| {
-                                                    this.text_color(rgb(
-                                                        palette::on_surface_variant(),
+                                        .map(
+                                            |(mode, label)| {
+                                                let active = auth == mode;
+                                                div()
+                                                    .id((
+                                                        "login-auth",
+                                                        if mode == LoginAuth::ApiKey {
+                                                            1usize
+                                                        } else {
+                                                            0usize
+                                                        },
                                                     ))
-                                                    .hover(|style| {
-                                                        style.bg(rgb(
-                                                            palette::surface_container_highest(),
-                                                        ))
+                                                    .flex_1()
+                                                    .h(px(36.0))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .rounded_full()
+                                                    .when(active, |this| {
+                                                        this.bg(rgb(palette::secondary_container()))
+                                                            .text_color(rgb(
+                                                                palette::on_secondary_container(),
+                                                            ))
+                                                            .font_weight(gpui::FontWeight::SEMIBOLD)
                                                     })
-                                                })
-                                                .text_size(px(fonts.label_medium))
-                                                .cursor_pointer()
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.set_login_auth(mode);
-                                                    cx.notify();
-                                                }))
-                                                .child(label)
-                                        }),
+                                                    .when(!active, |this| {
+                                                        this.text_color(rgb(
+                                                            palette::on_surface_variant(),
+                                                        ))
+                                                        .hover(|style| {
+                                                            style.bg(rgb(
+                                                                palette::surface_container_highest(
+                                                                ),
+                                                            ))
+                                                        })
+                                                    })
+                                                    .text_size(px(fonts.label_medium))
+                                                    .cursor_pointer()
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.set_login_auth(mode);
+                                                        cx.notify();
+                                                    }))
+                                                    .child(label)
+                                            },
+                                        ),
                                     ),
                             )
                             .children(fields.into_iter().map(|(label, input, index, mask)| {

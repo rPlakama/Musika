@@ -185,7 +185,11 @@ impl<K: Eq + Hash + Clone, V> BoundedFifo<K, V> {
         Q: Eq + Hash + ?Sized,
     {
         let removed = self.entries.remove(key)?;
-        if let Some(pos) = self.order.iter().position(|existing| existing.borrow() == key) {
+        if let Some(pos) = self
+            .order
+            .iter()
+            .position(|existing| existing.borrow() == key)
+        {
             self.order.remove(pos);
         }
         Some(removed)

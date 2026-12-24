@@ -291,7 +291,10 @@ async fn download_path_persists_and_trims_empty() {
     use crate::playback_settings::PlaybackSettings;
 
     let pool = library_pool().await;
-    assert_eq!(crate::playback_settings::load(&pool).await.download_path, None);
+    assert_eq!(
+        crate::playback_settings::load(&pool).await.download_path,
+        None
+    );
 
     let settings = PlaybackSettings {
         download_path: Some("  /mnt/music  ".to_string()),
@@ -313,5 +316,8 @@ async fn download_path_persists_and_trims_empty() {
         ..Default::default()
     };
     crate::playback_settings::save(&pool, &empty).await.unwrap();
-    assert_eq!(crate::playback_settings::load(&pool).await.download_path, None);
+    assert_eq!(
+        crate::playback_settings::load(&pool).await.download_path,
+        None
+    );
 }

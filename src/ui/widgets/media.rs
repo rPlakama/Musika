@@ -7,9 +7,7 @@ const TRANSPORT_BUTTON_BOX_SCALE: f32 = 1.3;
 
 /// Total horizontal width occupied by [`transport_controls`].
 pub(crate) fn transport_controls_width(unit: f32, play: f32, spacing: f32) -> f32 {
-    2.0 * (unit * TRANSPORT_BUTTON_BOX_SCALE)
-        + (play * TRANSPORT_BUTTON_BOX_SCALE)
-        + 2.0 * spacing
+    2.0 * (unit * TRANSPORT_BUTTON_BOX_SCALE) + (play * TRANSPORT_BUTTON_BOX_SCALE) + 2.0 * spacing
 }
 
 fn transport_button(icon_name: &str, base: f32, scale: f32) -> gpui::AnyElement {
@@ -578,11 +576,7 @@ pub(crate) fn transport_controls(
                 scales[1],
             )
         })
-        .child(transport_button(
-            crate::assets::ICON_NEXT,
-            unit,
-            scales[2],
-        ))
+        .child(transport_button(crate::assets::ICON_NEXT, unit, scales[2]))
         .into_any_element()
 }
 
@@ -614,11 +608,7 @@ pub(crate) fn error_banner(
 
 /// The playback progress bar, including the held-seek ghost band. The caller
 /// positions/sizes the returned bar.
-pub(crate) fn progress_bar(
-    progress: f32,
-    ghost: Option<(f32, f32)>,
-    height: f32,
-) -> gpui::Div {
+pub(crate) fn progress_bar(progress: f32, ghost: Option<(f32, f32)>, height: f32) -> gpui::Div {
     div()
         .relative()
         .w_full()

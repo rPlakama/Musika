@@ -290,10 +290,9 @@ fn resize_pixels(
     if (source_w, source_h) == (target_w, target_h) {
         return Ok(pixels);
     }
-    let source = fast_image_resize::images::Image::from_vec_u8(
-        source_w, source_h, pixels, pixel_type,
-    )
-    .map_err(decode_error)?;
+    let source =
+        fast_image_resize::images::Image::from_vec_u8(source_w, source_h, pixels, pixel_type)
+            .map_err(decode_error)?;
     let mut target = fast_image_resize::images::Image::new(target_w, target_h, pixel_type);
     thread_local! {
         static RESIZER: std::cell::RefCell<fast_image_resize::Resizer> =

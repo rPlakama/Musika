@@ -527,7 +527,9 @@ impl Bridge {
                     return;
                 }
                 Err(err) => {
-                    _ = tx.send(Event::Error(format!("Download path validation failed: {err}")));
+                    _ = tx.send(Event::Error(format!(
+                        "Download path validation failed: {err}"
+                    )));
                     return;
                 }
             };
@@ -565,9 +567,9 @@ impl Bridge {
                 eprintln!("download path: failed to persist setting: {err:#}");
             }
             if let Some(playback) = playback_tx {
-                let _ = playback.send(
-                    crate::daemon::playback::PlaybackInput::SetDownloadPath(stored),
-                );
+                let _ = playback.send(crate::daemon::playback::PlaybackInput::SetDownloadPath(
+                    stored,
+                ));
             }
             let display = crate::db::format_linux_path(&new_dir);
             _ = tx.send(Event::DownloadPath {
